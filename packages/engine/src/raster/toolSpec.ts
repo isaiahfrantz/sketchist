@@ -5,7 +5,7 @@ import type { StylusSample } from "../input/types.js";
  * the engine has exactly four dab renderers. Shipped tools are data, not code —
  * third-party packs use the same schema.
  */
-export type DabRenderer = "solid" | "textured" | "eraser" | "fill";
+export type DabRenderer = "solid" | "textured" | "eraser" | "fill" | "spray" | "ribbon" | "stamp";
 
 export interface DynamicsMapping {
   /** value = min + (max-min)*input */
@@ -28,6 +28,12 @@ export interface ToolSpec {
   smoothing?: number;           // 0..0.95 streamline default
   fillTolerance?: number;
   fillContiguous?: boolean;
+  /** spray (airbrush) parameters */
+  spray?: { flow: number; density: number };
+  /** ribbon (flat brush) parameters */
+  ribbon?: { ratio: number };
+  /** stamp brush: asset the mask comes from (app resolves + feeds Page.setStampMask) */
+  stamp?: { assetId?: string };
 }
 
 /** Pressure + (optional) velocity -> size multiplier. */
@@ -86,6 +92,31 @@ export const CORE_PACK: ToolSpec[] = [
     id: "core.fill", name: "Fill Bucket", pack: "core", renderer: "fill",
     color: { r: 120, g: 180, b: 230 }, baseSize: 0, spacing: 1,
     dynamics: dyn(1, 1, 1, 1), fillTolerance: 32, fillContiguous: true,
+  },
+  {
+    id: "core.pastel", name: "Pastel", pack: "core", renderer: "textured",
+    color: { r: 88, g: 82, b: 96 }, baseSize: 10, spacing: 0.3, textureJitter: 0.55,
+    dynamics: dyn(0.35, 1, 0.18, 0.5), smoothing: 0.3,
+  },
+  {
+    id: "core.chalk", name: "Chalk", pack: "core", renderer: "textured",
+    color: { r: 235, g: 232, b: 226 }, baseSize: 8, spacing: 0.28, textureJitter: 0.68,
+    dynamics: dyn(0.4, 1, 0.22, 0.6, [8, 0.6]), smoothing: 0.25,
+  },
+  {
+    id: "core.flatbrush", name: "Flat Brush", pack: "core", renderer: "ribbon",
+    color: { r: 40, g: 90, b: 160 }, baseSize: 9, spacing: 0.14,
+    dynamics: dyn(0.3, 1, 0.4, 0.9), smoothing: 0.4, ribbon: { ratio: 2.6 },
+  },
+  {
+    id: "core.airbrush", name: "Airbrush", pack: "core", renderer: "spray",
+    color: { r: 200, g: 60, b: 90 }, baseSize: 16, spacing: 0.1,
+    dynamics: dyn(0.4, 1, 0.3, 1), smoothing: 0.45, spray: { flow: 0.3, density: 26 },
+  },
+  {
+    id: "core.stamp", name: "Stamp", pack: "core", renderer: "stamp",
+    color: { r: 30, g: 30, b: 34 }, baseSize: 14, spacing: 0.9,
+    dynamics: dyn(0.6, 1, 0.7, 1), smoothing: 0.1, stamp: {},
   },
 ];
 

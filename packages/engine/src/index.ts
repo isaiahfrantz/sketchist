@@ -13,4 +13,5 @@ export * from "./cells/geometry.js";
 export * from "./cells/linestyles.js";
 export * from "./cells/templates.js";
 export * from "./library.js";
+export * from "./tools/pack.js";
 export * from "./page.js";

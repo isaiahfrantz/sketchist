@@ -1,6 +1,6 @@
 import { TileGrid } from "./raster/tileGrid.js";
-import { renderStrokeDabs, fillAt, IncrementalDabber, type Dab } from "./raster/stroke.js";
-import { stampDab, type Rgba } from "./raster/dab.js";
+import { renderStrokeDabs, fillAt, IncrementalDabber, stampDabFor, type Dab } from "./raster/stroke.js";
+import { type Rgba, type StampMask } from "./raster/dab.js";
 import { stabilizeSamples, Stabilizer } from "./input/stabilizer.js";
 import { History, makeStrokeCommand } from "./undo/history.js";
 import { getCoreTool, type ToolSpec } from "./raster/toolSpec.js";
@@ -21,6 +21,8 @@ export class Page {
   readonly history = new History();
   tool: ToolSpec;
   smoothing: number | null = null; // null => tool default
+  /** mask for the stamp renderer (app loads it from the stamp library) */
+  stampMask: StampMask | null = null;
 
   private session: {
     dabber: IncrementalDabber;
@@ -35,6 +37,9 @@ export class Page {
   }
 
   setTool(id: string): void { this.tool = getCoreTool(id); }
+  /** Use any compiled ToolSpec (registry/imported packs included). */
+  useTool(spec: ToolSpec): void { this.tool = spec; }
+  setStampMask(mask: StampMask | null): void { this.stampMask = mask; }
 
   private effSmoothing(): number { return this.smoothing ?? this.tool.smoothing ?? 0; }
 
@@ -74,9 +79,9 @@ export class Page {
   private dab(d: Dab): void {
     const spec = this.tool;
     const color: Rgba = { ...spec.color, a: 1 };
-    stampDab(this.grid, d.x, d.y, d.radius, color, d.opacity,
-      spec.renderer === "eraser" ? "eraser" : "paint",
-      spec.textureJitter ?? 0, spec.id.length * 7919);
+    const mode = spec.renderer === "eraser" ? "eraser" : "paint";
+    stampDabFor(this.grid, spec, d, color, mode,
+      spec.textureJitter ?? 0, spec.id.length * 7919, this.stampMask);
   }
 
   /** pointerup: freeze the stroke into an undo command. */
@@ -86,9 +91,12 @@ export class Page {
     if (!sess) return;
     const spec = this.tool;
     const samples = sess.samples;
+    const mask = this.stampMask; // captured: redo replays THIS stroke's stamp
     const redoApply = (grid: TileGrid) => {
       if (sess.isFill) fillAt(grid, spec, samples[0]);
-      else renderStrokeDabs(grid, spec, samples); // must NOT drain dirty — History.redo collects keys after
+      // final=false: redo must reproduce EXACTLY what the live path drew
+      // (samplesToDabs' closing tip dab was never stamped live).
+      else renderStrokeDabs(grid, spec, samples, mask, false); // must NOT drain dirty — History.redo collects keys after
     };
     const cmd = makeStrokeCommand(this.grid, spec.id, redoApply);
     if (cmd) {

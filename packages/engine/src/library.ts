@@ -101,3 +101,40 @@ export class TemplateStore {
     await writeJson(this.store, TemplateStore.INDEX, (await this.list()).filter((x) => x.id !== id));
   }
 }
+
+/** User stamps/textures (DESIGN §4.3): PNG mask + metadata in the library. */
+export interface StampMeta {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  /** tileable => usable as a repeating brush texture (v1: metadata only) */
+  tileable: boolean;
+  createdAt: string;
+}
+
+export class StampStore {
+  private static INDEX = "stamps/index.json";
+  private static pngPath = (id: string) => `stamps/${id}.png`;
+  constructor(private store: PageStore) {}
+
+  async list(): Promise<StampMeta[]> {
+    return (await readJson<StampMeta[]>(this.store, StampStore.INDEX)) ?? [];
+  }
+  async save(meta: StampMeta, png: Uint8Array): Promise<void> {
+    await this.store.write(StampStore.pngPath(meta.id), png);
+    await writeJson(this.store, `stamps/${meta.id}.json`, meta);
+    const all = await this.list();
+    const i = all.findIndex((x) => x.id === meta.id);
+    if (i >= 0) all[i] = meta; else all.unshift(meta);
+    await writeJson(this.store, StampStore.INDEX, all);
+  }
+  async readPng(id: string): Promise<Uint8Array | null> {
+    return this.store.read(StampStore.pngPath(id));
+  }
+  async remove(id: string): Promise<void> {
+    await this.store.remove(StampStore.pngPath(id));
+    await this.store.remove(`stamps/${id}.json`);
+    await writeJson(this.store, StampStore.INDEX, (await this.list()).filter((x) => x.id !== id));
+  }
+}

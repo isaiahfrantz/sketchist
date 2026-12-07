@@ -123,3 +123,109 @@ export function hash01(x: number, y: number, seed: number): number {
   h = h ^ (h >>> 16);
   return ((h >>> 0) % 100000) / 100000;
 }
+
+/**
+ * One-pixel deposit: source-over paint, or destination-out for the eraser.
+ * `a` is 0..1. Shared by every dab renderer (M3).
+ */
+export function deposit(
+  grid: TileGrid, px: number, py: number,
+  r: number, g: number, b: number, a: number, mode: "paint" | "eraser",
+): void {
+  if (a <= 0.001) return;
+  const cur = grid.getPixel(px, py);
+  if (!cur) return;
+  const da = cur[3] / 255; // stored bytes -> float
+  if (mode === "eraser") {
+    grid.setPixel(px, py, cur[0], cur[1], cur[2], Math.round(da * (1 - a) * 255));
+  } else {
+    const na = a + da * (1 - a);
+    const blend = (c: number, dc: number) => (dc * a + c * da * (1 - a)) / (na || 1);
+    grid.setPixel(px, py,
+      Math.round(blend(cur[0], r)),
+      Math.round(blend(cur[1], g)),
+      Math.round(blend(cur[2], b)),
+      Math.round(na * 255));
+  }
+}
+
+/** User stamp / texture mask: straight-alpha RGBA, row-major (M3 stamp maker). */
+export interface StampMask {
+  width: number;
+  height: number;
+  data: Uint8ClampedArray; // width*height*4
+}
+
+/**
+ * Airbrush: `points` deterministic spray samples inside the disk; density
+ * falls off toward the rim, per-sample alpha varies (flow-based deposit).
+ * Same (x, y, seed) always yields the same spray — redo-safe.
+ */
+export function sprayDab(
+  grid: TileGrid, x: number, y: number, radius: number, color: Rgba, opacity: number,
+  seed: number, flow: number, points: number, mode: "paint" | "eraser" = "paint",
+): void {
+  if (radius <= 0 || opacity <= 0 || points <= 0) return;
+  const r2 = radius * radius;
+  for (let k = 0; k < points; k++) {
+    const u1 = hash01(x + k * 7919, y + k * 104729, seed);
+    const u2 = hash01(x - k * 15485863, y + k * 32452843, (seed ^ 0x9e3779b9) | 0);
+    const u3 = hash01(k * 2654435761, seed, (Math.floor(x) ^ Math.floor(y)) | 0);
+    const rr = radius * Math.sqrt(u1); // uniform over the disk
+    const th = u2 * Math.PI * 2;
+    const fall = 1 - 0.55 * ((rr * rr) / r2); // denser toward the center
+    const a = opacity * flow * fall * (0.6 + 0.4 * u3);
+    deposit(grid, Math.floor(x + Math.cos(th) * rr), Math.floor(y + Math.sin(th) * rr),
+      color.r, color.g, color.b, a, mode);
+  }
+}
+
+/**
+ * Flat/marker brush: an elliptical dab stretched along `angle`
+ * (long axis = radius*ratio, short = radius). Deterministic.
+ */
+export function ribbonDab(
+  grid: TileGrid, x: number, y: number, radius: number, angle: number,
+  color: Rgba, opacity: number, ratio: number, mode: "paint" | "eraser" = "paint",
+): void {
+  if (radius <= 0 || opacity <= 0) return;
+  const rl = Math.max(1, radius * ratio), rs = Math.max(1, radius);
+  const c = Math.cos(angle), s = Math.sin(angle);
+  const reach = Math.ceil(rl);
+  for (let dy = -reach; dy <= reach; dy++) {
+    for (let dx = -reach; dx <= reach; dx++) {
+      const along = (dx * c + dy * s) / rl;   // offset rotated into ribbon space
+      const perp = (-dx * s + dy * c) / rs;
+      const d = Math.sqrt(along * along + perp * perp);
+      if (d > 1) continue;
+      const edge = Math.min(1, (1 - d) * rs * 0.9); // ~1px antialiased rim
+      deposit(grid, Math.floor(x) + dx, Math.floor(y) + dy,
+        color.r, color.g, color.b, opacity * edge, mode);
+    }
+  }
+}
+
+/**
+ * Stamp brush: blit a user stamp mask scaled to the dab size. Mask colors are
+ * kept; mask alpha scales with `opacity`. Nearest-neighbor sampling (stamps
+ * are small; crisp edges are the look).
+ */
+export function stampImageDab(
+  grid: TileGrid, x: number, y: number, radius: number, mask: StampMask,
+  opacity: number, mode: "paint" | "eraser" = "paint",
+): void {
+  if (radius <= 0 || opacity <= 0 || mask.width === 0 || mask.height === 0) return;
+  const size = radius * 2;
+  const x0 = Math.floor(x - radius), y0 = Math.floor(y - radius);
+  const w = Math.ceil(size), h = Math.ceil(size);
+  for (let py = 0; py < h; py++) {
+    for (let px = 0; px < w; px++) {
+      const mx = Math.min(mask.width - 1, Math.floor((px / size) * mask.width));
+      const my = Math.min(mask.height - 1, Math.floor((py / size) * mask.height));
+      const mi = (my * mask.width + mx) * 4;
+      const ma = (mask.data[mi + 3] / 255) * opacity;
+      if (ma <= 0.001) continue;
+      deposit(grid, x0 + px, y0 + py, mask.data[mi], mask.data[mi + 1], mask.data[mi + 2], ma, mode);
+    }
+  }
+}

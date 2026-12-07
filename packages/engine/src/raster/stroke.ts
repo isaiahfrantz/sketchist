@@ -1,10 +1,10 @@
 import type { TileGrid } from "./tileGrid.js";
-import { stampDab, floodFill, Rgba } from "./dab.js";
+import { stampDab, sprayDab, ribbonDab, stampImageDab, floodFill, Rgba, type StampMask } from "./dab.js";
 import { spacingFor, sizeFor, opacityFor, type ToolSpec } from "./toolSpec.js";
 import type { StylusSample } from "../input/types.js";
 
 /** Interpolated dab along a stroke, carrying dynamics at its position. */
-export interface Dab { x: number; y: number; radius: number; opacity: number; }
+export interface Dab { x: number; y: number; radius: number; opacity: number; angle?: number; }
 
 /** Segment interpolation shared by full-stroke and incremental modes. */
 class DabWalk {
@@ -14,8 +14,9 @@ class DabWalk {
   /** Emit dabs covered by advancing from last sample to s. */
   segment(s: StylusSample, out: Dab[], spec: ToolSpec, velocityOf: (p: StylusSample | null, s: StylusSample) => number): void {
     const spacing = spacingFor(spec);
+    const angle = Math.atan2(s.y - (this.last?.y ?? s.y), s.x - (this.last?.x ?? s.x));
     const push = (x: number, y: number, p: number, vel: number) =>
-      out.push({ x, y, radius: spec.baseSize * sizeFor(spec, p, vel), opacity: opacityFor(spec, p) });
+      out.push({ x, y, radius: spec.baseSize * sizeFor(spec, p, vel), opacity: opacityFor(spec, p), angle });
     const prev = this.last;
     if (!prev) { this.last = s; return; }
     const vel = velocityOf(prev, s);
@@ -69,26 +70,60 @@ function specRadius(spec: ToolSpec, p: number, vel: number): number {
 export function samplesToDabs(spec: ToolSpec, samples: StylusSample[], final = true): Dab[] {
   const dabs: Dab[] = [];
   if (samples.length === 0) return dabs;
-  dabs.push({ x: samples[0].x, y: samples[0].y, radius: specRadius(spec, samples[0].pressure, 0), opacity: opacityFor(spec, samples[0].pressure) });
+  const firstAngle = samples.length > 1
+    ? Math.atan2(samples[1].y - samples[0].y, samples[1].x - samples[0].x) : 0;
+  dabs.push({ x: samples[0].x, y: samples[0].y, radius: specRadius(spec, samples[0].pressure, 0), opacity: opacityFor(spec, samples[0].pressure), angle: firstAngle });
   const walk = new DabWalk();
   for (const s of samples) walk.segment(s, dabs, spec, velocityOf);
   if (final) {
     const s = samples[samples.length - 1];
-    dabs.push({ x: s.x, y: s.y, radius: specRadius(spec, s.pressure, velocityOf(samples[samples.length - 2] ?? null, s)), opacity: opacityFor(spec, s.pressure) });
+    const prev = samples[samples.length - 2];
+    const lastAngle = prev ? Math.atan2(s.y - prev.y, s.x - prev.x) : firstAngle;
+    dabs.push({ x: s.x, y: s.y, radius: specRadius(spec, s.pressure, velocityOf(prev ?? null, s)), opacity: opacityFor(spec, s.pressure), angle: lastAngle });
   }
   return dabs;
 }
 
 export interface StrokeResult { dabCount: number; tileKeys: string[]; }
 
-/** Render stroke dabs into the grid WITHOUT draining the dirty set (composers/undo can collect keys). */
-export function renderStrokeDabs(grid: TileGrid, spec: ToolSpec, samples: StylusSample[]): number {
-  const dabs = samplesToDabs(spec, samples);
+/**
+ * Renderer dispatch shared by live drawing (Page.dab) and full-stroke
+ * rendering. `stampMask` feeds the stamp renderer (null => fallback dot).
+ */
+export function stampDabFor(
+  grid: TileGrid, spec: ToolSpec, d: Dab, color: Rgba, mode: "paint" | "eraser",
+  jitter: number, seed: number, stampMask?: StampMask | null,
+): void {
+  switch (spec.renderer) {
+    case "spray":
+      sprayDab(grid, d.x, d.y, d.radius, color, d.opacity, seed,
+        spec.spray?.flow ?? 0.3, spec.spray?.density ?? 24, mode);
+      break;
+    case "ribbon":
+      ribbonDab(grid, d.x, d.y, d.radius, d.angle ?? 0, color, d.opacity,
+        spec.ribbon?.ratio ?? 2.5, mode);
+      break;
+    case "stamp":
+      if (stampMask) stampImageDab(grid, d.x, d.y, d.radius, stampMask, d.opacity, mode);
+      else stampDab(grid, d.x, d.y, d.radius, color, d.opacity, mode);
+      break;
+    default:
+      stampDab(grid, d.x, d.y, d.radius, color, d.opacity, mode, jitter, seed);
+  }
+}
+
+/** Render stroke dabs into the grid WITHOUT draining the dirty set (composers/undo can collect keys).
+ *  `final=false` reproduces exactly what the live path drew (no closing tip dab) — used by redo. */
+export function renderStrokeDabs(
+  grid: TileGrid, spec: ToolSpec, samples: StylusSample[], stampMask?: StampMask | null, final = true,
+): number {
+  const dabs = samplesToDabs(spec, samples, final);
   const color: Rgba = { ...spec.color, a: 1 };
   const jitter = spec.textureJitter ?? 0;
   const mode = spec.renderer === "eraser" ? "eraser" : "paint";
+  const seed = spec.id.length * 7919;
   for (const d of dabs) {
-    stampDab(grid, d.x, d.y, d.radius, color, d.opacity, mode, jitter, spec.id.length * 7919);
+    stampDabFor(grid, spec, d, color, mode, jitter, seed, stampMask);
   }
   return dabs.length;
 }
