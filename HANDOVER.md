@@ -4,14 +4,14 @@
 
 **Working agreement:** every session that changes project state updates this file in the same commit and bumps *Last updated*. Claims here must be falsifiable (commit hash, test count, command). Re-run the gates below before trusting or repeating a claim.
 
-**Last updated:** 2026-12-06 (PST) · HEAD carries M2–M5 + M4 tail + vector undo · previous HEAD `4d59ce6` · no remote configured yet.
+**Last updated:** 2026-12-06 (PST) · HEAD carries M2–M5, M4 tail, vector undo, webtoon export, M7 desktop shell + SFTP · previous HEAD `1c20b2a` · no remote configured yet (user NAS git server planned — commits stay local until then).
 
 ## Gates (re-verify in <1 min)
 ```bash
 cd ~/dev/gutterpen
-pnpm test          # expect: 137 passed (10 files)
-pnpm build         # expect: 5 packages/apps build Done
-pnpm test:e2e      # expect: 111 PASS total, six specs (M2/M3/M4/M4b/M5/Storage)
+pnpm test          # expect: 150 passed (12 files — includes apps/desktop server/sftp tests)
+pnpm build         # expect: 6 packages/apps build Done (incl. apps/desktop)
+pnpm test:e2e      # expect: 113 PASS total, six specs (M2/M3/M4/M4b/M5/Storage)
                    #         (needs pnpm build first; system Chromium-family browser)
 pnpm dev           # stylus-lab at http://localhost:5173
 pnpm dev:web       # GutterPen app (bookshelf + editor) at http://localhost:5174
@@ -68,6 +68,13 @@ pnpm dev:web       # GutterPen app (bookshelf + editor) at http://localhost:5174
   - App: select mode (`S` / ▭ button): rect selection + Ctrl+C/X/V — raster copy/cut/paste into **any drawing** (page or cell canvas, paste centered on the cursor hint); object clipboard page→page (fresh ids + offset); balloon fill/border color controls; lettering preset row; Ctrl+S save; action feedback split into `#msg` (the autosave `#status` hook was clobbering "cut"/"pasted" — found by E2E).
   - E2E (`e2e/m4b-polish.mjs`, 16 checks): rect select → copy → cut (erases) → paste into page 2 + cell canvas → object clipboard page→page → SFX preset → red recolor renders → Ctrl+S. (Three spec bugs found on the way: selection highlight counted as ink; openPage resets mode; status collision.)
 - **Vector undo (§3.4)** — `BookEditor` snapshot command stack (`commitVector`/`undoVector`/`redoVector`; scene JSON before/after; bounded 80; same-label edits merge within 800 ms = one undo step per gesture). **Mode-aware undo**: cell-canvas/draw mode → raster tile-diff History; cells/letter mode → vector stack. Covered: cell moves/resizes/vertices/freehand/border/clip/template; object add/remove/move/resize/rotate/tail/style/text. E2E: m2 freehand undo/redo + m4b balloon-move undo/redo + raster-undo regression (draw mode). Not covered in v1: page ops, cell view-transform gestures, raster paste.
+- **Webtoon export (§6.15)** — `exportBookWebtoonBytes`: 1080 px-wide stacked PNG (jpeg option), canvas-cap auto-downscale for long books; Export dialog row; m5 E2E +2 checks.
+- **M7 desktop shell + SFTP** (`apps/desktop`, Electron 45) —
+  - `server.ts`: loopback static server for `apps/web/dist` (SPA fallback, traversal guard, mime map) — the app keeps normal browser behavior (OPFS/fetch) with zero UI duplication; `GPEN_DEV_URL` → vite HMR dev. Smoke-verified against the real dist.
+  - `preload.ts` bridge (context-isolated): `sftpTest`/`sftpWrite`/`saveFile` (native Save-as… dialog) → export dialog "Save to disk…" (desktop only).
+  - `sftp.ts`: ssh2 behind an injectable `SftpConnector`; `sftpMkdirp` (absolute or relative, tolerates existing), `sftpTest` (connect + create dir), `sftpWrite` — 8 tests with a fake session, no network.
+  - Storage: new **sftp** kind (desktop-only — setup page shows it when the bridge is present; host/port/user/pass form; dir default `gutterpen`; test creates the dir). Engine `StorageKind` extended.
+  - 13 desktop tests (server 5 + sftp 8); electron/ssh2 build scripts allowed via `allowBuilds`; **GUI smoke pending a real desktop** (no display in the dev container) — `pnpm --filter desktop dev` there.
 
 ## Remaining
 | # | Item | Milestone | Who/how |
@@ -80,7 +87,7 @@ pnpm dev:web       # GutterPen app (bookshelf + editor) at http://localhost:5174
 | ~~6~~ | ~~M4 text + balloons~~ — ✅ complete 2026-12-06 incl. tail (presets, recolor, clipboard) + vector undo (§3.4); deferred: flip (inert for symmetric shapes), auto-balance, page-op undo, raster-paste undo | M4 | — |
 | 7 | ~~M5 storage providers~~ ✅ done 2026-12-06 (WebDAV/GDrive/local-folder/iCloud-gated; export+backup destinations). Remaining M5 tail: real-GDrive-credentials validation (needs your Google OAuth client), share/reader view (hosting decision) | M5 tail | user credentials/decision |
 | 8 | M6 Capacitor Android → iPad (rented Mac + fastlane + TestFlight) | M6 | needs Apple Developer $99/yr decision |
-| 9 | M7 Electron + SFTP; Pencil double-tap plugin; sync interface freeze | M7 | DESIGN §2 |
+| 9 | ~~M7 Electron + SFTP~~ ✅ done 2026-12-06 (apps/desktop: loopback server shell, preload bridge, SFTP storage kind, Save-to-disk dialog). Remaining: Pencil double-tap plugin (iOS-native, ships with M6), account/sync interface freeze (design task) | M7 tail | iOS decision (M6) / design |
 | 10 | WebGL2/tiled-upload render path **only if** device testing shows frame drops (measure, don't preempt) | M6 prep | stylus-lab/sandbox perf runs on tablets |
 
 M2 leftovers (small; fold into the M3 session if convenient): cell **rotation** gesture (data model ready, not gesture-bound); border **width/color** UI (styles exist, width/color fixed at defaults); duplicate-page copies cell vectors but not cell-canvas rasters (by design for now); cell canvases are full page-size (1600×2200 RGBA each) — memory policy is open question #2 and matters for the M6 WKWebView limit.
@@ -105,3 +112,4 @@ M4 leftovers: SFX stylized-text presets (style-registry generators); clipboard a
 - 2026-12-06 (M5 storage) — gates re-run: **129 tests** (9 files; +14 storage), 5/5 builds Done, tsc clean; **E2E 87/87 checks** (M2 23 + M3 22 + M4 18 + M5 8 + storage 16), all five specs in one run. Storage E2E drove a live WebDAV server (CORS-enabled, in-memory) — WebDAV add/test/dir-create and CBZ+backup writes asserted server-side. Two early spec bugs fixed (card-wait race; selectOption regex→string).
 - 2026-12-06 (M4 tail) — gates re-run: **137 tests** (10 files; +8 lettering/region), 5/5 builds Done, tsc clean; **E2E 103/103 checks** across six specs (M2 23 + M3 22 + M4 18 + M4b 16 + M5 8 + storage 16). Real bug found by the M4b E2E: the autosave status hook clobbered action feedback ("cut"/"pasted") — split into `#msg` vs `#status`. Also fixed a spec-wide `waitForFunction(fn, {timeout})` options-position mistake (arg position) in the newer specs.
 - 2026-12-06 (vector undo) — gates re-run: **137 tests**, 5/5 builds Done, tsc clean; **E2E 111/111 checks** (M2 25 + M3 22 + M4 18 + M4b 22 + M5 8 + storage 16). New checks: freehand-cell undo/redo (m2), balloon-move undo/redo + raster-undo regression in draw mode (m4b) — all green first run.
+- 2026-12-06 (webtoon + M7 desktop) — gates re-run: **150 tests** (12 files; +13 desktop server/sftp), **6/6 builds** Done (apps/desktop added), tsc clean; **E2E 113/113 checks** (m5 now 10 with the webtoon strip checks). Desktop static server smoke-tested against the real `apps/web/dist`; `electron --version` verified (v45.6.1). GUI smoke of the Electron window itself pending a real desktop (no display here).

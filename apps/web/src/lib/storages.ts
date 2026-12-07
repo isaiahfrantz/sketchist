@@ -9,6 +9,7 @@ import {
   StorageConfigStore, zipEntries,
   type PageStore, type StorageConfig,
 } from "@gutterpen/engine";
+import type { GutterpenDesktopBridge } from "../desktop";
 
 export interface StorageTarget {
   cfg: StorageConfig;
@@ -31,11 +32,17 @@ export function platformInfo(): { isIOS: boolean; supportsFolderPicker: boolean 
   return { isIOS, supportsFolderPicker };
 }
 
+/** True inside the Electron shell (preload bridge present). */
+export function isDesktop(): boolean {
+  return !!(window as { gutterpenDesktop?: unknown }).gutterpenDesktop;
+}
+
 /** Platform-appropriate storage kinds for the setup page (local always first). */
 export function availableKinds(): StorageConfig["kind"][] {
   const { isIOS } = platformInfo();
   const kinds: StorageConfig["kind"][] = ["local", "webdav", "gdrive"];
   if (isIOS) kinds.push("icloud");
+  if (isDesktop()) kinds.push("sftp");
   return kinds;
 }
 
@@ -190,6 +197,33 @@ export function makeTarget(cfg: StorageConfig, appStore: PageStore): StorageTarg
           const client = new GoogleDriveClient(t);
           const folder = await client.ensureFolder(cfg.dir || "gutterpen");
           await client.uploadFile(name, bytes, mime || "application/octet-stream", folder);
+        },
+      };
+    }
+    case "sftp": {
+      const dir = cfg.dir || "gutterpen";
+      const bridge = () => (window as { gutterpenDesktop?: GutterpenDesktopBridge }).gutterpenDesktop;
+      const toCfg = () => ({
+        host: cfg.config.host ?? "",
+        port: cfg.config.port ? Number(cfg.config.port) : undefined,
+        username: cfg.config.username ?? "",
+        password: cfg.config.password || undefined,
+        remoteDir: dir,
+      });
+      return {
+        cfg, label: cfg.name || "SFTP",
+        ready: isDesktop() && !!cfg.config.host && !!cfg.config.username,
+        readyNote: !isDesktop() ? "desktop app only"
+          : !cfg.config.host ? "missing host" : undefined,
+        async test() {
+          const b = bridge();
+          if (!b) throw new Error("SFTP is only available in the desktop app");
+          return b.sftpTest(toCfg());
+        },
+        async writeFile(name, bytes) {
+          const b = bridge();
+          if (!b) throw new Error("SFTP is only available in the desktop app");
+          await b.sftpWrite(toCfg(), name, bytes);
         },
       };
     }

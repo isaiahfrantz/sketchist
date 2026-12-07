@@ -4,3 +4,6 @@ packages:
 
 allowBuilds:
   esbuild: true
+  electron: true
+  ssh2: true
+  cpu-features: true

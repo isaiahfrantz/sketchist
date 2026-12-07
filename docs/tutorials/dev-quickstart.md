@@ -84,6 +84,22 @@ The Full backup section zips everything (library, books, stamps, templates —
 credentials excluded) to a chosen system, as an email/share attachment, or as
 a download.
 
+## Desktop app (Electron)
+
+```bash
+pnpm build                      # builds all packages incl. apps/desktop
+pnpm --filter desktop dev       # compile + launch the Electron window
+GPEN_DEV_URL=http://localhost:5174 pnpm --filter desktop dev   # HMR against vite
+```
+
+The shell serves the built web app from a loopback origin (normal browser
+behavior: OPFS, fetch). The context-isolated preload bridge adds desktop-only
+storage: an **SFTP** kind on the Storage page (host/port/user/pass; the target
+dir — default `gutterpen` — is created on Test connection) and a **Save to
+disk…** button in the Export dialog (native Save-as… dialog). SFTP logic is
+unit-tested without a server (`apps/desktop/test/`); the window itself needs a
+real desktop (no display in the dev container).
+
 For E2E/debug the canvas exposes `window.__gpen = { editor, view, drawFrame,
 rasters, exportPagePngBytes, exportBookCbzBytes, exportBookPdfBytes,
 forceFullRedraw, screenToPage }`. Hidden tabs throttle rAF, so E2E must call

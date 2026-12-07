@@ -12,7 +12,7 @@ import {
   downloadBytes, safeFileName,
   type PdfQuality,
 } from "../lib/exporter";
-import { listTargets, type StorageTarget } from "../lib/storages";
+import { listTargets, isDesktop, type StorageTarget } from "../lib/storages";
 import { CanvasView } from "./CanvasView";
 import { TemplatePickerGrid } from "./Bookshelf";
 import { StampEditor, stampPngToMask } from "./StampEditor";
@@ -121,6 +121,14 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   });
   const exportWebtoon = () => runExport(async () => {
     await deliver(`${bookName()}-webtoon.png`, await exportBookWebtoonBytes(editor), "image/png");
+  });
+  /** desktop only: native Save-as… dialog for the book CBZ */
+  const saveToDisk = () => runExport(async () => {
+    const d = window.gutterpenDesktop;
+    if (!d) throw new Error("desktop only");
+    const bytes = await exportBookCbzBytes(editor);
+    const path = await d.saveFile(`${bookName()}.cbz`, bytes, "application/vnd.comicbook+zip");
+    setMsg(path ? `saved to ${path}` : "save cancelled");
   });
   /** email/share the book as a zip (CBZ); falls back to download */
   const shareBook = () => runExport(async () => {
@@ -396,6 +404,12 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
                 <button data-export-cbz onClick={() => void exportCbz()}>CBZ</button>
               </span>
             </div>
+            {isDesktop() && (
+              <div className="row spread">
+                <span>Save the book to this computer… (native dialog)</span>
+                <button data-save-disk onClick={() => void saveToDisk()}>Save to disk…</button>
+              </div>
+            )}
             <div className="row spread">
               <span>Whole book — webtoon vertical strip (scroll-ready)</span>
               <button data-export-webtoon onClick={() => void exportWebtoon()}>PNG</button>

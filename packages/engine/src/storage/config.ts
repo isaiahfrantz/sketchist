@@ -6,7 +6,7 @@
  */
 import type { PageStore } from "./persistence.js";
 
-export type StorageKind = "local" | "webdav" | "gdrive" | "icloud";
+export type StorageKind = "local" | "webdav" | "gdrive" | "icloud" | "sftp";
 
 export interface StorageConfig {
   id: string;
@@ -38,6 +38,7 @@ export function defaultStorageConfig(kind: StorageKind): StorageConfig {
   if (kind === "gdrive") base.name = "Google Drive";
   if (kind === "local") { base.name = "Local disk"; base.config = { mode: "opfs" }; base.dir = ""; }
   if (kind === "icloud") base.name = "iCloud Drive";
+  if (kind === "sftp") base.name = "SFTP (NAS)";
   return base;
 }
 

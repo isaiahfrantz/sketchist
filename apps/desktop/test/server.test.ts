@@ -1,0 +1,46 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { startStaticServer, type StaticServer } from "../src/server";
+
+let dir: string;
+let server: StaticServer;
+
+beforeAll(async () => {
+  dir = await mkdtemp(path.join(tmpdir(), "gpen-static-"));
+  await mkdir(path.join(dir, "assets"), { recursive: true });
+  await writeFile(path.join(dir, "index.html"), "<html>app shell</html>");
+  await writeFile(path.join(dir, "assets", "app.js"), "console.log(1);");
+  server = await startStaticServer(dir);
+});
+afterAll(async () => { await server.close(); });
+
+describe("static server", () => {
+  it("serves index.html at / with the right mime", async () => {
+    const res = await fetch(server.url);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("text/html");
+    expect(await res.text()).toContain("app shell");
+  });
+  it("serves assets with mime types", async () => {
+    const res = await fetch(server.url + "assets/app.js");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("text/javascript");
+    expect(await res.text()).toContain("console.log");
+  });
+  it("SPA-falls back unknown paths to the shell", async () => {
+    const res = await fetch(server.url + "b/book-123");
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("app shell");
+  });
+  it("blocks path traversal", async () => {
+    const res = await fetch(server.url.replace(/\/$/, "/") + "..%2f..%2fetc%2fpasswd");
+    expect([403, 404]).toContain(res.status);
+  });
+  it("closes cleanly", async () => {
+    const s2 = await startStaticServer(dir);
+    await s2.close();
+    await expect(fetch(s2.url, { signal: AbortSignal.timeout(500) })).rejects.toThrow();
+  });
+});

@@ -19,6 +19,7 @@ import { downloadBytes, safeFileName } from "../lib/exporter";
 
 const KIND_LABEL: Record<StorageConfig["kind"], string> = {
   local: "Local disk", webdav: "WebDAV", gdrive: "Google Drive", icloud: "iCloud Drive",
+  sftp: "SFTP (NAS)",
 };
 
 export function StoragePage({ store, onBack }: { store: PageStore; onBack(): void }) {
@@ -217,7 +218,10 @@ function AddStorageModal({ kinds, cfg, supportsFolderPicker, isIOS, onCancel, on
 
   const canSave = kind === "local"
     ? (draft.config.mode !== "folder" || !!draft.config.folderName)
-    : !!draft.name.trim() && (kind !== "webdav" || !!draft.config.baseUrl) && (kind !== "gdrive" || !!draft.config.clientId);
+    : !!draft.name.trim()
+      && (kind !== "webdav" || !!draft.config.baseUrl)
+      && (kind !== "gdrive" || !!draft.config.clientId)
+      && (kind !== "sftp" || (!!draft.config.host && !!draft.config.username));
 
   return (
     <div className="modal-back" onClick={onCancel}>
@@ -277,6 +281,35 @@ function AddStorageModal({ kinds, cfg, supportsFolderPicker, isIOS, onCancel, on
             only sees files it creates.{isIOS ? " On iOS, a configured Google Drive can also be suggested automatically (M6)." : ""}
           </div>
         )}
+        {kind === "sftp" && (
+          <>
+            <div className="row">
+              <label style={{ flex: 1 }}>host
+                <input type="text" data-sftp-host value={draft.config.host ?? ""} style={{ width: "100%" }}
+                  onChange={(e) => setCfg("host", e.target.value)} placeholder="nas.local or 192.168.1.10" />
+              </label>
+              <label>port
+                <input type="number" data-sftp-port value={draft.config.port ?? "22"}
+                  onChange={(e) => setCfg("port", e.target.value)} />
+              </label>
+            </div>
+            <div className="row">
+              <label>username
+                <input type="text" data-sftp-user value={draft.config.username ?? ""}
+                  onChange={(e) => setCfg("username", e.target.value)} />
+              </label>
+              <label>password
+                <input type="password" data-sftp-pass value={draft.config.password ?? ""}
+                  onChange={(e) => setCfg("password", e.target.value)} />
+              </label>
+            </div>
+            <div className="sub" style={{ marginTop: 4 }}>
+              Desktop app only — connects to your NAS/server; the target directory is
+              created during Test connection.
+            </div>
+          </>
+        )}
+
         {kind === "local" && (
           <div className="row" style={{ flexWrap: "wrap" }}>
             <label><input type="radio" checked={draft.config.mode !== "folder"}
