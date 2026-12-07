@@ -43,14 +43,15 @@ const allSpecs = readdirSync(here)
   .filter((f) => f.endsWith(".mjs") && f !== "run.mjs" && !f.startsWith("debug"))
   .sort();
 let failed = 0;
-try {
-  for (const spec of specs.length ? specs : allSpecs) {
+for (const spec of specs.length ? specs : allSpecs) {
+  try {
     const { runSpec } = await import(new URL(`./${spec}`, import.meta.url));
     await runSpec({ url });
+  } catch (e) {
+    failed = 1;
+    console.error(`\nE2E FAILED (${spec}):`, e?.message ?? e);
+    // keep going: one failing spec shouldn't hide the others' results
   }
-} catch (e) {
-  failed = 1;
-  console.error("\nE2E FAILED:", e?.message ?? e);
 }
 child.kill("SIGTERM");
 process.exit(failed);
