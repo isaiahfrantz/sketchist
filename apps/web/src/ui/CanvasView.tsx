@@ -16,6 +16,7 @@ import {
   type Cell, type CellTransform, type StylusSample, type TopObject,
 } from "@gutterpen/engine";
 import { PAGE_W, PAGE_H, type BookEditor } from "../lib/editor";
+import { clipboard } from "../lib/clipboard";
 import {
   drawFrame, hitTestCells, nearCellEdge, screenToPage,
   hitTestTopObjects, resizeBalloonCorner, rotateBalloonTo, type ViewTransform,
@@ -174,6 +175,7 @@ export function CanvasView({ editor, requestRerender }: Props) {
         topObjects: showCells ? editor.objectsOf(s.pageId) : undefined,
         selectedObjectId: editor.selectedObjectId,
         letterMode: showCells && editor.mode === "letter",
+        selection: editor.mode === "select" ? editor.selectionRect : null,
       });
       raf = requestAnimationFrame(frame);
     }
@@ -222,6 +224,9 @@ export function CanvasView({ editor, requestRerender }: Props) {
       | { kind: "move"; id: string; start: { x: number; y: number }; orig: TopObject }
       | { kind: "corner" | "rotate" | "anchor"; id: string; index: number };
     let objDrag: ObjDrag | null = null;
+
+    // --- select-mode rect selection lives on the editor (clipboard, DESIGN §3.3) ---
+    let selDrag: { start: { x: number; y: number } } | null = null;
 
     // --- cell VIEW transform gestures (cells mode + selected cell) ---
     // Pan/zoom the window a cell shows into its own canvas (DESIGN §3.1).
@@ -307,6 +312,14 @@ export function CanvasView({ editor, requestRerender }: Props) {
       // page surface
       if (editor.mode === "draw") {
         if (drawPointer === null) { drawPointer = e.pointerId; s.page.beginStroke(toSample(e)); }
+        return;
+      }
+      // select mode: rect selection for the clipboard (DESIGN §3.3)
+      if (editor.mode === "select") {
+        const p = pagePoint(e);
+        selDrag = { start: p };
+        editor.selectionRect = { x: p.x, y: p.y, w: 0, h: 0 };
+        requestRerender();
         return;
       }
       // letter mode (M4): balloon/text manipulation — handles first, then bodies
@@ -408,6 +421,14 @@ export function CanvasView({ editor, requestRerender }: Props) {
         return;
       }
       const p = pagePoint(e);
+      clipboard.setCursorHint(p);
+      if (selDrag) {
+        editor.selectionRect = {
+          x: Math.min(selDrag.start.x, p.x), y: Math.min(selDrag.start.y, p.y),
+          w: Math.abs(p.x - selDrag.start.x), h: Math.abs(p.y - selDrag.start.y),
+        };
+        return;
+      }
       const drag = objDrag;
       if (drag) {
         const s2 = surface();
@@ -486,6 +507,12 @@ export function CanvasView({ editor, requestRerender }: Props) {
       if (objDrag) {
         objDrag = null;
         void editor.saveBook();
+        requestRerender();
+      }
+      if (selDrag) {
+        selDrag = null;
+        const sel = editor.selectionRect;
+        if (sel && (sel.w < 4 || sel.h < 4)) editor.selectionRect = null; // tap clears
         requestRerender();
       }
       if (cellDrag) {

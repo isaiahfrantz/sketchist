@@ -229,3 +229,55 @@ export function stampImageDab(
     }
   }
 }
+
+// ---------- region ops (clipboard copy/cut/paste, M4 tail) ----------
+
+/**
+ * Extract a page region as straight-alpha RGBA (clipboard copy). Clipped to
+ * the page; returns width/height actually extracted (0 when fully outside).
+ */
+export function extractRect(
+  grid: TileGrid, x: number, y: number, w: number, h: number,
+): { data: Uint8ClampedArray; width: number; height: number } {
+  const x0 = Math.max(0, Math.floor(x)), y0 = Math.max(0, Math.floor(y));
+  const x1 = Math.min(grid.size.width, Math.ceil(x + w));
+  const y1 = Math.min(grid.size.height, Math.ceil(y + h));
+  const rw = Math.max(0, x1 - x0), rh = Math.max(0, y1 - y0);
+  const data = new Uint8ClampedArray(rw * rh * 4);
+  for (let py = 0; py < rh; py++) {
+    for (let px = 0; px < rw; px++) {
+      const p = grid.getPixel(x0 + px, y0 + py);
+      if (p) data.set(p, (py * rw + px) * 4);
+    }
+  }
+  return { data, width: rw, height: rh };
+}
+
+/** Source-over blit of straight-alpha RGBA into the grid (clipboard paste). */
+export function blitRaster(
+  grid: TileGrid, x: number, y: number,
+  data: Uint8ClampedArray, w: number, h: number, opacity = 1,
+): number {
+  let n = 0;
+  for (let py = 0; py < h; py++) {
+    for (let px = 0; px < w; px++) {
+      const i = (py * w + px) * 4;
+      const a = (data[i + 3] / 255) * opacity;
+      if (a <= 0.001) continue;
+      deposit(grid, Math.floor(x) + px, Math.floor(y) + py,
+        data[i], data[i + 1], data[i + 2], a, "paint");
+      n++;
+    }
+  }
+  return n;
+}
+
+/** Fully erase a page region (clipboard cut). */
+export function eraseRect(grid: TileGrid, x: number, y: number, w: number, h: number): void {
+  const x0 = Math.floor(x), y0 = Math.floor(y);
+  for (let py = 0; py < h; py++) {
+    for (let px = 0; px < w; px++) {
+      deposit(grid, x0 + px, y0 + py, 0, 0, 0, 1, "eraser");
+    }
+  }
+}

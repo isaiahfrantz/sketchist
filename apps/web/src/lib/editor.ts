@@ -23,7 +23,7 @@ export interface Surface {
   persist: PagePersistence;
 }
 
-export type Mode = "draw" | "cells" | "letter";
+export type Mode = "draw" | "cells" | "letter" | "select";
 
 export interface EditorHooks {
   onSurfacesChanged?(): void;
@@ -45,6 +45,8 @@ export class BookEditor {
   selectedCellId: string | null = null;
   /** selected top object (balloon/text) in letter mode */
   selectedObjectId: string | null = null;
+  /** rect selection in select mode (clipboard ops; page coords) */
+  selectionRect: { x: number; y: number; w: number; h: number } | null = null;
   saveStatus = "idle";
 
   private constructor(
@@ -210,6 +212,11 @@ export class BookEditor {
     let set = this.dirtyByDoc.get(docId);
     if (!set) this.dirtyByDoc.set(docId, (set = new Set()));
     for (const k of keys) set.add(k);
+  }
+  /** External raster edits (clipboard cut/paste) report their tiles here —
+   *  same path as stroke dirtying: compositor blit + autosave. */
+  noteDirty(docId: string, keys: string[]): void {
+    if (keys.length) this.onDirty(docId, keys);
   }
   /** Compositor calls after blitting: hand tiles to autosave. */
   flushDirty(docId: string): string[] {

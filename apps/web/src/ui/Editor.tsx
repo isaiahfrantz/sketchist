@@ -2,9 +2,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   PagePersistence, registry, compilePack, exportGtoolkit, importGtoolkit, manifestFromSpecs,
-  StampStore, makeBalloon, makeText, defaultLettering,
+  StampStore, makeBalloon, makeText, defaultLettering, LETTERING_PRESETS,
   type Cell, type StampMeta, type StampMask, type ToolSpec, type TopObject, type BalloonObject,
 } from "@gutterpen/engine";
+import { clipboard, copySelection, pasteRasterAt, pasteObjects } from "../lib/clipboard";
 import { PAGE_W, PAGE_H, pageLabel, type BookEditor } from "../lib/editor";
 import {
   exportPagePngBytes, exportBookCbzBytes, exportBookPdfBytes, downloadBytes, safeFileName,
@@ -18,6 +19,7 @@ import { StampEditor, stampPngToMask } from "./StampEditor";
 export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void }) {
   const [version, setVersion] = useState(0);
   const [status, setStatus] = useState("idle");
+  const [msg, setMsg] = useState(""); // action feedback (copied/cut/pasted/exported…) — kept apart from the autosave status
   const [tool, setTool] = useState("core.pen");
   const [showTemplates, setShowTemplates] = useState(false);
   const [showStampEditor, setShowStampEditor] = useState(false);
@@ -55,6 +57,14 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
         if (e.shiftKey) editor.surface.page.redo(); else editor.surface.page.undo();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
         e.preventDefault(); editor.surface.page.redo();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault(); void editor.saveAll().then(() => setStatus("saved"));
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") {
+        e.preventDefault(); copyCurrent(false);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "x") {
+        e.preventDefault(); copyCurrent(true);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") {
+        e.preventDefault(); pasteCurrent();
       } else if (editor.mode === "draw" && /^[0-9]$/.test(e.key)) {
         const idx = e.key === "0" ? 9 : Number(e.key) - 1;
         const spec = tools[idx];
@@ -73,6 +83,8 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
         editor.mode = editor.mode === "cells" ? "draw" : "cells"; bump();
       } else if (e.key.toLowerCase() === "l" && !e.ctrlKey && !e.metaKey) {
         editor.mode = editor.mode === "letter" ? "draw" : "letter"; bump();
+      } else if (e.key.toLowerCase() === "s" && !e.ctrlKey && !e.metaKey) {
+        editor.mode = editor.mode === "select" ? "draw" : "select"; bump();
       }
     };
     addEventListener("keydown", onKey);
@@ -81,12 +93,12 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   }, [editor, version, packsVersion, showPacks, showStampEditor, showExport]);
 
   const runExport = async (fn: () => Promise<void>) => {
-    setStatus("exporting…");
+    setMsg("exporting…");
     try {
       await fn();
-      setStatus("exported");
+      setMsg("exported");
     } catch (e) {
-      setStatus(`export failed: ${String((e as Error)?.message ?? e)}`);
+      setMsg(`export failed: ${String((e as Error)?.message ?? e)}`);
     }
   };
   const bookName = () => safeFileName(editor.book.meta.title);
@@ -116,7 +128,7 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
       await nav.share({ files: [file], title: editor.book.meta.title });
     } else {
       downloadBytes(bytes, name, "application/vnd.comicbook+zip");
-      setStatus("share not supported here — CBZ downloaded (attach it to an email)");
+      setMsg("share not supported here — CBZ downloaded (attach it to an email)");
     }
   });
   useEffect(() => {
@@ -181,9 +193,9 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
       }
       registry.register(specs);
       setPacksVersion((v) => v + 1);
-      setStatus(`imported pack: ${manifest.name}`);
+      setMsg(`imported pack: ${manifest.name}`);
     } catch (e) {
-      setStatus(`import failed: ${String((e as Error)?.message ?? e)}`);
+      setMsg(`import failed: ${String((e as Error)?.message ?? e)}`);
     }
   };
 
@@ -213,6 +225,37 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
     bump();
   }
 
+  // ---------- clipboard (DESIGN §3.3): raster selection + vector objects ----------
+  function copyCurrent(cut: boolean) {
+    if (editor.mode === "select" && editor.selectionRect) {
+      if (copySelection(editor, editor.selectionRect, cut)) setMsg(cut ? "cut" : "copied");
+      return;
+    }
+    if (editor.mode === "letter" && editor.selectedObjectId) {
+      const o = editor.objectsOf(editor.activePageId).find((x) => x.id === editor.selectedObjectId);
+      if (!o) return;
+      clipboard.set({ kind: "objects", objects: [JSON.parse(JSON.stringify(o))] });
+      if (cut) {
+        editor.setObjects(editor.activePageId,
+          editor.objectsOf(editor.activePageId).filter((x) => x.id !== o.id));
+        editor.selectedObjectId = null;
+        void editor.saveBook();
+        bump();
+      }
+      setMsg(cut ? "cut" : "copied");
+    }
+  }
+  function pasteCurrent() {
+    const clip = clipboard.get();
+    if (!clip) return;
+    if (clip.kind === "raster") {
+      if (pasteRasterAt(editor, clipboard.getCursorHint())) setMsg("pasted");
+      return;
+    }
+    const n = pasteObjects(editor, editor.activePageId);
+    if (n) { setMsg(`pasted ${n} object${n > 1 ? "s" : ""}`); bump(); }
+  }
+
   async function applyTemplate(templateId: string) {
     await editor.applyTemplate(s.pageId, templateId);
     setShowTemplates(false);
@@ -232,9 +275,10 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
         <button onClick={() => setShowTemplates(true)}>Template…</button>
         <button onClick={async () => {
           const name = prompt("Template name:", `${editor.book.meta.title} layout`);
-          if (name) { await editor.saveAsUserTemplate(name); setStatus("template saved"); }
+          if (name) { await editor.saveAsUserTemplate(name); setMsg("template saved"); }
         }}>Save as template</button>
         <button data-export onClick={() => setShowExport(true)}>Export…</button>
+        <span id="msg" data-msg>{msg}</span>
         <span id="status">{s.kind === "cell" ? "CELL CANVAS · " : ""}{status}</span>
       </div>
       <div id="main">
@@ -358,6 +402,7 @@ function Toolbar({ editor, tool, pickTool, bump, cells, tools, userStamps, userS
           <button className={editor.mode === "draw" ? "active" : ""} onClick={() => { editor.mode = "draw"; bump(); }}>✏️ Draw</button>
           <button className={editor.mode === "cells" ? "active" : ""} onClick={() => { editor.mode = "cells"; bump(); }}>▦ Cells</button>
           <button className={editor.mode === "letter" ? "active" : ""} data-letter-mode onClick={() => { editor.mode = "letter"; bump(); }}>💬 Letter</button>
+          <button className={editor.mode === "select" ? "active" : ""} data-select-mode onClick={() => { editor.mode = "select"; bump(); }}>▭ Select</button>
           <span className="sep" />
         </>
       )}
@@ -396,6 +441,10 @@ function Toolbar({ editor, tool, pickTool, bump, cells, tools, userStamps, userS
         </>
       ) : editor.mode === "letter" ? (
         <LetterControls editor={editor} bump={bump} />
+      ) : editor.mode === "select" ? (
+        <span style={{ color: "#7d8694" }}>
+          drag = select region · Ctrl+C copy · Ctrl+X cut · Ctrl+V paste into any drawing (page or cell canvas)
+        </span>
       ) : (
         <>
           <span style={{ color: "#7d8694" }}>
@@ -487,9 +536,24 @@ function LetterControls({ editor, bump }: { editor: BookEditor; bump(): void }) 
             onChange={(e) => update((o) => ({ ...o, text: { ...o.text, bold: e.target.checked } }))} /> bold</label>
           <label><input type="checkbox" data-allcaps checked={sel.text.allCaps}
             onChange={(e) => update((o) => ({ ...o, text: { ...o.text, allCaps: e.target.checked } }))} /> caps</label>
+          <span className="sep" />
+          <span style={{ color: "#7d8694" }}>style</span>
+          {LETTERING_PRESETS.map((p) => (
+            <button key={p.id} data-preset={p.id} title={`Apply the ${p.name} lettering preset`}
+              onClick={() => update((o) => ({ ...o, text: p.apply(o.text) }))}>{p.name}</button>
+          ))}
           {sel.kind === "balloon" && (
             <>
+              <span className="sep" />
               <label>fill
+                <input type="color" data-fill-color value={rgbHex(sel.fillColor)}
+                  onChange={(e) => update((o) => ({ ...o, fillColor: hexRgb(e.target.value) }))} />
+              </label>
+              <label>border
+                <input type="color" data-border-color value={rgbHex(sel.borderColor)}
+                  onChange={(e) => update((o) => ({ ...o, borderColor: hexRgb(e.target.value) }))} />
+              </label>
+              <label>fill mode
                 <select data-fill-mode value={sel.fillMode}
                   onChange={(e) => update((o) => ({ ...o, fillMode: e.target.value as "opaque" | "transparent" }))}>
                   <option value="opaque">opaque</option>

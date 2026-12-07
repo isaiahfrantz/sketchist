@@ -181,6 +181,8 @@ export function drawFrame(opts: {
   selectedObjectId?: string | null;
   /** letter mode: draw selection handles on the selected object */
   letterMode?: boolean;
+  /** select mode: rect selection highlight (page space) */
+  selection?: { x: number; y: number; w: number; h: number } | null;
 }): void {
   const { ctx, dpr, view, viewW, viewH, pageW, pageH, raster, cells, showCells, selectedCellId } = opts;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -200,6 +202,17 @@ export function drawFrame(opts: {
       selectedCellId, designVertex: opts.designVertex,
       selectedObjectId: opts.selectedObjectId, letterHandles: opts.letterMode === true,
     });
+  }
+  if (opts.selection && opts.selection.w > 0 && opts.selection.h > 0) {
+    const s = opts.selection;
+    ctx.save();
+    ctx.fillStyle = "rgba(58, 134, 255, 0.12)";
+    ctx.strokeStyle = "#3a86ff";
+    ctx.lineWidth = Math.max(1, 1.5 / view.scale);
+    ctx.setLineDash([6 / view.scale, 4 / view.scale]);
+    ctx.fillRect(s.x, s.y, s.w, s.h);
+    ctx.strokeRect(s.x, s.y, s.w, s.h);
+    ctx.restore();
   }
 
   // page outline

@@ -195,7 +195,7 @@ export async function runSpec({ url }) {
     await page.selectOption("[data-export-dest]", { label: "E2E Dav" });
     await page.click("[data-export-cbz]");
     await page.waitForFunction(() =>
-      (document.querySelector("#status")?.textContent ?? "") === "exported", { timeout: 20000 });
+      (document.querySelector("#msg")?.textContent ?? "") === "exported", { timeout: 20000 });
     const cbzNames = [...dav.files.keys()];
     check("CBZ written into the WebDAV target dir",
       cbzNames.some((n) => n.startsWith("gutterpen/") && n.endsWith(".cbz")), JSON.stringify(cbzNames));

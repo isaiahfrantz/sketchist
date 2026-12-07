@@ -49,8 +49,17 @@ space = new freehand cell, Del removes, double-click opens the cell's own canvas
 With a cell selected, **alt-drag / alt-wheel** (touch: 1-finger / 2-finger pinch)
 pan/zoom the cell's view into its canvas; Escape deselects / returns to the page.
 **Drawings menu** (side panel): every page and cell canvas — open any one.
+**Select mode** (`S` or the ▭ button): drag a rect, then Ctrl+C / Ctrl+X /
+Ctrl+V — copy or cut the region and paste it into **any drawing** (another
+page or a cell canvas), centered on your cursor. In letter mode, Ctrl+C/X/V
+copy/cut/paste the selected **object** (balloons/text) across pages instead.
+Ctrl+S saves everything.
+**Lettering styles**: with a balloon/text selected, the toolbar has size,
+color, bold, caps, **style presets** (Plain/Inked/SFX/Outline), and for
+balloons: fill + border colors, fill mode, tail style, and contain-in-cell.
 Autosave (700 ms debounced, OPFS) restores automatically on reload — if a restore
-fails the app will **not** overwrite the stored doc.
+fails the app will **not** overwrite the stored doc. Action feedback (copied/
+cut/pasted/exported…) shows in `#msg`; autosave state in `#status`.
 
 **Export** (topbar Export…): current page as PNG, whole book as CBZ (comic
 archive) or PDF (72/150/300 dpi presets, high/medium/low JPEG quality). Exports
