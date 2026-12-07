@@ -103,6 +103,29 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
     }
   };
   const bookName = () => safeFileName(editor.book.meta.title);
+  // Page ops: inline on desktop, inside the ⋯ overflow menu below 64rem (DESIGN §6.26).
+  // Native <details> = keyboard-accessible dropdown with zero state machinery.
+  const overflowRef = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      const d = overflowRef.current;
+      if (d?.open && !d.contains(e.target as Node)) d.open = false;
+    };
+    document.addEventListener("click", onDocClick);
+    return () => document.removeEventListener("click", onDocClick);
+  }, []);
+  const pageOps: { label: string; disabled?: boolean; fn: () => void | Promise<void> }[] = [
+    { label: "− Remove page", disabled: editor.book.pageOrder.length <= 1,
+      fn: async () => { await editor.removePage(s.pageId); bump(); } },
+    { label: "Duplicate",
+      fn: async () => { const id = await editor.duplicatePage(s.pageId); await editor.openPage(id); bump(); } },
+    { label: "Template…", fn: () => { setShowTemplates(true); } },
+    { label: "Save as template",
+      fn: async () => {
+        const name = prompt("Template name:", `${editor.book.meta.title} layout`);
+        if (name) { await editor.saveAsUserTemplate(name); setMsg("template saved"); }
+      } },
+  ];
   /** send bytes to the chosen destination (download or a configured storage system) */
   const deliver = async (name: string, bytes: Uint8Array, mime: string) => {
     if (exportDest === "download") { downloadBytes(bytes, name, mime); return; }
@@ -305,15 +328,22 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
         <button onClick={async () => { await editor.saveAll(); onExit(); }} title="Back to bookshelf">← Library</button>
         <span className="title">{editor.book.meta.title}</span>
         <span className="sep" />
-        <button disabled={editor.book.pageOrder.length <= 1} onClick={async () => {
-          await editor.removePage(s.pageId); bump();
-        }}>− Remove page</button>
-        <button onClick={async () => { const id = await editor.duplicatePage(s.pageId); await editor.openPage(id); bump(); }}>Duplicate</button>
-        <button onClick={() => setShowTemplates(true)}>Template…</button>
-        <button onClick={async () => {
-          const name = prompt("Template name:", `${editor.book.meta.title} layout`);
-          if (name) { await editor.saveAsUserTemplate(name); setMsg("template saved"); }
-        }}>Save as template</button>
+        <span className="pageops-inline">
+          {pageOps.map((op) => (
+            <button key={op.label} disabled={op.disabled} onClick={() => void op.fn()}>{op.label}</button>
+          ))}
+        </span>
+        <details className="pageops-overflow" ref={overflowRef} data-overflow-menu>
+          <summary data-overflow-toggle title="Page actions">⋯</summary>
+          <div className="overflow-panel">
+            {pageOps.map((op) => (
+              <button key={op.label} disabled={op.disabled}
+                onClick={() => { if (overflowRef.current) overflowRef.current.open = false; void op.fn(); }}>
+                {op.label}
+              </button>
+            ))}
+          </div>
+        </details>
         <button data-export onClick={() => setShowExport(true)}>Export…</button>
         <span id="msg" data-msg>{msg}</span>
         <span id="status">{s.kind === "cell" ? "CELL CANVAS · " : ""}{status}</span>
