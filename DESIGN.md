@@ -79,6 +79,12 @@ Input goes through a single **input pipeline** (in `@gutterpen/engine`):
 | Multi-touch pinch/rotate/pan | Universal | Two-finger = viewport gesture, never draws. `pointerType` bookkeeping keeps pen strokes uninterrupted. |
 | Palm rejection | No reliable web API | "Stylus only" toggle (filters `pointerType==="touch"` for drawing) + size/speed heuristic; recommend iPadOS "Draw using Apple Pencil Only". |
 | Refresh rate | Safari honors ProMotion (rAF up to 120 Hz) | Budget: input-to-pixel ≤ 1 frame; no synchronous work in `pointermove`. |
+| **Desktop stylus & graphics tablets** | Wacom/Huion/XP-Pen (pen tablets **and** pen displays), Surface/convertible pens arrive via the OS driver as `pointerType:"pen"` with pressure + tilt in Chrome/Edge/Firefox (all OSes) and Safari (macOS). **Windows: driver must have Windows Ink enabled** (Wacom "Use Windows Ink", Huion/XP-Pen equivalents) or the pen arrives as a mouse with pressure stuck at 0.5. **Linux: reliable on X11/XWayland; native Wayland depends on the compositor *and* browser implementing the `wp_tablet` protocol — Chrome/Firefox are the likely-good paths; verify per-machine in stylus-lab.** Electron = same Chromium behavior as Chrome. | First-class drawing target, identical engine pipeline — desktop is not second-class. stylus-lab prints a driver-remediation hint when pressure is stuck at 0.5. |
+| `pointerrawupdate` (unthrottled high-rate input) | Chrome/Edge 77+, Firefox 148+, **not Safari** — and secure context only (https/**localhost**). | Feature-detected: when present, listen on raw events instead of rAF-aligned `pointermove` for lower ink latency (never both for the same pointer — duplicates samples). Handler must stay fast or it backfires. |
+| Pen barrel buttons & eraser end | PointerEvent `buttons` bits: barrel = secondary button; pen-eraser-end arrives via driver (bit 32 where supported) | User-configurable mapping: eraser-end ↔ return to previous tool (like desktop apps); barrel → eraser/eyedropper/pan. |
+| System cursor over canvas | OS cursor is wrong for drawing | Hide it over the canvas; render brush-tip cursor (brush size/shape) + hover ghost where hover exists. |
+
+**Escape hatch (only if evidence demands it):** if the Chromium Pointer Events path proves insufficient on some desktop (rate/precision), an Electron native module (Wacom ICBT SDK / XInput2 raw reading) can feed the same input-pipeline entry point. Not built unless stylus-lab measurements justify it.
 
 **M0 deliverable is a stylus probe page** (`apps/stylus-lab`): a tiny Vite app that draws with/without coalescing, logs pressure/tilt/hover availability, and measures latency. It becomes our device-test matrix tool forever (we'll open it on real iPads/Androids via TestFlight-bundled build or just Safari).
 
@@ -212,7 +218,7 @@ Sync rules: last-write-wins per page with conflict snapshots kept (no silent dat
 18. **Performance budget as a hard requirement**: 60 fps drawing on a mid-tier iPad at typical page sizes; input-to-pixel < 1–2 frames; document the budget and test it in stylus-lab.
 19. **iOS WKWebView memory limits** are the main technical risk → tiling + managed texture budgets are not optional; verify early on a real iPad (M0).
 20. **Accessibility**: keyboard shortcuts + command palette (desktop), large touch targets, reduced-motion, colorblind-safe UI; canvas gets a textual description hook for screen readers.
-21. **Keyboard/mouse ergonomics on desktop/browser**: modifier-key tool switching (alt=eyedropper, [ ] size), scroll pan/zoom.
+21. **Keyboard/mouse/pen ergonomics on desktop/browser**: modifier-key tool switching (alt=eyedropper, [ ] size), scroll pan/zoom, **configurable pen barrel-button and eraser-end mappings** (desktop equivalent of the Pencil double-tap workflow), brush-tip custom cursor.
 22. **Import story**: open older `.gpen` (schema versioning), import PDF/PNG pages as references.
 23. **Font licensing discipline**: system fonts + Google Fonts (OFL) built-in; warn on commercial-use restrictions for user-imported fonts; fonts are referenced, never embedded, in `.gpen`.
 24. **Privacy**: no telemetry by default; all storage local until the user picks a provider; share links expirable/revocable.
@@ -250,7 +256,7 @@ Recorded device traces from the iPad (M6) get committed as regression fixtures.
 
 ## 9. Roadmap
 
-- **M0 — Foundations (browser):** pnpm monorepo scaffold, CI, **stylus-lab probe page** live-tested on desktop Chrome/Firefox/Safari; format v0 spec + zip round-trip test.
+- **M0 — Foundations (browser):** pnpm monorepo scaffold, CI, **stylus-lab probe page** live-tested on desktop Chrome/Firefox/Safari **with the user's real stylus/tablet hardware** plus mouse emulation checks (pressure-stuck-at-0.5 detection, X11-vs-Wayland check on the Linux dev box); format v0 spec + zip round-trip test.
 - **M1 — Engine core:** input pipeline (coalesced/pressure/smoothing), tiled raster viewport, brush engine v1 (pen/pencil/eraser/fill), undo, autosave to OPFS.
 - **M2 — Books & cells:** bookshelf UI, pages + templates, cell designer (shapes, point editing, line styles), cell edit mode w/ transform+clip, drawings side menu.
 - **M3 — Toolset:** full core pack (pastels/chalk/brushes/airbrush/stamps), tool-pack format, stamp/texture maker.
@@ -266,9 +272,11 @@ Recorded device traces from the iPad (M6) get committed as regression fixtures.
 3. v1 web deployment: static hosting + Service Worker PWA — where does it live?
 4. Monetization split (free vs. pro tool packs) — deferred.
 5. Server/sync protocol (future project) — keep change-log format honest enough that sync is bolt-on; revisit at M5.
+6. Desktop stylus hardware inventory: which devices (pen tablet vs. pen display vs. pen PC), brand/driver, and X11 vs. Wayland on the Linux dev box — answered in M0 via stylus-lab.
 
 ## 11. Decision log
 
 - 2026-12-06 — Stack: TS+Vite monorepo, custom hybrid canvas engine (Canvas2D→WebGL2 behind interface), React UI shell, Capacitor (iOS/Android), Electron desktop (Tauri revisited post-v1). Rejected: Flutter, RN+Skia, tldraw/Excalidraw bases, PWA-only.
 - 2026-12-06 — First deliverable is `apps/stylus-lab` (probe + latency + device matrix tool).
 - 2026-12-06 — Third-party tool packs are declarative (JSON+assets); no JS plugin execution in v1.
+- 2026-12-06 — **Desktop stylus is a first-class target**: graphics tablets/pen displays/Surface pens via Pointer Events (pressure+tilt) in all desktop browsers + Electron; Windows Ink driver requirement; `pointerrawupdate` when available (Chrome/Edge/FF, not Safari); barrel/eraser-end remapping; native Wacom-SDK module held as evidence-gated escape hatch.
