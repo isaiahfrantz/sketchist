@@ -131,9 +131,22 @@ export async function runSpec({ url }) {
     check("PDF export: %PDF magic, both pages embedded", pdf150.magic === "%PDF" && pdf150.len > 10000, JSON.stringify(pdf150));
     check("PDF dpi ordering: 150dpi bigger than 72dpi", pdf150.len > pdf72.len, `${pdf150.len} vs ${pdf72.len}`);
 
+    // ---------- 3b. webtoon vertical strip export (§6.15) ----------
+    const webtoon = await page.evaluate(async () => {
+      const bytes = await window.__gpen.exportBookWebtoonBytes();
+      const bmp = await createImageBitmap(new Blob([bytes.slice()], { type: "image/png" }));
+      return { magic: [bytes[0], bytes[1], bytes[2], bytes[3]], w: bmp.width, h: bmp.height };
+    });
+    const expectedH = Math.round(2200 * (1080 / 1600)) * 2; // 2 pages stacked at 1080 wide
+    check("webtoon strip: PNG, 1080 wide, pages stacked",
+      webtoon.magic.join(",") === "137,80,78,71" && webtoon.w === 1080 && webtoon.h === expectedH,
+      JSON.stringify({ ...webtoon, expectedH }));
+
     // ---------- 4. UI export flow (CBZ download) ----------
     await page.click("[data-export]");
     await page.waitForSelector("[data-export-cbz]");
+    check("webtoon export button present in dialog",
+      (await page.locator("[data-export-webtoon]").count()) === 1);
     const [download] = await Promise.all([
       page.waitForEvent("download", { timeout: 30000 }),
       page.click("[data-export-cbz]"),

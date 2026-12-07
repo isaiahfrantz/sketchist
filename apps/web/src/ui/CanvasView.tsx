@@ -21,7 +21,7 @@ import {
   drawFrame, hitTestCells, nearCellEdge, screenToPage,
   hitTestTopObjects, resizeBalloonCorner, rotateBalloonTo, type ViewTransform,
 } from "../lib/compositor";
-import { exportPagePngBytes, exportBookCbzBytes, exportBookPdfBytes } from "../lib/exporter";
+import { exportPagePngBytes, exportBookCbzBytes, exportBookPdfBytes, exportBookWebtoonBytes } from "../lib/exporter";
 
 interface Props {
   editor: BookEditor;
@@ -616,6 +616,7 @@ export function CanvasView({ editor, requestRerender }: Props) {
       exportPagePngBytes: (pageId?: string) => exportPagePngBytes(editor, pageId ?? editor.activePageId),
       exportBookCbzBytes: () => exportBookCbzBytes(editor),
       exportBookPdfBytes: (dpi?: number) => exportBookPdfBytes(editor, { dpi }),
+      exportBookWebtoonBytes: () => exportBookWebtoonBytes(editor),
       forceFullRedraw: (docId: string) => fullyBlitted.delete(docId ?? editor.activeDocId),
       screenToPage: (sx: number, sy: number) => screenToPage(view, sx, sy),
     };

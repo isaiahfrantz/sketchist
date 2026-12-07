@@ -65,7 +65,8 @@ fails the app will **not** overwrite the stored doc. Action feedback (copied/
 cut/pasted/exported…) shows in `#msg`; autosave state in `#status`.
 
 **Export** (topbar Export…): current page as PNG, whole book as CBZ (comic
-archive) or PDF (72/150/300 dpi presets, high/medium/low JPEG quality). Exports
+archive), PDF (72/150/300 dpi presets, high/medium/low JPEG quality), or a
+**webtoon vertical strip** (1080 px-wide stacked PNG, scroll-ready §6.15). Exports
 render through the same compositor as the screen (`paintPage`), and open
 surfaces are authoritative — unsaved ink is included. The destination
 dropdown picks where files go: download, or any configured storage system;

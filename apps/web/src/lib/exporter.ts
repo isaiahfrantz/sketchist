@@ -28,6 +28,39 @@ async function rasterForDoc(ed: BookEditor, docId: string): Promise<OffscreenCan
   return off;
 }
 
+/** Everything paintPage needs for one page (raster + cells + cell canvases). */
+async function pageRasterParts(ed: BookEditor, pageId: string) {
+  const cells = ed.cellsOf(pageId) as Cell[];
+  const cellLayers: { cell: Cell; raster: OffscreenCanvas }[] = [];
+  for (const c of cells) {
+    const raster = await rasterForDoc(ed, cellDocId(ed.book.meta.id, pageId, c.id));
+    if (raster) cellLayers.push({ cell: c, raster });
+  }
+  return {
+    pageRaster: await rasterForDoc(ed, pageDocId(ed.book.meta.id, pageId)),
+    cells, cellLayers,
+  };
+}
+
+/**
+ * Paint one page into `ctx` at `scale`, offset `offsetY` device px down —
+ * shared by single-page render and the webtoon strip stack.
+ */
+async function paintPageToCtx(
+  ed: BookEditor, pageId: string,
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  scale: number, offsetY: number,
+): Promise<void> {
+  const parts = await pageRasterParts(ed, pageId);
+  ctx.setTransform(scale, 0, 0, scale, 0, offsetY);
+  paintPage(ctx, {
+    pageW: PAGE_W, pageH: PAGE_H,
+    raster: parts.pageRaster, cells: parts.cells, cellLayers: parts.cellLayers,
+    topObjects: ed.objectsOf(pageId),
+    clipPaint: true, borders: true,
+  });
+}
+
 /**
  * Render one page to image bytes at `scale` (1 = working resolution).
  * `mime` image/png or image/jpeg; jpeg quality 0..1 (ignored for png).
@@ -37,21 +70,7 @@ export async function renderPageBytes(
 ): Promise<Uint8Array> {
   const w = Math.round(PAGE_W * scale), h = Math.round(PAGE_H * scale);
   const off = new OffscreenCanvas(w, h);
-  const ctx = off.getContext("2d")!;
-  const cells = ed.cellsOf(pageId) as Cell[];
-  const cellLayers: { cell: Cell; raster: OffscreenCanvas }[] = [];
-  for (const c of cells) {
-    const raster = await rasterForDoc(ed, cellDocId(ed.book.meta.id, pageId, c.id));
-    if (raster) cellLayers.push({ cell: c, raster });
-  }
-  ctx.setTransform(scale, 0, 0, scale, 0, 0);
-  paintPage(ctx, {
-    pageW: PAGE_W, pageH: PAGE_H,
-    raster: await rasterForDoc(ed, pageDocId(ed.book.meta.id, pageId)),
-    cells, cellLayers,
-    topObjects: ed.objectsOf(pageId),
-    clipPaint: true, borders: true,
-  });
+  await paintPageToCtx(ed, pageId, off.getContext("2d")!, scale, 0);
   const blob = await off.convertToBlob(mime === "image/jpeg" ? { type: mime, quality } : { type: mime });
   return new Uint8Array(await blob.arrayBuffer());
 }
@@ -98,6 +117,34 @@ export function downloadBytes(bytes: Uint8Array, name: string, mime: string): vo
   a.download = name;
   a.click();
   URL.revokeObjectURL(a.href);
+}
+
+/** Webtoon vertical-strip export (DESIGN §6.15): pages stacked, scroll-ready. */
+export const WEBTOON_WIDTH = 1080;
+/** Practical canvas cap; longer books get scaled down (CBZ/PDF suit those). */
+const WEBTOON_MAX_HEIGHT = 30000;
+
+export async function exportBookWebtoonBytes(
+  ed: BookEditor, opts: { width?: number; format?: "png" | "jpeg"; quality?: number } = {},
+): Promise<Uint8Array> {
+  const pages = ed.book.pageOrder;
+  if (!pages.length) throw new Error("webtoon: book has no pages");
+  const width = Math.max(200, Math.min(4096, opts.width ?? WEBTOON_WIDTH));
+  let scale = width / PAGE_W;
+  const maxScale = WEBTOON_MAX_HEIGHT / (pages.length * PAGE_H);
+  if (scale > maxScale) scale = maxScale; // very long books: shrink to fit the cap
+  const w = Math.round(PAGE_W * scale);
+  const pageH = Math.round(PAGE_H * scale);
+  const strip = new OffscreenCanvas(w, pageH * pages.length);
+  const ctx = strip.getContext("2d")!;
+  for (let i = 0; i < pages.length; i++) {
+    await paintPageToCtx(ed, pages[i], ctx, scale, i * pageH);
+  }
+  const format = opts.format ?? "png";
+  const blob = await strip.convertToBlob(
+    format === "jpeg" ? { type: "image/jpeg", quality: opts.quality ?? 0.85 } : { type: "image/png" },
+  );
+  return new Uint8Array(await blob.arrayBuffer());
 }
 
 export const safeFileName = (title: string) =>

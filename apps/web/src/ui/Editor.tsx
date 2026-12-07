@@ -8,7 +8,8 @@ import {
 import { clipboard, copySelection, pasteRasterAt, pasteObjects } from "../lib/clipboard";
 import { PAGE_W, PAGE_H, pageLabel, type BookEditor } from "../lib/editor";
 import {
-  exportPagePngBytes, exportBookCbzBytes, exportBookPdfBytes, downloadBytes, safeFileName,
+  exportPagePngBytes, exportBookCbzBytes, exportBookPdfBytes, exportBookWebtoonBytes,
+  downloadBytes, safeFileName,
   type PdfQuality,
 } from "../lib/exporter";
 import { listTargets, type StorageTarget } from "../lib/storages";
@@ -117,6 +118,9 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   });
   const exportPdf = () => runExport(async () => {
     await deliver(`${bookName()}.pdf`, await exportBookPdfBytes(editor, { dpi: exportDpi, quality: exportQuality }), "application/pdf");
+  });
+  const exportWebtoon = () => runExport(async () => {
+    await deliver(`${bookName()}-webtoon.png`, await exportBookWebtoonBytes(editor), "image/png");
   });
   /** email/share the book as a zip (CBZ); falls back to download */
   const shareBook = () => runExport(async () => {
@@ -391,6 +395,10 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
                 <button data-export-share onClick={() => void shareBook()}>Email / share…</button>
                 <button data-export-cbz onClick={() => void exportCbz()}>CBZ</button>
               </span>
+            </div>
+            <div className="row spread">
+              <span>Whole book — webtoon vertical strip (scroll-ready)</span>
+              <button data-export-webtoon onClick={() => void exportWebtoon()}>PNG</button>
             </div>
             <div className="row spread">
               <span>Whole book — PDF</span>
