@@ -1,0 +1,485 @@
+/**
+ * CanvasView: owns the visible <canvas>, the viewport, the render loop and ALL
+ * pointer input. Modes:
+ *  - page + draw      → strokes into the page raster (M1 pipeline)
+ *  - page + cells     → cell designer: click select, drag body/edge to move or
+ *                       resize rect/ellipse, drag vertices on polygon/freehand,
+ *                       double-click a cell → open its canvas; "add" drag draws
+ *                       a new freehand cell
+ *  - cell canvas      → strokes into the cell's own raster; pinch/pan adjusts
+ *                       the cell VIEW transform (what shows through the cell)
+ */
+import { useEffect, useRef } from "react";
+import {
+  shapeBounds, withMovedVertex, withResizedBox, pointInShape, newCellId, makeCell,
+  cellDocId, PagePersistence, pageToCanvas,
+  type Cell, type CellTransform, type StylusSample,
+} from "@gutterpen/engine";
+import { PAGE_W, PAGE_H, type BookEditor } from "../lib/editor";
+import { drawFrame, hitTestCells, nearCellEdge, screenToPage, type ViewTransform } from "../lib/compositor";
+
+interface Props {
+  editor: BookEditor;
+  version: number;             // bump → re-attach scene state
+  requestRerender(): void;     // chrome refresh after model edits
+}
+
+export function CanvasView({ editor, requestRerender }: Props) {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current!, wrap = wrapRef.current!;
+    const ctx = canvas.getContext("2d")!;
+    const view: ViewTransform = { scale: 0.35, ox: 20, oy: 20 };
+    let dpr = 1;
+    let raf = 0;
+    let running = true;
+
+    // per-surface last blit cache so we only putImageData dirty tiles
+    const rasters = new Map<string, OffscreenCanvas>();
+    const fullyBlitted = new Set<string>();
+
+    function rasterFor(docId: string) {
+      let r = rasters.get(docId);
+      if (!r) {
+        r = new OffscreenCanvas(PAGE_W, PAGE_H);
+        rasters.set(docId, r);
+      }
+      return r;
+    }
+
+    // Cell canvases shown through the page: lazily loaded from persistence
+    // (the cell's own doc), then kept in sync via the shared raster cache when
+    // the user edits the cell (active surface shares the same cache entry).
+    const cellLoading = new Set<string>();
+    function ensureCellRaster(cd: string): OffscreenCanvas {
+      const r = rasterFor(cd);
+      if (!fullyBlitted.has(cd) && !cellLoading.has(cd)) {
+        cellLoading.add(cd);
+        void (async () => {
+          try {
+            const loaded = await PagePersistence.load(cd, editor.store, editor.codec);
+            if (loaded) {
+              const buf = new Uint8ClampedArray(PAGE_W * PAGE_H * 4);
+              loaded.grid.copyTilesInto(buf, PAGE_W);
+              r.getContext("2d")!.putImageData(new ImageData(buf, PAGE_W, PAGE_H), 0, 0);
+            }
+            fullyBlitted.add(cd);
+          } catch { /* fresh cell canvas — stays empty */ }
+          cellLoading.delete(cd);
+        })();
+      }
+      return r;
+    }
+
+    function resize() {
+      dpr = window.devicePixelRatio || 1;
+      canvas.width = Math.round(wrap.clientWidth * dpr);
+      canvas.height = Math.round(wrap.clientHeight * dpr);
+    }
+    const ro = new ResizeObserver(resize);
+    ro.observe(wrap);
+    resize();
+
+    function surface() { return editor.surface; }
+
+    let lastActiveDoc = "";
+    function frame() {
+      if (!running) return;
+      const s = surface();
+      // Surface switch: rebuild the active raster from its authoritative grid
+      // (cheap, only on switch) and drop caches for pages that no longer exist.
+      if (s.docId !== lastActiveDoc) {
+        lastActiveDoc = s.docId;
+        fullyBlitted.delete(s.docId);
+        const livePages = new Set(editor.book.pageOrder);
+        for (const k of [...rasters.keys()]) {
+          const pid = k.split("--")[1];
+          if (pid && !livePages.has(pid)) rasters.delete(k);
+        }
+      }
+      const r = rasterFor(s.docId);
+      const rctx = r.getContext("2d")!;
+      // Dirty tiles in one step: the editor hands them to autosave AND to us
+      // (Page drains the grid's dirty set into BookEditor.dirtyByDoc — polling
+      // grid.takeDirty() here would always see an empty set).
+      const dirty = new Set(editor.flushDirty(s.docId));
+      if (!fullyBlitted.has(s.docId)) {
+        // full blit: rebuild the whole raster from tiles
+        const buf = new Uint8ClampedArray(PAGE_W * PAGE_H * 4);
+        s.page.grid.copyTilesInto(buf, PAGE_W);
+        rctx.putImageData(new ImageData(buf, PAGE_W, PAGE_H), 0, 0);
+        fullyBlitted.add(s.docId);
+      } else if (dirty.size) {
+        for (const key of dirty) {
+          const [tx, ty] = s.page.grid.tileIndex(key);
+          rctx.putImageData(
+            new ImageData(new Uint8ClampedArray(s.page.grid.getTile(tx, ty)), 256, 256),
+            tx * 256, ty * 256,
+          );
+        }
+      }
+      const showCells = s.kind === "page";
+      // Composite each cell's own canvas through the page (transformed + clipped).
+      const cellLayers = showCells
+        ? editor.cellsOf(s.pageId).map((c) => ({
+            cell: c, raster: ensureCellRaster(cellDocId(editor.book.meta.id, s.pageId, c.id)),
+          }))
+        : undefined;
+      drawFrame({
+        ctx, dpr, viewW: canvas.width / dpr, viewH: canvas.height / dpr,
+        view, pageW: PAGE_W, pageH: PAGE_H, raster: r,
+        cells: editor.cellsOf(s.pageId),
+        showCells,
+        selectedCellId: editor.mode === "cells" ? editor.selectedCellId : null,
+        designVertex: editor.mode === "cells" && editor.selectedCellId
+          ? { cellId: editor.selectedCellId, index: 0 } : null,
+        cellLayers,
+      });
+      raf = requestAnimationFrame(frame);
+    }
+
+    document.addEventListener("visibilitychange", onVis);
+    function onVis() { if (!document.hidden) frame(); }
+
+    raf = requestAnimationFrame(frame);
+
+    // ---------------- input ----------------
+    const touches = new Map<number, { x: number; y: number }>();
+    let drawPointer: number | null = null;
+    let panStart: { x: number; y: number; ox: number; oy: number } | null = null;
+    let pinch: { dist: number; scale: number; cx: number; cy: number } | null = null;
+    let spaceDown = false;
+    const onKeyDown = (e: KeyboardEvent) => { if (e.code === "Space") spaceDown = true; };
+    const onKeyUp = (e: KeyboardEvent) => { if (e.code === "Space") spaceDown = false; };
+    addEventListener("keydown", onKeyDown);
+    addEventListener("keyup", onKeyUp);
+
+    function toSample(e: PointerEvent): StylusSample {
+      const rect = canvas.getBoundingClientRect();
+      const p = screenToPage(view, e.clientX - rect.left, e.clientY - rect.top);
+      return {
+        x: p.x, y: p.y, t: e.timeStamp, pressure: e.pressure,
+        tiltX: e.tiltX, tiltY: e.tiltY,
+        pointerType: (e.pointerType || "") as StylusSample["pointerType"],
+        buttons: e.buttons, isPrimary: e.isPrimary,
+      };
+    }
+    function pagePoint(e: PointerEvent) {
+      const rect = canvas.getBoundingClientRect();
+      return screenToPage(view, e.clientX - rect.left, e.clientY - rect.top);
+    }
+
+    // --- cells-mode drag state ---
+    type CellDrag =
+      | { kind: "move"; cellId: string; start: { x: number; y: number }; orig: Cell["shape"] }
+      | { kind: "resize"; cellId: string; anchor: { x: number; y: number } }
+      | { kind: "vertex"; cellId: string; index: number }
+      | { kind: "newfreehand"; points: { x: number; y: number }[] };
+    let cellDrag: CellDrag | null = null;
+
+    // --- cell VIEW transform gestures (cells mode + selected cell) ---
+    // Pan/zoom the window a cell shows into its own canvas (DESIGN §3.1).
+    // Desktop: alt-drag pans, alt-wheel zooms. Touch: 1 finger pans, 2 pinch-zooms.
+    let cellPan: { cellId: string; x: number; y: number; orig: CellTransform } | null = null;
+    let cellPinch: { cellId: string; dist: number; scale: number; orig: CellTransform } | null = null;
+    let cellSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+    function selectedCellForGesture(): Cell | null {
+      const s = surface();
+      if (s.kind !== "page" || editor.mode !== "cells" || !editor.selectedCellId) return null;
+      return editor.cellsOf(s.pageId).find((c) => c.id === editor.selectedCellId) ?? null;
+    }
+    function setCellTransform(cellId: string, t: CellTransform) {
+      const s = surface();
+      const cells = editor.cellsOf(s.pageId);
+      const i = cells.findIndex((c) => c.id === cellId);
+      if (i < 0) return;
+      cells[i] = { ...cells[i], transform: t };
+      editor.setCells(s.pageId, cells);
+    }
+    /** Drag content by dPage (page px): t' = t - scale⁻¹·R(-θ)·dPage. */
+    function panCellFrom(cell: Cell, orig: CellTransform, d: { x: number; y: number }): CellTransform {
+      const c = Math.cos(orig.rotation), s = Math.sin(orig.rotation);
+      return {
+        x: orig.x - (d.x * c + d.y * s) / orig.scale,
+        y: orig.y - (-d.x * s + d.y * c) / orig.scale,
+        scale: orig.scale, rotation: orig.rotation,
+      };
+    }
+    /** Zoom keeping the cell's center anchored: t' = p0 - scale'⁻¹·R(-θ)·center. */
+    function zoomCellTransform(cell: Cell, newScale: number): CellTransform {
+      const b = shapeBounds(cell.shape);
+      const cp = { x: b.x + b.w / 2, y: b.y + b.h / 2 };
+      const p0 = pageToCanvas(cp, cell);
+      const t = cell.transform;
+      const c = Math.cos(t.rotation), s = Math.sin(t.rotation);
+      return {
+        x: p0.x - (cp.x * c + cp.y * s) / newScale,
+        y: p0.y - (-cp.x * s + cp.y * c) / newScale,
+        scale: newScale, rotation: t.rotation,
+      };
+    }
+    function scheduleCellSave() {
+      if (cellSaveTimer) clearTimeout(cellSaveTimer);
+      cellSaveTimer = setTimeout(() => { cellSaveTimer = null; void editor.saveBook(); }, 500);
+    }
+
+    const onDown = (e: PointerEvent) => {
+      try { canvas.setPointerCapture(e.pointerId); } catch { /* synthetic */ }
+      if (e.pointerType === "touch") {
+        touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        const sel = selectedCellForGesture();
+        if (touches.size === 2) {
+          if (drawPointer !== null) { surface().page.endStroke(); drawPointer = null; }
+          const [a, b] = [...touches.values()];
+          if (sel) {
+            cellPinch = { cellId: sel.id, dist: Math.hypot(a.x - b.x, a.y - b.y), scale: sel.transform.scale, orig: { ...sel.transform } };
+          } else {
+            pinch = { dist: Math.hypot(a.x - b.x, a.y - b.y), scale: view.scale, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 };
+          }
+        } else if (touches.size === 1) {
+          if (sel) cellPan = { cellId: sel.id, x: e.clientX, y: e.clientY, orig: { ...sel.transform } };
+          else panStart = { x: e.clientX, y: e.clientY, ox: view.ox, oy: view.oy };
+        }
+        return; // fingers never draw
+      }
+      // cells mode + selected cell: alt-drag pans the CELL VIEW (not the page)
+      const selCell = selectedCellForGesture();
+      if (e.button === 0 && e.altKey && selCell) {
+        cellPan = { cellId: selCell.id, x: e.clientX, y: e.clientY, orig: { ...selCell.transform } };
+        return;
+      }
+      const wantPan = spaceDown || e.button === 1 || (e.button === 0 && e.altKey);
+      if (wantPan) { panStart = { x: e.clientX, y: e.clientY, ox: view.ox, oy: view.oy }; return; }
+
+      const s = surface();
+      if (s.kind === "cell") {
+        // drawing inside the cell canvas
+        if (drawPointer === null) { drawPointer = e.pointerId; s.page.beginStroke(toSample(e)); }
+        return;
+      }
+      // page surface
+      if (editor.mode === "draw") {
+        if (drawPointer === null) { drawPointer = e.pointerId; s.page.beginStroke(toSample(e)); }
+        return;
+      }
+      // cells designer mode
+      const p = pagePoint(e);
+      const cells = editor.cellsOf(s.pageId);
+      const hit = hitTestCells(cells, p, view.scale, editor.selectedCellId);
+      if (hit && hit.vertexIndex >= 0) {
+        cellDrag = { kind: "vertex", cellId: hit.cellId, index: hit.vertexIndex };
+        return;
+      }
+      if (hit) {
+        const cell = cells.find((c) => c.id === hit.cellId)!;
+        editor.selectedCellId = cell.id;
+        if (nearCellEdge(cell, p, view.scale) && (cell.shape.kind === "rect" || cell.shape.kind === "ellipse")) {
+          // grab the corner OPPOSITE to the pointer as the fixed anchor
+          const b = shapeBounds(cell.shape);
+          const fx = p.x < b.x + b.w / 2 ? b.x + b.w : b.x;
+          const fy = p.y < b.y + b.h / 2 ? b.y + b.h : b.y;
+          cellDrag = { kind: "resize", cellId: cell.id, anchor: { x: fx, y: fy } };
+        } else {
+          cellDrag = { kind: "move", cellId: cell.id, start: p, orig: cell.shape };
+        }
+        requestRerender();
+        return;
+      }
+      // empty spot: start a new freehand cell
+      cellDrag = { kind: "newfreehand", points: [p] };
+      requestRerender();
+    };
+
+    function applyCellPan(e: PointerEvent) {
+      if (!cellPan) return;
+      const s = surface();
+      const cell = editor.cellsOf(s.pageId).find((c) => c.id === cellPan!.cellId);
+      if (!cell) return;
+      const d = { x: (e.clientX - cellPan.x) / view.scale, y: (e.clientY - cellPan.y) / view.scale };
+      setCellTransform(cellPan.cellId, panCellFrom(cell, cellPan.orig, d));
+    }
+    function applyCellPinch() {
+      if (!cellPinch || touches.size < 2) return;
+      const s = surface();
+      const cell = editor.cellsOf(s.pageId).find((c) => c.id === cellPinch!.cellId);
+      if (!cell) return;
+      const [a, b] = [...touches.values()];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      const ns = Math.max(0.05, Math.min(8, (cellPinch.scale * dist) / cellPinch.dist));
+      setCellTransform(cellPinch.cellId, zoomCellTransform({ ...cell, transform: cellPinch.orig }, ns));
+    }
+
+    const onMove = (e: PointerEvent) => {
+      if (e.pointerType === "touch") {
+        if (!touches.has(e.pointerId)) return;
+        touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (touches.size === 1 && cellPan) { applyCellPan(e); return; }
+        if (touches.size === 1 && panStart) {
+          view.ox = panStart.ox + (e.clientX - panStart.x);
+          view.oy = panStart.oy + (e.clientY - panStart.y);
+          return;
+        }
+        if (touches.size === 2 && cellPinch) { applyCellPinch(); return; }
+        if (touches.size === 2 && pinch) {
+          applyPinch(e);
+        }
+        return;
+      }
+      if (cellPan) { applyCellPan(e); return; }
+      if (panStart) {
+        view.ox = panStart.ox + (e.clientX - panStart.x);
+        view.oy = panStart.oy + (e.clientY - panStart.y);
+        return;
+      }
+      const s = surface();
+      if (drawPointer === e.pointerId) {
+        e.preventDefault();
+        const raws: PointerEvent[] = typeof (e as PointerEvent & { getCoalescedEvents?: () => PointerEvent[] }).getCoalescedEvents === "function"
+          ? (e as PointerEvent & { getCoalescedEvents: () => PointerEvent[] }).getCoalescedEvents()
+          : [e];
+        s.page.appendStroke((raws.length ? raws : [e]).map(toSample));
+        return;
+      }
+      if (!cellDrag) return;
+      const p = pagePoint(e);
+      const cells = editor.cellsOf(s.pageId);
+      const dragCellId = cellDrag.kind !== "newfreehand" ? cellDrag.cellId : "";
+      const idx = cells.findIndex((c) => c.id === dragCellId);
+      if (cellDrag.kind === "move" && idx >= 0) {
+        const dx = p.x - cellDrag.start.x, dy = p.y - cellDrag.start.y;
+        cells[idx] = { ...cells[idx], shape: { ...cellDrag.orig, points: cellDrag.orig.points.map((q) => ({ x: q.x + dx, y: q.y + dy })) } };
+        editor.setCells(s.pageId, cells);
+      } else if ((cellDrag.kind === "resize") && idx >= 0) {
+        const cell = cells[idx];
+        cells[idx] = { ...cell, shape: withResizedBox(cell.shape, cellDrag.anchor, p) };
+        editor.setCells(s.pageId, cells);
+      } else if (cellDrag.kind === "vertex" && idx >= 0) {
+        cells[idx] = { ...cells[idx], shape: withMovedVertex(cells[idx].shape, cellDrag.index, p) };
+        editor.setCells(s.pageId, cells);
+      } else if (cellDrag.kind === "newfreehand") {
+        const last = cellDrag.points[cellDrag.points.length - 1];
+        if (Math.hypot(p.x - last.x, p.y - last.y) > 6 / view.scale) cellDrag.points.push(p);
+      }
+    };
+
+    function applyPinch(_e: PointerEvent) {
+      if (!pinch) return;
+      const [a, b] = [...touches.values()];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      const cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
+      const ns = Math.max(0.05, Math.min(8, (pinch.scale * dist) / pinch.dist));
+      const rect = canvas.getBoundingClientRect();
+      const wx = (cx - rect.left - view.ox) / view.scale, wy = (cy - rect.top - view.oy) / view.scale;
+      view.scale = ns;
+      view.ox = cx - rect.left - wx * ns;
+      view.oy = cy - rect.top - wy * ns;
+    }
+
+    const onUp = (e: PointerEvent) => {
+      const wasCellGesture = !!(cellPan || cellPinch);
+      touches.delete(e.pointerId);
+      if (touches.size < 2) pinch = null;
+      if (touches.size === 1 && !wasCellGesture) {
+        const [t] = [...touches.values()];
+        panStart = { x: t.x, y: t.y, ox: view.ox, oy: view.oy };
+      }
+      if (touches.size === 0 && e.pointerType === "touch") panStart = null;
+      if (e.pointerId === drawPointer) { surface().page.endStroke(); drawPointer = null; }
+      if (panStart && e.pointerType !== "touch" && e.buttons === 0) panStart = null;
+      if (wasCellGesture && touches.size === 0) {
+        // gesture fully ended: persist the new cell transform
+        cellPan = null; cellPinch = null;
+        scheduleCellSave();
+      }
+
+      if (cellDrag) {
+        const s = surface();
+        if (cellDrag.kind === "newfreehand") {
+          if (cellDrag.points.length >= 8) {
+            const cell = makeCell(newCellId(), { kind: "freehand", points: cellDrag.points });
+            const cells = [...editor.cellsOf(s.pageId), cell];
+            editor.selectedCellId = cell.id;
+            editor.setCells(s.pageId, cells);
+          } else {
+            editor.selectedCellId = null; // tap on empty = deselect
+          }
+          requestRerender();
+        } else {
+          void editor.saveBook(); // persist vector edits when a drag ends
+        }
+        cellDrag = null;
+      }
+    };
+
+    const onDblClick = async (e: MouseEvent) => {
+      const s = surface();
+      if (s.kind !== "page" || editor.mode !== "cells") return;
+      const rect = canvas.getBoundingClientRect();
+      const p = screenToPage(view, e.clientX - rect.left, e.clientY - rect.top);
+      const hit = hitTestCells(editor.cellsOf(s.pageId), p, view.scale, null);
+      if (hit) await editor.openCellCanvas(s.pageId, hit.cellId);
+      requestRerender();
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const factor = Math.exp(-e.deltaY * 0.0015);
+      // cells mode + selected cell: alt-wheel zooms the CELL VIEW
+      const sel = selectedCellForGesture();
+      if (sel && e.altKey) {
+        const ns = Math.max(0.05, Math.min(8, sel.transform.scale * factor));
+        setCellTransform(sel.id, zoomCellTransform(sel, ns));
+        scheduleCellSave();
+        return;
+      }
+      const ns = Math.max(0.05, Math.min(8, view.scale * factor));
+      const rect = canvas.getBoundingClientRect();
+      const wx = (e.clientX - rect.left - view.ox) / view.scale;
+      const wy = (e.clientY - rect.top - view.oy) / view.scale;
+      view.scale = ns;
+      view.ox = e.clientX - rect.left - wx * ns;
+      view.oy = e.clientY - rect.top - wy * ns;
+    };
+
+    canvas.addEventListener("pointerdown", onDown, { passive: false });
+    canvas.addEventListener("pointermove", onMove, { passive: false });
+    for (const up of ["pointerup", "pointercancel"] as const) canvas.addEventListener(up, onUp);
+    canvas.addEventListener("dblclick", onDblClick);
+    canvas.addEventListener("wheel", onWheel, { passive: false });
+
+    // expose for E2E (documented in dev quickstart)
+    (window as any).__gpen = {
+      editor, view, drawFrame: frame, rasters,
+      forceFullRedraw: (docId: string) => fullyBlitted.delete(docId ?? editor.activeDocId),
+      screenToPage: (sx: number, sy: number) => screenToPage(view, sx, sy),
+    };
+
+    return () => {
+      running = false;
+      cancelAnimationFrame(raf);
+      if (cellSaveTimer) clearTimeout(cellSaveTimer);
+      ro.disconnect();
+      document.removeEventListener("visibilitychange", onVis);
+      removeEventListener("keydown", onKeyDown);
+      removeEventListener("keyup", onKeyUp);
+      canvas.removeEventListener("pointerdown", onDown);
+      canvas.removeEventListener("pointermove", onMove);
+      for (const up of ["pointerup", "pointercancel"] as const) canvas.removeEventListener(up, onUp);
+      canvas.removeEventListener("dblclick", onDblClick);
+      canvas.removeEventListener("wheel", onWheel);
+      delete (window as any).__gpen;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editor]); // NOTE: not `version` — the frame loop reads all scene state
+  // live from `editor` every tick; re-running this effect would throw away the
+  // warm raster cache (and force disk reloads) on every selection/mode/surface
+  // change. React chrome re-renders via the version prop elsewhere.
+
+  return <div id="canvasWrap" ref={wrapRef}><canvas id="view" ref={canvasRef} /></div>;
+}
+
+// keep TS aware these are used by helpers above
+void pointInShape;

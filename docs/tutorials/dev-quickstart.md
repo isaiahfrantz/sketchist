@@ -6,29 +6,42 @@ Requires Node ≥ 22 and pnpm 12 (see `packageManager` pin).
 pnpm install
 pnpm test        # unit tests (format + engine) — vitest
 pnpm build       # typecheck packages + production build of apps
-pnpm dev         # stylus-lab dev server (http://localhost:5173) — the daily driver for now
-pnpm dev:web     # app-shell placeholder
+pnpm test:e2e    # browser E2E (builds nothing; needs `pnpm build` first — serves the prod build)
+pnpm dev         # stylus-lab dev server (http://localhost:5173) — the device-matrix tool
+pnpm dev:web     # GutterPen app: bookshelf + editor (http://localhost:5174)
 ```
 
 ## Repo map
 - `packages/format` — `.gpen` v0 zip format (spec: `docs/format-v0.md`)
-- `packages/engine` — framework-free engine; today: input types, capability
-  probe, sample expansion, diagnostics (`src/input/`)
-- `packages/ui` — React shell lands in M2
+- `packages/engine` — framework-free engine: input pipeline, tiled raster + brush tools,
+  undo, persistence, **cells (geometry/transform/line styles/templates) + library** (M2)
+- `packages/ui` — shared UI bits (still a stub)
 - `apps/stylus-lab` — the device probe page (see below)
-- `apps/web` — M1 drawing sandbox (see above; grows into the real app in M2)
+- `apps/web` — the GutterPen app (React shell + engine; see below)
+- `e2e/` — browser E2E specs (playwright-core against a system Chromium-family browser;
+  `GPEN_E2E_BROWSER` env overrides the browser search list)
 
-## Using the M1 drawing sandbox (`pnpm dev:web`)
-Tools 1–5 (or toolbar): Ink Pen, Pencil, Soft Brush, Eraser, Fill. Pen/mouse
-draw (pressure-driven); one finger pans, two pinch-zoom; wheel zooms at cursor;
-space/middle/alt-drag pans. Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y undo-redo. Autosave
-(700 ms debounced, OPFS) restores automatically on reload — if a restore fails
-the app will **not** overwrite the stored doc.
+## Using the GutterPen app (`pnpm dev:web`)
+**Bookshelf** (`#/`): create books (title + first-page template), open, delete.
+**Editor** (`#/b/<bookId>`): page thumbnails + add/duplicate/remove pages; Template…
+applies a stock or saved user template; "Save as template" keeps the current page's
+cells for reuse. Tools 1–5 (or toolbar): Ink Pen, Pencil, Soft Brush, Eraser, Fill.
+Pen/mouse draw (pressure-driven); one finger pans, two pinch-zoom; wheel zooms at
+cursor; space/middle/alt-drag pans. Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y undo-redo.
+**Cells mode** (`C` or the ▦ button): click a cell to select (drag body = move,
+edge = resize rect/ellipse, handles = vertices on polygon/freehand), drag empty
+space = new freehand cell, Del removes, double-click opens the cell's own canvas
+(design §3.1: drawings compose back through the cell, clipped + transformed).
+With a cell selected, **alt-drag / alt-wheel** (touch: 1-finger / 2-finger pinch)
+pan/zoom the cell's view into its canvas; Escape deselects / returns to the page.
+**Drawings menu** (side panel): every page and cell canvas — open any one.
+Autosave (700 ms debounced, OPFS) restores automatically on reload — if a restore
+fails the app will **not** overwrite the stored doc.
 
-For E2E/debug the page exposes `window.__gpen = { page, view, persist, store,
-drawFrame, restoredFromDisk }`. Hidden tabs throttle rAF, so E2E must call
-`drawFrame()` explicitly after drawing before sampling canvas pixels, and
-`await persist.saveNow()` before navigating.
+For E2E/debug the canvas exposes `window.__gpen = { editor, view, drawFrame,
+rasters, forceFullRedraw, screenToPage }`. Hidden tabs throttle rAF, so E2E must
+call `drawFrame()` explicitly after drawing before sampling canvas pixels, and
+`await editor.saveAll()` before navigating/reloading.
 
 ## Using stylus-lab (device matrix tool)
 1. `pnpm dev`, open the URL **on the device under test** (same LAN: use the

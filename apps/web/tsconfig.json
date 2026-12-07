@@ -2,6 +2,7 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "types": ["vite/client"],
+    "jsx": "react-jsx",
     "baseUrl": ".",
     "paths": { "@gutterpen/engine": ["../../packages/engine/src/index.ts"] }
   },

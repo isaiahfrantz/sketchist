@@ -1,0 +1,56 @@
+/** App root: hash router (#/ bookshelf, #/b/<bookId> editor) + shared store. */
+import { useCallback, useEffect, useState } from "react";
+import { createRoot } from "react-dom/client";
+import type { PageStore } from "@gutterpen/engine";
+import { createStore, PngCodec } from "./lib/store";
+import { BookEditor } from "./lib/editor";
+import { Bookshelf } from "./ui/Bookshelf";
+import { Editor } from "./ui/Editor";
+
+function routeFromHash(): string {
+  const h = location.hash.replace(/^#\/?/, "");
+  return h;
+}
+
+function App({ store }: { store: PageStore }) {
+  const [route, setRoute] = useState(routeFromHash());
+  const [editor, setEditor] = useState<BookEditor | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
+  const codec = new PngCodec();
+
+  useEffect(() => {
+    const on = () => setRoute(routeFromHash());
+    addEventListener("hashchange", on);
+    return () => removeEventListener("hashchange", on);
+  }, []);
+
+  // open/close the editor for the current route
+  useEffect(() => {
+    let dead = false;
+    const m = route.match(/^b\/(.+)$/);
+    if (!m) { setEditor(null); return; }
+    setError(null);
+    BookEditor.open(m[1], store, codec, {})
+      .then((ed) => { if (!dead) setEditor(ed); })
+      .catch((e) => { if (!dead) setError(String(e?.message ?? e)); });
+    return () => { dead = true; };
+  }, [route, store]);
+
+  const open = useCallback((id: string) => { location.hash = `/b/${id}`; }, []);
+  const exit = useCallback(() => { setTick((t) => t + 1); location.hash = "/"; }, []);
+
+  if (error) {
+    return <div id="shelf"><h1>Error</h1><div className="sub">{error}</div>
+      <button onClick={() => { location.hash = "/"; }}>Back to library</button></div>;
+  }
+  const m = route.match(/^b\/(.+)$/);
+  if (m) {
+    return editor ? <Editor editor={editor} onExit={exit} />
+      : <div id="shelf"><div className="sub">opening…</div></div>;
+  }
+  return <Bookshelf store={store} tick={tick} onOpen={open} />;
+}
+
+const store = await createStore();
+createRoot(document.getElementById("root")!).render(<App store={store} />);

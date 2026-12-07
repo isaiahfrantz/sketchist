@@ -7,9 +7,11 @@
     "dev:web": "pnpm --filter web dev",
     "build": "pnpm -r build",
     "test": "vitest run",
+    "test:e2e": "node e2e/run.mjs",
     "typecheck": "pnpm -r build"
   },
   "devDependencies": {
+    "playwright-core": "^1.65.2",
     "typescript": "^5.9.0",
     "vitest": "^3.0.0"
   },

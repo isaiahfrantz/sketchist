@@ -55,3 +55,49 @@ export class LibraryStore {
 
 /** Page persistence doc id inside the library namespace. */
 export const pageDocId = (bookId: string, pageId: string) => `${bookId}--${pageId}`;
+
+/** Cell-canvas raster doc id (per cell, inside the same book namespace). */
+export const cellDocId = (bookId: string, pageId: string, cellId: string) =>
+  `${bookId}--${pageId}--${cellId}`;
+
+// ---------- generic JSON documents over any PageStore ----------
+const enc = new TextEncoder(), dec = new TextDecoder();
+
+/** Typed JSON file in a store (book scenes, settings, template packs...). */
+export async function readJson<T>(store: PageStore, path: string): Promise<T | null> {
+  const raw = await store.read(path);
+  return raw ? (JSON.parse(dec.decode(raw)) as T) : null;
+}
+export async function writeJson(store: PageStore, path: string, value: unknown): Promise<void> {
+  await store.write(path, enc.encode(JSON.stringify(value)));
+}
+
+/** Library-level user templates: a saved page scene reusable across books. */
+export interface UserTemplate {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  cells: unknown[];
+  createdAt: string;
+}
+
+export class TemplateStore {
+  private static INDEX = "templates/index.json";
+  constructor(private store: PageStore) {}
+
+  async list(): Promise<UserTemplate[]> {
+    return (await readJson<UserTemplate[]>(this.store, TemplateStore.INDEX)) ?? [];
+  }
+  async save(t: UserTemplate): Promise<void> {
+    await writeJson(this.store, `templates/${t.id}.json`, t);
+    const all = await this.list();
+    const i = all.findIndex((x) => x.id === t.id);
+    if (i >= 0) all[i] = t; else all.unshift(t);
+    await writeJson(this.store, TemplateStore.INDEX, all);
+  }
+  async remove(id: string): Promise<void> {
+    await this.store.remove(`templates/${id}.json`);
+    await writeJson(this.store, TemplateStore.INDEX, (await this.list()).filter((x) => x.id !== id));
+  }
+}

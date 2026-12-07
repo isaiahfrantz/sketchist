@@ -96,3 +96,37 @@ export function withMovedVertex(shape: CellShape, i: number, to: Pt): CellShape 
 export function withResizedBox(shape: CellShape, a: Pt, b: Pt): CellShape {
   return { ...shape, points: [a, b] };
 }
+
+/**
+ * Fill the pixels covered by `shape` into an RGBA buffer (row-major, w*h*4).
+ * Edge pixels (center within `edgeTol` px of the outline) get partial alpha so
+ * clipped content and mask previews look smooth. Used to turn any cell shape
+ * into a canvas clip mask / Path2D-free fill.
+ */
+export function rasterizeShapeToBuffer(
+  shape: CellShape, rgba: Uint8ClampedArray, w: number, h: number,
+  bounds?: { x: number; y: number; w: number; h: number }, edgeTol = 1.0,
+): void {
+  const poly = shapePolygon(shape);
+  const b = bounds ?? shapeBounds(shape);
+  const x0 = Math.max(0, Math.floor(b.x)), y0 = Math.max(0, Math.floor(b.y));
+  const x1 = Math.min(w, Math.ceil(b.x + b.w)), y1 = Math.min(h, Math.ceil(b.y + b.h));
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const p = { x: x + 0.5, y: y + 0.5 };
+      let a = pointInPolygon(p, poly) ? 1 : 0;
+      if (a === 1 && edgeTol > 0) {
+        const n = nearestPointOnPolygon(p, poly);
+        if (n.dist < edgeTol) a = 0.5 + 0.5 * (n.dist / edgeTol); // near edge -> fade out
+      }
+      if (a > 0) rgba[(y * w + x) * 4 + 3] = Math.round(a * 255);
+    }
+  }
+}
+
+/** Shape outline as a flat [x0,y0,x1,y1,...] array (Path2D / batch drawing input). */
+export function polygonFlatPoints(poly: Pt[]): number[] {
+  const out: number[] = [];
+  for (const p of poly) { out.push(p.x, p.y); }
+  return out;
+}

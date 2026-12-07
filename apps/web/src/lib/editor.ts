@@ -1,0 +1,261 @@
+/**
+ * Editor document state — the single mutable model behind the React shell.
+ * React re-renders chrome only; the canvas compositor reads this directly
+ * (DESIGN §2.2: React never touches per-frame draw code).
+ */
+import {
+  Page, TileGrid, PagePersistence, getTemplate, makeCell, newCellId,
+  LibraryStore, TemplateStore, pageDocId, cellDocId, readJson, writeJson,
+  CORE_PACK, type BookFile, type PageVector, type PageStore, type TileCodec, type UserTemplate,
+} from "@gutterpen/engine";
+import type { Cell } from "@gutterpen/engine";
+
+export const PAGE_W = 1600, PAGE_H = 2200, TILE = 256;
+
+export interface Surface {
+  kind: "page" | "cell";
+  pageId: string;
+  cellId?: string;
+  title: string;
+  docId: string;
+  page: Page;
+  persist: PagePersistence;
+}
+
+export type Mode = "draw" | "cells";
+
+export interface EditorHooks {
+  onSurfacesChanged?(): void;
+  onPageSceneChanged?(): void;
+  onStatus?(s: string): void;
+}
+
+let seq = 0;
+const newPageId = () => `p-${Date.now().toString(36)}-${(seq++).toString(36)}`;
+
+/** Everything the editor owns for one open book. */
+export class BookEditor {
+  book!: BookFile;
+  /** raster surfaces by docId (lazy: created on first open) */
+  readonly surfaces = new Map<string, Surface>();
+  activeDocId = "";
+  mode: Mode = "draw";
+  /** selected cell in cells mode */
+  selectedCellId: string | null = null;
+  saveStatus = "idle";
+
+  private constructor(
+    readonly store: PageStore,
+    readonly codec: TileCodec,
+    readonly hooks: EditorHooks = {},
+  ) {}
+
+  static async open(bookId: string, store: PageStore, codec: TileCodec, hooks: EditorHooks = {}): Promise<BookEditor> {
+    const ed = new BookEditor(store, codec, hooks);
+    const lib = new LibraryStore(store);
+    const book = await lib.loadBook(bookId);
+    if (!book) throw new Error(`book not found: ${bookId}`);
+    ed.book = book;
+    if (book.pageOrder.length === 0) await ed.addPage("blank");
+    ed.activeDocId = pageDocId(book.meta.id, book.pageOrder[0]);
+    await ed.ensureSurface(ed.activeDocId);
+    return ed;
+  }
+
+  // ---------- pages ----------
+  get activePageId(): string {
+    const s = this.surfaces.get(this.activeDocId);
+    if (s) return s.pageId;
+    const id = this.book.pageOrder[0];
+    return pageIdFromDoc(this.book.meta.id, id) ?? id;
+  }
+
+  pageVector(pageId: string): PageVector {
+    let v = this.book.pages[pageId];
+    if (!v) {
+      v = { id: pageId, background: { kind: "blank" }, cells: [], objects: [] };
+      this.book.pages[pageId] = v;
+    }
+    return v;
+  }
+
+  cellsOf(pageId: string): Cell[] {
+    return this.pageVector(pageId).cells as Cell[];
+  }
+
+  setCells(pageId: string, cells: Cell[]) {
+    this.pageVector(pageId).cells = cells;
+    this.hooks.onPageSceneChanged?.();
+  }
+
+  async addPage(templateId: string): Promise<string> {
+    const id = newPageId();
+    this.book.pageOrder.push(id);
+    this.book.pages[id] = {
+      id, background: { kind: "template", templateId },
+      cells: getTemplate(templateId).make(PAGE_W, PAGE_H), objects: [],
+    };
+    await this.saveBook();
+    this.hooks.onSurfacesChanged?.();
+    return id;
+  }
+
+  async removePage(pageId: string) {
+    if (this.book.pageOrder.length <= 1) return;
+    this.book.pageOrder = this.book.pageOrder.filter((p) => p !== pageId);
+    delete this.book.pages[pageId];
+    for (const [docId, s] of this.surfaces) {
+      if (s.pageId === pageId) this.surfaces.delete(docId);
+    }
+    if (!this.surfaces.has(this.activeDocId)) {
+      await this.openPage(this.book.pageOrder[0]);
+    }
+    await this.saveBook();
+    this.hooks.onSurfacesChanged?.();
+  }
+
+  async duplicatePage(pageId: string): Promise<string> {
+    const src = this.pageVector(pageId);
+    const id = newPageId();
+    this.book.pages[id] = JSON.parse(JSON.stringify({ ...src, id }));
+    // fresh ids so cell canvases don't alias the source page's
+    const cells = (this.book.pages[id].cells as Cell[]).map((c) => ({
+      ...c, id: newCellId(), canvasDocId: c.id + "-canvas",
+    }));
+    this.book.pages[id].cells = cells;
+    const i = this.book.pageOrder.indexOf(pageId);
+    this.book.pageOrder.splice(i + 1, 0, id);
+    await this.saveBook();
+    this.hooks.onSurfacesChanged?.();
+    return id;
+  }
+
+  async applyTemplate(pageId: string, templateId: string) {
+    this.pageVector(pageId).background = { kind: "template", templateId };
+    this.setCells(pageId, getTemplate(templateId).make(PAGE_W, PAGE_H));
+    await this.saveBook();
+  }
+
+  async openPage(pageId: string) {
+    const docId = pageDocId(this.book.meta.id, pageId);
+    await this.ensureSurface(docId);
+    this.activeDocId = docId;
+    this.mode = "draw";
+    this.selectedCellId = null;
+    this.hooks.onSurfacesChanged?.();
+  }
+
+  /** Enter a cell's own canvas (full-size edit mode). */
+  async openCellCanvas(pageId: string, cellId: string) {
+    const docId = cellDocId(this.book.meta.id, pageId, cellId);
+    await this.ensureSurface(docId, pageId, cellId);
+    this.activeDocId = docId;
+    this.hooks.onSurfacesChanged?.();
+  }
+
+  get surface(): Surface {
+    const s = this.surfaces.get(this.activeDocId);
+    if (!s) throw new Error("no active surface");
+    return s;
+  }
+
+  private async ensureSurface(docId: string, pageIdHint?: string, cellIdHint?: string) {
+    if (this.surfaces.has(docId)) return;
+    const isCell = docId.split("--").length === 3;
+    const parts = docId.split("--");
+    const pageId = pageIdHint ?? parts[1];
+    const cellId = cellIdHint ?? (isCell ? parts[2] : undefined);
+    const page = new Page(
+      { width: PAGE_W, height: PAGE_H, tileSize: TILE, tool: "core.pen" },
+      { onDirty: (keys) => this.onDirty(docId, keys) },
+    );
+    const persist = new PagePersistence(
+      () => ({ docId, grid: page.grid }), this.store, this.codec,
+      { debounceMs: 700, onStatus: (s) => { this.saveStatus = s; this.hooks.onStatus?.(s); } },
+    );
+    // restore (never seed-save over a stored doc — M1 rule)
+    let restored = false;
+    try {
+      const loaded = await PagePersistence.load(docId, this.store, this.codec);
+      if (loaded) {
+        for (let ty = 0; ty < page.grid.rows; ty++)
+          for (let tx = 0; tx < page.grid.cols; tx++)
+            page.grid.getTile(tx, ty).set(loaded.grid.getTile(tx, ty));
+        page.grid.takeDirty();
+        restored = true;
+      }
+    } catch { /* fresh surface */ }
+    const title = isCell
+      ? `${pageLabel(this.book, pageId)} · cell`
+      : pageLabel(this.book, pageId);
+    this.surfaces.set(docId, { kind: isCell ? "cell" : "page", pageId, cellId, title, docId, page, persist });
+    void restored;
+  }
+
+  private dirtyByDoc = new Map<string, Set<string>>();
+  private onDirty(docId: string, keys: string[]) {
+    let set = this.dirtyByDoc.get(docId);
+    if (!set) this.dirtyByDoc.set(docId, (set = new Set()));
+    for (const k of keys) set.add(k);
+  }
+  /** Compositor calls after blitting: hand tiles to autosave. */
+  flushDirty(docId: string): string[] {
+    const set = this.dirtyByDoc.get(docId);
+    if (!set || !set.size) return [];
+    const keys = [...set];
+    set.clear();
+    this.surfaces.get(docId)?.persist.markDirty(keys);
+    return keys;
+  }
+
+  // ---------- templates ----------
+  async saveAsUserTemplate(name: string): Promise<UserTemplate> {
+    const t = new TemplateStore(this.store);
+    const tpl: UserTemplate = {
+      id: `tpl-${Date.now().toString(36)}`, name, width: PAGE_W, height: PAGE_H,
+      cells: JSON.parse(JSON.stringify(this.cellsOf(this.activePageId))), createdAt: new Date().toISOString(),
+    };
+    await t.save(tpl);
+    return tpl;
+  }
+  async listUserTemplates(): Promise<UserTemplate[]> {
+    return new TemplateStore(this.store).list();
+  }
+  async deleteUserTemplate(id: string) {
+    await new TemplateStore(this.store).remove(id);
+  }
+
+  // ---------- book persistence ----------
+  async saveBook() {
+    await new LibraryStore(this.store).saveBook(this.book);
+  }
+  async saveAll() {
+    for (const s of this.surfaces.values()) await s.persist.saveNow();
+    await this.saveBook();
+  }
+}
+
+export function pageLabel(book: BookFile, pageId: string): string {
+  const i = book.pageOrder.indexOf(pageId);
+  return `Page ${i + 1}`;
+}
+function pageIdFromDoc(bookId: string, docId: string): string | null {
+  return docId.startsWith(bookId + "--") ? docId.slice(bookId.length + 2) : null;
+}
+
+// ---------- library helpers used by the bookshelf ----------
+export async function createBookWithFirstPage(store: PageStore, title: string, templateId: string): Promise<BookFile> {
+  const lib = new LibraryStore(store);
+  const book = await lib.createBook(title);
+  const pageId = newPageId();
+  book.pageOrder = [pageId];
+  book.pages[pageId] = {
+    id: pageId, background: { kind: "template", templateId },
+    cells: getTemplate(templateId).make(PAGE_W, PAGE_H), objects: [],
+  };
+  book.meta.coverPageId = pageId;
+  await lib.saveBook(book);
+  return book;
+}
+
+export { readJson, writeJson, CORE_PACK };

@@ -4,15 +4,16 @@
 
 **Working agreement:** every session that changes project state updates this file in the same commit and bumps *Last updated*. Claims here must be falsifiable (commit hash, test count, command). Re-run the gates below before trusting or repeating a claim.
 
-**Last updated:** 2026-12-06 (PST) · previous HEAD `d228449` on `main`; M1 lands in the commit that includes this file · no remote configured yet.
+**Last updated:** 2026-12-06 (PST) · HEAD carries M2 (see re-verification log) · previous HEAD `f3f9b3b` · no remote configured yet.
 
 ## Gates (re-verify in <1 min)
 ```bash
 cd ~/dev/gutterpen
-pnpm test     # expect: 49 passed (3 files)
-pnpm build    # expect: 5 packages/apps build Done
-pnpm dev      # stylus-lab at http://localhost:5173
-pnpm dev:web  # M1 drawing sandbox at http://localhost:5174
+pnpm test          # expect: 76 passed (5 files)
+pnpm build         # expect: 5 packages/apps build Done
+pnpm test:e2e      # expect: 23 PASS, "M2 E2E: all checks passed" (needs pnpm build first; uses a system Chromium-family browser)
+pnpm dev           # stylus-lab at http://localhost:5173
+pnpm dev:web       # GutterPen app (bookshelf + editor) at http://localhost:5174
 ```
 
 ## Environment (probed 2026-12-06)
@@ -34,20 +35,28 @@ pnpm dev:web  # M1 drawing sandbox at http://localhost:5174
 - **M1 drawing sandbox** (`apps/web`) — viewport (wheel zoom at cursor, 1-finger pan, pinch zoom, space/middle/alt pan; fingers never draw), coalesced-aware input → `Page`, offscreen compositor (`drawFrame` callable — hidden tabs throttle rAF), toolbar + keyboard (1–5 tools, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y), OPFS persistence (`OpfsStore` + `PngCodec` via OffscreenCanvas) with restore-on-load; seed-save only when nothing was restored.
   - Browser E2E (headless Chromium, 2026-12-06): stroke → 2061 ink px → `saveNow` → `saved` → reload → `restored:true`, canvas pixel-identical (2061), grid pixel at stroke [17,17,20,138]; undo/redo pixel cycle (2061 ↔ baseline 1310). Also fixed: `ImageBitmap.close()` zeroing width/height before `getImageData`.
 - **Docs** — `docs/tutorials/dev-quickstart.md` covers both apps, incl. the `window.__gpen` E2E handle and its rules (call `drawFrame()`/`saveNow()` explicitly; hidden-tab rAF throttle).
+- **M2 books & cells** (`packages/engine` cells + `apps/web` React shell) —
+  - Engine: `cells/` (shape geometry + canvas↔page transform, border line styles incl. deterministic jagged/calligraphy, stock templates blank/single/2-panel/9-grid/4-koma/manga), `library.ts` (LibraryStore books+index, TemplateStore user templates, doc-id namespacing) — 27 tests.
+  - App: hash-router React shell — bookshelf (create/delete, cover thumbs, template picker) and book editor (page thumbs, add/duplicate/remove, apply/save templates, toolbar, keyboard 1–5/Ctrl+Z/C cells-mode toggle/Delete/Escape).
+  - Cells: designer (select, move, edge-resize, vertex-drag on polygon/freehand, new freehand cell by dragging empty space, border-style + clip toggles), cell edit mode (double-click/drawings menu → cell's own canvas, full-size), **cell canvases composite back through the page transformed+clipped** (compositor matrix matches engine `canvasToPage`), cell view-transform gestures (alt-drag/alt-wheel; touch 1-finger/2-finger pinch, center-anchored zoom).
+  - Bugs found & fixed via the new E2E (all four were WIP-only, never browser-tested before): canvas element missing its ref (app crashed on editor mount); compositor polling `grid.takeDirty()` which `Page` already drains for autosave (strokes never blitted); per-cell `beginPath` in the clip union dropping all but the last cell; effect re-running on every React bump and discarding the raster cache.
+  - **E2E harness** (`e2e/`, `pnpm test:e2e`): vite preview + playwright-core + system Edge; 23 checks — bookshelf→book→draw→clip→reload-restore, cell designer→cell canvas→composite→transform→persist, drawings menu.
 
 ## Remaining
 | # | Item | Milestone | Who/how |
 |---|---|---|---|
-| 1 | Run stylus-lab **and the M1 sandbox** on real hardware: dev-machine browsers (Linux: record **X11 vs Wayland**), any Windows/Surface pen, later real iPad TestFlight | M0/M1 tail | user + agent; fill `docs/testing/device-matrix.md` from Export JSON |
+| 1 | Run stylus-lab **and the M2 app** on real hardware: dev-machine browsers (Linux: record **X11 vs Wayland**), any Windows/Surface pen, later real iPad TestFlight | M0/M1 tail | user + agent; fill `docs/testing/device-matrix.md` from Export JSON |
 | 2 | Commit ≥1 real-device stroke JSON as an input-replay fixture (`packages/engine/testdata/`) | M1 tail | after #1 |
 | 3 | Git remote + first green CI run | tail | user decides repo location |
-| 4 | M2 books & cells: React shell, bookshelf/pages/templates, cell designer + cell edit mode + clipping, drawings menu | M2 | DESIGN.md §3; raise reasoning for cell-transform/clip internals |
+| ~~4~~ | ~~M2 books & cells~~ — ✅ done 2026-12-06 (Done section above + DESIGN.md decision log) | M2 | — |
 | 5 | M3 tool-pack format + stamp/texture maker | M3 | DESIGN §4 |
 | 6 | M4 text + balloons (tails, transparency, contain-in-cell) | M4 | DESIGN §3.2 |
 | 7 | M5 PDF/CBZ export, cover, storage providers (WebDAV/GDrive) | M5 | DESIGN §5 |
 | 8 | M6 Capacitor Android → iPad (rented Mac + fastlane + TestFlight) | M6 | needs Apple Developer $99/yr decision |
 | 9 | M7 Electron + SFTP; Pencil double-tap plugin; sync interface freeze | M7 | DESIGN §2 |
 | 10 | WebGL2/tiled-upload render path **only if** device testing shows frame drops (measure, don't preempt) | M6 prep | stylus-lab/sandbox perf runs on tablets |
+
+M2 leftovers (small; fold into the M3 session if convenient): cell **rotation** gesture (data model ready, not gesture-bound); border **width/color** UI (styles exist, width/color fixed at defaults); duplicate-page copies cell vectors but not cell-canvas rasters (by design for now); cell canvases are full page-size (1600×2200 RGBA each) — memory policy is open question #2 and matters for the M6 WKWebView limit.
 
 ## Known caveats / open questions
 - Hidden/background tabs throttle rAF to ~0 frames: the sandbox exposes `drawFrame()` + repaints on `visibilitychange`; browser E2E must call it (sleeping proves nothing).
@@ -58,3 +67,4 @@ pnpm dev:web  # M1 drawing sandbox at http://localhost:5174
 ## Re-verification log
 - 2026-12-06 — initial version at `b212a51` (23 tests, Chromium smoke).
 - 2026-12-06 (M1) — gates re-run same session: **49 tests**, 5/5 builds Done; E2E draw→save→reload→restore cycle executed (headless Chromium, `vite preview` :5198).
+- 2026-12-06 (M2) — gates re-run: **76 tests** (5 files), 5/5 builds Done, `tsc --noEmit` apps/web clean; **E2E 23/23 checks ×4 consecutive runs** (headless Edge via playwright-core, `vite preview` :5199). The 4 M2 bugs listed above were caught by this E2E on first run. One earlier E2E run flaked on the cell-persistence check while debug instrumentation was hammering the session; 4 clean runs since — if it recurs, suspect headless OffscreenCanvas backing-store loss under memory pressure (M6-relevant), not the save path.
