@@ -209,6 +209,28 @@ export async function runSpec({ url }) {
     const balloonInk = await ink(244, 370, 384, 454);
     check("pasted balloon renders on page 1", balloonInk > 100, `got ${balloonInk}`);
 
+    // ---------- 4b. vector undo: move the balloon, undo, redo ----------
+    const preMove = (await objects()).find((o) => o.kind === "balloon");
+    await drag([S(preMove.x + preMove.w / 2, preMove.y + preMove.h / 2),
+      S(preMove.x + preMove.w / 2 + 80, preMove.y + preMove.h / 2 + 40)]);
+    const movedBalloon = (await objects()).find((o) => o.kind === "balloon");
+    check("balloon drag moves it", Math.abs(movedBalloon.x - preMove.x) > 50,
+      `x ${preMove.x} -> ${movedBalloon.x}`);
+    await page.keyboard.press("Control+z"); // letter mode -> vector undo
+    await page.waitForTimeout(250);
+    const undoneBalloon = (await objects()).find((o) => o.kind === "balloon");
+    check("Ctrl+Z undoes the balloon move",
+      Math.abs(undoneBalloon.x - preMove.x) < 0.01 && Math.abs(undoneBalloon.y - preMove.y) < 0.01,
+      `x=${undoneBalloon.x} (want ${preMove.x})`);
+    await page.keyboard.press("Control+Shift+z");
+    await page.waitForTimeout(250);
+    const redoneBalloon = (await objects()).find((o) => o.kind === "balloon");
+    check("Ctrl+Shift+Z redoes the move", Math.abs(redoneBalloon.x - movedBalloon.x) < 0.01,
+      `x=${redoneBalloon.x} (want ${movedBalloon.x})`);
+    // put it back for the later checks
+    await page.keyboard.press("Control+z");
+    await page.waitForTimeout(250);
+
     // ---------- 5. lettering presets ----------
     await tap(...S(840, 1120)); // select the pasted balloon (offset center)
     const selId = await page.evaluate(() => window.__gpen.editor.selectedObjectId);
@@ -246,6 +268,24 @@ export async function runSpec({ url }) {
     await page.keyboard.press("Control+s");
     await page.waitForFunction(() => document.querySelector("#status")?.textContent === "saved", null, { timeout: 5000 });
     check("Ctrl+S saves", true);
+
+    // ---------- 8. raster undo regression (draw mode keeps tile-diff History) ----------
+    await page.evaluate(() => {
+      const b = [...document.querySelectorAll("button")].find((x) => x.textContent.includes("Draw"));
+      b.click();
+    });
+    await stroke(line(S(1200, 400), S(1300, 440)));
+    await frame();
+    const rasterInk = await ink(400, 120, 490, 180);
+    check("draw-mode stroke renders", rasterInk > 30, `got ${rasterInk}`);
+    await page.keyboard.press("Control+z");
+    await frame();
+    const rasterUndone = await ink(400, 120, 490, 180);
+    check("Ctrl+Z undoes the raster stroke (draw mode)", rasterUndone === 0, `got ${rasterUndone}`);
+    await page.keyboard.press("Control+Shift+z");
+    await frame();
+    const rasterRedone = await ink(400, 120, 490, 180);
+    check("Ctrl+Shift+Z redoes the raster stroke", rasterRedone > 30, `got ${rasterRedone}`);
   } finally {
     await browser.close();
   }

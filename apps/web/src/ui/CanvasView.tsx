@@ -58,8 +58,11 @@ export function CanvasView({ editor, requestRerender }: Props) {
       updated.w = Math.ceil(maxW) + 8;
       updated.h = Math.ceil(lines.length * st.fontSize * 1.15) + 8;
     }
+    const vecBefore = editor.snapshotScene(s.pageId);
     objects[i] = updated;
     editor.setObjects(s.pageId, objects);
+    editor.commitVector(s.pageId, "text", vecBefore,
+      { cells: editor.cellsOf(s.pageId), objects: editor.objectsOf(s.pageId) });
     void editor.saveBook();
     requestRerender();
   };
@@ -228,6 +231,9 @@ export function CanvasView({ editor, requestRerender }: Props) {
     // --- select-mode rect selection lives on the editor (clipboard, DESIGN §3.3) ---
     let selDrag: { start: { x: number; y: number } } | null = null;
 
+    // --- vector undo (DESIGN §3.4): snapshot at gesture start, commit at end ---
+    let vecBefore: { pageId: string; cells: unknown[]; objects: unknown[] } | null = null;
+
     // --- cell VIEW transform gestures (cells mode + selected cell) ---
     // Pan/zoom the window a cell shows into its own canvas (DESIGN §3.1).
     // Desktop: alt-drag pans, alt-wheel zooms. Touch: 1 finger pans, 2 pinch-zooms.
@@ -325,6 +331,7 @@ export function CanvasView({ editor, requestRerender }: Props) {
       // letter mode (M4): balloon/text manipulation — handles first, then bodies
       if (editor.mode === "letter") {
         const p = pagePoint(e);
+        vecBefore = { pageId: s.pageId, ...editor.snapshotScene(s.pageId) };
         const objects = editor.objectsOf(s.pageId);
         const hit = hitTestTopObjects(objects, editor.selectedObjectId, p, view.scale);
         if (hit && hit.part !== "body") {
@@ -344,6 +351,7 @@ export function CanvasView({ editor, requestRerender }: Props) {
       }
       // cells designer mode
       const p = pagePoint(e);
+      vecBefore = { pageId: s.pageId, ...editor.snapshotScene(s.pageId) };
       const cells = editor.cellsOf(s.pageId);
       const hit = hitTestCells(cells, p, view.scale, editor.selectedCellId);
       if (hit && hit.vertexIndex >= 0) {
@@ -507,6 +515,11 @@ export function CanvasView({ editor, requestRerender }: Props) {
       if (objDrag) {
         objDrag = null;
         void editor.saveBook();
+        if (vecBefore) {
+          editor.commitVector(vecBefore.pageId, "objects", vecBefore,
+            { cells: editor.cellsOf(vecBefore.pageId), objects: editor.objectsOf(vecBefore.pageId) });
+          vecBefore = null;
+        }
         requestRerender();
       }
       if (selDrag) {
@@ -529,6 +542,11 @@ export function CanvasView({ editor, requestRerender }: Props) {
           requestRerender();
         } else {
           void editor.saveBook(); // persist vector edits when a drag ends
+        }
+        if (vecBefore) {
+          editor.commitVector(vecBefore.pageId, "cells", vecBefore,
+            { cells: editor.cellsOf(vecBefore.pageId), objects: editor.objectsOf(vecBefore.pageId) });
+          vecBefore = null;
         }
         cellDrag = null;
       }

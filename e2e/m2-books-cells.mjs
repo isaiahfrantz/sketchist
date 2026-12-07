@@ -238,6 +238,16 @@ export async function runSpec({ url }) {
     const n2 = await cellCount();
     check("drag on empty space creates a freehand cell", n2 === 2, `cells=${n2}`);
 
+    // ---------- 7b. vector undo (DESIGN §3.4): cells-mode edits undo ----------
+    await page.keyboard.press("Control+z");
+    await page.waitForTimeout(250);
+    const nUndo = await cellCount();
+    check("Ctrl+Z undoes the freehand cell (cells mode -> vector undo)", nUndo === 1, `cells=${nUndo}`);
+    await page.keyboard.press("Control+Shift+z");
+    await page.waitForTimeout(250);
+    const nRedo = await cellCount();
+    check("Ctrl+Shift+Z redoes it", nRedo === 2, `cells=${nRedo}`);
+
     // ---------- 8. persistence of cell canvas + transform ----------
     await page.evaluate(() => window.__gpen.editor.saveAll());
     await page.waitForTimeout(300);

@@ -54,9 +54,9 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
       if (tag === "INPUT" || tag === "TEXTAREA") return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
         e.preventDefault();
-        if (e.shiftKey) editor.surface.page.redo(); else editor.surface.page.undo();
+        if (e.shiftKey) doRedo(); else doUndo();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
-        e.preventDefault(); editor.surface.page.redo();
+        e.preventDefault(); doRedo();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         e.preventDefault(); void editor.saveAll().then(() => setStatus("saved"));
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") {
@@ -210,18 +210,40 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   };
 
   async function removeSelected() {
+    const before = editor.snapshotScene(s.pageId);
     const next = editor.cellsOf(s.pageId).filter((c) => c.id !== editor.selectedCellId);
     editor.selectedCellId = null;
     editor.setCells(s.pageId, next);
+    editor.commitVector(s.pageId, "cells", before,
+      { cells: editor.cellsOf(s.pageId), objects: editor.objectsOf(s.pageId) });
     await editor.saveBook();
     bump();
   }
 
   async function removeSelectedObject() {
     if (s.kind !== "page" || !editor.selectedObjectId) return;
+    const before = editor.snapshotScene(s.pageId);
     editor.setObjects(s.pageId, editor.objectsOf(s.pageId).filter((o) => o.id !== editor.selectedObjectId));
+    editor.commitVector(s.pageId, "objects", before,
+      { cells: editor.cellsOf(s.pageId), objects: editor.objectsOf(s.pageId) });
     editor.selectedObjectId = null;
     await editor.saveBook();
+    bump();
+  }
+
+  // ---------- mode-aware undo (DESIGN §3.4) ----------
+  // Raster strokes keep their tile-diff History; cell/letter edits use the
+  // editor's vector snapshot stack. Cell-canvas surfaces always undo strokes.
+  function doUndo() {
+    const sNow = editor.surface;
+    if (sNow.kind === "cell" || editor.mode === "draw") editor.surface.page.undo();
+    else if (editor.undoVector()) setMsg("undone");
+    bump();
+  }
+  function doRedo() {
+    const sNow = editor.surface;
+    if (sNow.kind === "cell" || editor.mode === "draw") editor.surface.page.redo();
+    else if (editor.redoVector()) setMsg("redone");
     bump();
   }
 
@@ -257,7 +279,10 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   }
 
   async function applyTemplate(templateId: string) {
+    const before = editor.snapshotScene(s.pageId);
     await editor.applyTemplate(s.pageId, templateId);
+    editor.commitVector(s.pageId, "template", before,
+      { cells: editor.cellsOf(s.pageId), objects: editor.objectsOf(s.pageId) });
     setShowTemplates(false);
     bump();
   }
@@ -289,7 +314,8 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
         tools={tools} userStamps={userStamps} userStampId={userStampId}
         onPickUserStamp={(id) => void pickUserStamp(id)}
         onNewStamp={() => setShowStampEditor(true)}
-        onOpenPacks={() => setShowPacks(true)} />
+        onOpenPacks={() => setShowPacks(true)}
+        doUndo={doUndo} doRedo={doRedo} />
       {showTemplates && (
         <div className="modal-back" onClick={() => setShowTemplates(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
@@ -387,10 +413,11 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   );
 }
 
-function Toolbar({ editor, tool, pickTool, bump, cells, tools, userStamps, userStampId, onPickUserStamp, onNewStamp, onOpenPacks }: {
+function Toolbar({ editor, tool, pickTool, bump, cells, tools, userStamps, userStampId, onPickUserStamp, onNewStamp, onOpenPacks, doUndo, doRedo }: {
   editor: BookEditor; tool: string; pickTool(id: string): void; bump(): void; cells: Cell[];
   tools: ToolSpec[]; userStamps: StampMeta[]; userStampId: string | null;
   onPickUserStamp(id: string | null): void; onNewStamp(): void; onOpenPacks(): void;
+  doUndo(): void; doRedo(): void;
 }) {
   const s = editor.surface;
   const selected = cells.find((c) => c.id === editor.selectedCellId);
@@ -436,8 +463,6 @@ function Toolbar({ editor, tool, pickTool, bump, cells, tools, userStamps, userS
           )}
           <span className="sep" />
           <button onClick={onOpenPacks} data-packs>Packs…</button>
-          <button onClick={() => editor.surface.page.undo()} title="Ctrl+Z">Undo</button>
-          <button onClick={() => editor.surface.page.redo()} title="Ctrl+Shift+Z">Redo</button>
         </>
       ) : editor.mode === "letter" ? (
         <LetterControls editor={editor} bump={bump} />
@@ -456,23 +481,34 @@ function Toolbar({ editor, tool, pickTool, bump, cells, tools, userStamps, userS
               <span className="sep" />
               <label>border
                 <select value={selected.border.style} onChange={(e) => {
+                  const before = editor.snapshotScene(s.pageId);
                   const next = cells.map((c) => c.id === selected.id
                     ? { ...c, border: { ...c.border, style: e.target.value as Cell["border"]["style"] } } : c);
-                  editor.setCells(s.pageId, next); void editor.saveBook(); bump();
+                  editor.setCells(s.pageId, next);
+                  editor.commitVector(s.pageId, "cells", before,
+                    { cells: editor.cellsOf(s.pageId), objects: editor.objectsOf(s.pageId) });
+                  void editor.saveBook(); bump();
                 }}>
                   {["solid", "calligraphy", "jagged", "dashed", "none"].map((x) => <option key={x}>{x}</option>)}
                 </select>
               </label>
               <label>clip
                 <input type="checkbox" checked={selected.clipOverlying} onChange={(e) => {
+                  const before = editor.snapshotScene(s.pageId);
                   const next = cells.map((c) => c.id === selected.id ? { ...c, clipOverlying: e.target.checked } : c);
-                  editor.setCells(s.pageId, next); void editor.saveBook(); bump();
+                  editor.setCells(s.pageId, next);
+                  editor.commitVector(s.pageId, "cells", before,
+                    { cells: editor.cellsOf(s.pageId), objects: editor.objectsOf(s.pageId) });
+                  void editor.saveBook(); bump();
                 }} />
               </label>
             </>
           )}
         </>
       )}
+      <span className="sep" />
+      <button onClick={doUndo} title="Ctrl+Z">Undo</button>
+      <button onClick={doRedo} title="Ctrl+Shift+Z / Ctrl+Y">Redo</button>
     </div>
   );
 }
@@ -492,24 +528,33 @@ function LetterControls({ editor, bump }: { editor: BookEditor; bump(): void }) 
 
   const update = (patch: (o: TopObject) => TopObject) => {
     if (s.kind !== "page" || !sel) return;
+    const before = editor.snapshotScene(s.pageId);
     editor.setObjects(s.pageId, objects.map((o) => (o.id === sel.id ? patch(o) : o)));
+    editor.commitVector(s.pageId, "style", before,
+      { cells: editor.cellsOf(s.pageId), objects: editor.objectsOf(s.pageId) });
     void editor.saveBook();
     bump();
   };
   const addBalloon = () => {
     if (s.kind !== "page") return;
+    const before = editor.snapshotScene(s.pageId);
     const b = makeBalloon(PAGE_W / 2 - 200, PAGE_H / 2 - 140, 400, 240, {
       tail: { anchor: { x: PAGE_W / 2, y: PAGE_H / 2 + 260 }, style: "pointed", curvature: 0, width: 40 },
     });
     editor.setObjects(s.pageId, [...objects, b]);
+    editor.commitVector(s.pageId, "objects", before,
+      { cells: editor.cellsOf(s.pageId), objects: editor.objectsOf(s.pageId) });
     editor.selectedObjectId = b.id;
     void editor.saveBook();
     bump();
   };
   const addText = () => {
     if (s.kind !== "page") return;
+    const before = editor.snapshotScene(s.pageId);
     const t = makeText(PAGE_W / 2 - 160, PAGE_H / 2 - 30, { text: defaultLettering("CAPTION") });
     editor.setObjects(s.pageId, [...objects, t]);
+    editor.commitVector(s.pageId, "objects", before,
+      { cells: editor.cellsOf(s.pageId), objects: editor.objectsOf(s.pageId) });
     editor.selectedObjectId = t.id;
     void editor.saveBook();
     bump();

@@ -49,6 +49,56 @@ export class BookEditor {
   selectionRect: { x: number; y: number; w: number; h: number } | null = null;
   saveStatus = "idle";
 
+  // ---------- vector undo (DESIGN §3.4): snapshot commands for cell/letter
+  // edits; raster strokes keep their own tile-diff History. Merged per gesture:
+  // same pageId + label within MERGE_MS replaces the command's after-state. ----------
+  private static MERGE_MS = 800;
+  private static MAX_VECTOR = 80;
+  private vecUndo: { pageId: string; label: string; before: string; after: string; at: number }[] = [];
+  private vecRedo: { pageId: string; label: string; before: string; after: string; at: number }[] = [];
+
+  /** Record a vector edit (cells or objects of one page). `after` = new scene JSON. */
+  commitVector(pageId: string, label: string, before: unknown, after: unknown): void {
+    const beforeJson = JSON.stringify(before);
+    const afterJson = JSON.stringify(after);
+    if (beforeJson === afterJson) return; // no-op edits don't stack
+    const now = Date.now();
+    const top = this.vecUndo[this.vecUndo.length - 1];
+    if (top && top.pageId === pageId && top.label === label && now - top.at < BookEditor.MERGE_MS) {
+      top.after = afterJson; // merged drag / slider: one undo step
+      top.at = now;
+      return;
+    }
+    this.vecUndo.push({ pageId, label, before: beforeJson, after: afterJson, at: now });
+    if (this.vecUndo.length > BookEditor.MAX_VECTOR) this.vecUndo.shift();
+    this.vecRedo.length = 0;
+  }
+  get canUndoVector(): boolean { return this.vecUndo.length > 0; }
+  get canRedoVector(): boolean { return this.vecRedo.length > 0; }
+  undoVector(): string | null {
+    const cmd = this.vecUndo.pop();
+    if (!cmd) return null;
+    this.applyScene(cmd.pageId, cmd.before);
+    this.vecRedo.push(cmd);
+    if (this.vecRedo.length > BookEditor.MAX_VECTOR) this.vecRedo.shift();
+    return cmd.label;
+  }
+  redoVector(): string | null {
+    const cmd = this.vecRedo.pop();
+    if (!cmd) return null;
+    this.applyScene(cmd.pageId, cmd.after);
+    this.vecUndo.push(cmd);
+    return cmd.label;
+  }
+  private applyScene(pageId: string, json: string): void {
+    const scene = JSON.parse(json) as { cells: unknown[]; objects: unknown[] };
+    const v = this.pageVector(pageId);
+    v.cells = scene.cells;
+    v.objects = scene.objects;
+    this.hooks.onPageSceneChanged?.();
+    void this.saveBook();
+  }
+
   private constructor(
     readonly store: PageStore,
     readonly codec: TileCodec,
@@ -217,6 +267,11 @@ export class BookEditor {
    *  same path as stroke dirtying: compositor blit + autosave. */
   noteDirty(docId: string, keys: string[]): void {
     if (keys.length) this.onDirty(docId, keys);
+  }
+
+  /** Deep snapshot of a page's vector scene — the `before` side of commitVector. */
+  snapshotScene(pageId: string): { cells: unknown[]; objects: unknown[] } {
+    return JSON.parse(JSON.stringify({ cells: this.cellsOf(pageId), objects: this.objectsOf(pageId) }));
   }
   /** Compositor calls after blitting: hand tiles to autosave. */
   flushDirty(docId: string): string[] {

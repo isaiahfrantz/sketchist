@@ -53,7 +53,10 @@ pan/zoom the cell's view into its canvas; Escape deselects / returns to the page
 Ctrl+V — copy or cut the region and paste it into **any drawing** (another
 page or a cell canvas), centered on your cursor. In letter mode, Ctrl+C/X/V
 copy/cut/paste the selected **object** (balloons/text) across pages instead.
-Ctrl+S saves everything.
+Ctrl+S saves everything. **Undo is mode-aware** (DESIGN §3.4): in draw mode
+and on cell canvases Ctrl+Z/Ctrl+Shift+Z undo raster strokes; in cells/letter
+modes they undo vector edits (cell/object changes — one drag = one step,
+style/color drags merge). The toolbar Undo/Redo buttons follow the same rule.
 **Lettering styles**: with a balloon/text selected, the toolbar has size,
 color, bold, caps, **style presets** (Plain/Inked/SFX/Outline), and for
 balloons: fill + border colors, fill mode, tail style, and contain-in-cell.
