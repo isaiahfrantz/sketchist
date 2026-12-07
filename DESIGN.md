@@ -1,0 +1,274 @@
+# GutterPen — Design & Plan
+
+Cross-platform comic drawing app. Target platforms: **iPadOS tablets, Android tablets, modern browsers, and desktop** (web app in a native wrapper). First build/test target is always **the browser, locally**; iPad comes later (no local Mac — plan is to rent one for builds/signing when needed).
+
+> This document is the living plan. Keep it, the tutorials under `docs/`, and the tests **updated with every change** — see `AGENTS.md`.
+
+---
+
+## 1. Vision
+
+A comic artist opens GutterPen, sees a **bookshelf**, opens a **book**, and draws pages: blank or started from a **template of pre-drawn cells (panels)**. Cells are first-class objects — designable, resizable, reshaped, edited in their own zoomed canvas, and everything drawn on a page can be clipped to them. Balloons, captions, and lettering sit on top. Tools (pens, pencils, pastels, chalk, brushes, stamps, airbrush) ship as **tool packs**, and users can make their own packs, stamps, and textures. No account required; an optional GutterPen account (future server project) adds sharing, read-links, discovery, and backup.
+
+Guiding principles:
+- **Offline-first.** A complete app with zero network and zero account.
+- **Web core everywhere.** One TypeScript codebase; native layers are thin shells + capability plugins.
+- **Stylus-grade input.** Pressure everywhere; tilt/azimuth/coalescing/hover where the platform allows.
+- **Extensible by design.** Tools, templates, and storage backends are plugins/registries from day one.
+
+---
+
+## 2. Platform & framework decision
+
+**Decision (2026-12-06): Web core (TypeScript + Vite monorepo), custom canvas engine, React UI shell, Capacitor for iPad/Android, Electron for desktop.**
+
+### 2.1 Why not the alternatives
+
+| Option | Verdict | Why |
+|---|---|---|
+| **Flutter** | ❌ | Strong canvas, but its web target is the weakest (bad fit: browser is our primary dev/test target), stylus APIs are thinner than Web Pointer Events (no coalesced/predicted samples, limited tilt), and desktop is awkward. Tool-pack/plugin story would be custom. |
+| **React Native + Skia** | ❌ | Great mobile perf, but "web" is a second, separate rendering stack (`react-native-web` does not give us Skia). Two engines to keep in sync. |
+| **Pure PWA only** | ❌ (as the end state) | Fine for dev and for reading shared links, but app-store presence, file-provider integration (iCloud), and stylus-friendly fullscreen kiosk behavior need native shells. PWA stays as a free bonus channel. |
+| **Tauri v2 everywhere (desktop+mobile)** | ⚠️ Deferred | One toolchain for all four targets is tempting and Tauri mobile is stable since 2.0 (2024-10). But mobile plugin ecosystem is younger than Capacitor's, plugins need Rust, and we need mature native file/share/pencil plugins soon. Electron gives us Node for SFTP/backup connectors with zero Rust. Revisit desktop → Tauri later if bundle size (~85–150 MB for Electron) becomes a problem. |
+| **Excalidraw / tldraw SDK as base** | ❌ | Whiteboard paradigm, licensing friction (tldraw SDK watermark terms), and neither has a real paint/brush engine. We'd outgrow them immediately. Steal ideas, not code. |
+
+### 2.2 The chosen stack
+
+```
+┌────────────────────────────────────────────────────────┐
+│ UI shell: React + TypeScript (bookshelf, toolbars,     │
+│   cell designer, dialogs). NOT on the drawing hot path │
+├────────────────────────────────────────────────────────┤
+│ Engine: framework-agnostic TS package (@gutterpen/     │
+│   engine): scene graph, brush/stamping engine,         │
+│   tiled raster, hit-testing, transforms, undo          │
+├────────────────────────────────────────────────────────┤
+│ Persistence: .gpen format + StorageProvider interface  │
+├────────────────────────────────────────────────────────┤
+│ Platform adapter (one impl per target):                │
+│   web │ capacitor-ios │ capacitor-android │ electron   │
+│   → files, share sheet, fonts, storage connectors,     │
+│     stylus extras (double-tap/squeeze), updates        │
+└────────────────────────────────────────────────────────┘
+```
+
+Key technical calls:
+
+- **Language: TypeScript.** All initial testing in the browser matches the user's requirement and keeps one language across every shell (including Electron main process).
+- **UI: React.** Biggest ecosystem, best agent/tooling support; UI framework choice is low-risk *because the engine is isolated from it*. (Svelte is a fine later swap.)
+- **Rendering: hybrid custom engine.**
+  - **Raster layers** (the paint): stamp-based dab engine. Tile the layer bitmap (e.g. 512 px tiles) and composite into the viewport; redraw dirty tiles only. Render path starts on **Canvas2D with OffscreenCanvas workers**, behind a `Renderer` interface so a **WebGL2** path (textured-stamp instancing) can replace it for heavy brushes without touching document semantics.
+  - **Vector overlay** (cells, balloons, text, shapes): scene-graph objects with exact paths; used for hit-testing, clipping, and crisp rendering at any zoom.
+  - Never re-rasterize vector objects into the paint layer unless the user explicitly flattens (keeps cells editable forever).
+- **Monorepo** (`pnpm` workspaces): `packages/engine`, `packages/format`, `packages/ui`, `apps/web`, later `apps/mobile` (Capacitor), `apps/desktop` (Electron).
+- **State**: plain classes in the engine + `zustand` for UI store. React re-renders are never allowed to touch per-frame draw code.
+
+### 2.3 Stylus & input capability plan
+
+Input goes through a single **input pipeline** (in `@gutterpen/engine`):
+`pointerdown/move/up (touch-action:none, non-passive) → split coalesced samples → per-pointerType filter (stylus-only mode = palm rejection) → smoothing/stabilizer → tool dynamics → dabs`
+
+| Capability | Browser reality (verified Dec 2026) | GutterPen handling |
+|---|---|---|
+| Pressure | Universal (Pointer Events, Safari 13+/Chrome/Firefox). iOS touch reports constant 0.5 — ignore for fingers. | Core input; fingers use speed-based taper instead. |
+| `tiltX/tiltY` | Safari 13+, Chrome 55+, Firefox 59+ | Ribbon/angle brushes. |
+| `altitudeAngle`/`azimuthAngle` | **Safari 18.2+**, Chrome, Firefox | Preferred tilt source when present (physically correct for Apple Pencil). |
+| `getCoalescedEvents()` / `getPredictedEvents()` | **Safari 18.2+** (Dec 2024), Chrome 58+, FF 59+ | Coalesced for fidelity; predicted for drawn-ahead stroke tip (erase predictions on correction). Degrade: plain events still draw fine. |
+| Apple Pencil hover | Safari 16.1+, capable iPads only (M-series etc.) | Capability-probed hover cursor/ghost stamp. |
+| Pencil double-tap / squeeze, Pencil Pro barrel roll | **Not in web APIs** — UIKit only | Capacitor native plugin surfaces double-tap/squeeze → swap tool (setting). Graceful absence on web/desktop. |
+| Multi-touch pinch/rotate/pan | Universal | Two-finger = viewport gesture, never draws. `pointerType` bookkeeping keeps pen strokes uninterrupted. |
+| Palm rejection | No reliable web API | "Stylus only" toggle (filters `pointerType==="touch"` for drawing) + size/speed heuristic; recommend iPadOS "Draw using Apple Pencil Only". |
+| Refresh rate | Safari honors ProMotion (rAF up to 120 Hz) | Budget: input-to-pixel ≤ 1 frame; no synchronous work in `pointermove`. |
+
+**M0 deliverable is a stylus probe page** (`apps/stylus-lab`): a tiny Vite app that draws with/without coalescing, logs pressure/tilt/hover availability, and measures latency. It becomes our device-test matrix tool forever (we'll open it on real iPads/Androids via TestFlight-bundled build or just Safari).
+
+**Minimum browser floor:** Chrome/Edge/Firefox current, Safari ≥ 16 (core features), full stylus fidelity needs Safari ≥ 18.2 (i.e., recent iPadOS — state this in app store listings).
+
+---
+
+## 3. Document model
+
+```
+Library (bookshelf)
+└── Book
+    ├── metadata (title, author, size/preset, page order, RTL flag)
+    ├── Cover (a special Page flagged cover; front, optional back/spine later)
+    └── Pages[]
+        ├── background: blank | templateId
+        ├── PaintLayers[]      (raster: line art, colors, …)
+        ├── Cells[]            (vector objects, see below)
+        ├── TopObjects[]       (balloons, captions, text, SFX, images)
+        └── page-local assets
+```
+
+### 3.1 Cells
+- A **cell** = a closed vector path + a **cell canvas** (its own raster/vector drawing surface) + a viewport transform `{offset, scale, rotation}` into that canvas.
+- **Cell edit mode** (the user's "full size page"): opens the cell canvas full-size; on exit the page shows the transformed, clipped result. Page pinch-zoom/rotate/pan of the *view transform* decides what portion of the drawing is visible through the cell — independent from editing what's drawn.
+- **Clipping**: drawings under a cell are clipped to it by default (setting, on by default, per cell).
+- **Cell designer**:
+  - Create on a blank page or select an existing cell (template page or in-progress page) → edit only in cell-edit mode.
+  - **Shape**: rectangle, oval, circle, polygon set (triangle/hex/…), **freehand** path, and **point-editable** shapes — every vertex draggable, with add/remove vertex and straight↔curve (bezier handles) per vertex.
+  - **Border line styles**: solid, weight variants, **calligraphy** (angle nib), **lightning-bolt / jagged / rope / sketchy** generated styles; line color, width, dash; per-edge widths later.
+- Cells can be added **over existing drawings** (clip on by default) or drawn around (templates).
+
+### 3.2 Balloons, captions & text
+- **Text tool**: normal + stylized (SFX) text, any rotation/free orientation, per-text font/color/size/outline/shadow; SFX styles are just preset generators fed from the same style registry as line styles.
+- **Balloons**: resizable; live-editable text; fill modes **opaque** or **transparent** (show-through: no fill, content underneath shows); select + pinch-scale + rotate + drag anywhere.
+- **Tail**: draggable anchor point at the speaking character; tail length, direction, curvature, and style (pointy, rounded, thought-puffs, shout-zigzag) all editable; the whole balloon drags independently of the tail.
+- **Contain in cell** property: default **off** (balloon floats over cell borders — standard comics behavior); when on, the balloon clips to the cell path.
+- Balloons/text are always topmost (their own stacking order on top of everything).
+- Lettering niceties: all-caps default with small-caps option, auto-fit/balance text inside balloon (re-wraps as you resize), max-font auto-shrink.
+
+### 3.3 Selection & clipboard
+- **Normal select**: rect, lasso, ellipse. **Smart select**: magic-wand by color/anti-aliased region, and "select the stroke I tap" (hit-test stroke objects).
+- Copy/cut/paste **across any drawings** (page canvas, any cell canvas, clipboard carries both raster selection and vector objects), duplicated copies can be recolored/flipped before commit.
+- Transform on selection: move, scale, rotate, **flip H/V**, skew; recolor (line color, fill); opacity.
+- **Drawings menu (side menu)**: the user's hub — lists every page and cell drawing; open any one, select/copy/paste into any other.
+
+### 3.4 Undo, autosave, recovery
+- Command-pattern undo/redo across **every** edit surface (paint strokes, cell design, text edits, transforms, page ops), with merged coalesced operations (a slider drag = one undo step).
+- Raster undo: dirty-tile before-images, compacted to snapshots when history gets long.
+- Autosave continuously (debounced writes of changed chunks); crash-recovery journal so a kill never loses >2 s of work; per-book **version history** (last N snapshots, restorable).
+
+---
+
+## 4. Tools, tool packs, stamps & textures
+
+### 4.1 Initial tool set (bundled pack "core")
+Inking pens (smooth, taper, pressure-width/opacity), pencils (graphite + colored), **pastels/chalk** (grainy textured dabs), brushes (round, flat, loaded-wash, dry), erasers (pixel, cell-aware), **stamps** (hard and soft-edge), **airbrush** (flow-based spray), smudge/blender, fill bucket (tolerance, contiguous), gradients, eyedropper, line/shape drawing modes.
+
+### 4.2 Tool pack architecture (from day one)
+- A tool pack = **declarative manifest** (JSON) + optional assets:
+  `{ id, tools: [{ id, name, icon, dabRenderer: "solid|textured|spray|ribbon|smudge", textureAsset?, dynamics: {size/opacity/flow/color ← pressure|velocity|tilt|azimuth|time}, stabilizer: {streamline}, defaults }] }`
+- Everything the shipped tools are, third-party packs can be — pencils, chalk, and stamps are all just the `textured`/`spray` renderers with different parameters.
+- **No third-party JS execution in v1** (security/sandbox cost not worth it); declarative packs cover brushes. Reserved `runtime` field for a sandboxed (iframe/worker, permissioned) JS plugin API later.
+- Packs are files (`.gtoolkit` zip) importable/exportable; shareable like books.
+
+### 4.3 User-created stamps & textures
+- In-app editor: draw/select any selection → "Save as stamp / texture" (auto-trim, choose soft/hard edge, grayscale-height vs alpha mode, tileable flag for textures).
+- Saved into the user's library, usable by the stamp tool and as texture sources for other brushes; stored as assets in `.gpen`-adjacent user library and synced with backups.
+
+---
+
+## 5. Storage, accounts & sharing
+
+### 5.1 StorageProvider interface (local-first)
+```ts
+interface StorageProvider {
+  id; displayName; requiresAccount: false;
+  list(prefix); read(path); write(path, bytes); delete(path);
+  watch?(path, cb);        // capability-optional
+}
+```
+Backends (phased):
+1. **Browser local** — OPFS (Origin Private File System) via File System Access API; IndexedDB fallback.
+2. **Device files** — Capacitor Filesystem (mobile), real fs (Electron). User-visible `.gpen` files.
+3. **WebDAV** — one protocol covers Nextcloud/Koofr/many hosts; cheap, works from the browser.
+4. **Google Drive** — OAuth + Drive API (appdata folder so files are invisible to other apps but restorable).
+5. **iCloud Drive** — iOS: document-picker/`NSDocument` integration via Capacitor plugin (no account needed).
+6. **SFTP** — desktop only (Node `ssh2` in Electron main). Later: any desktop-side provider.
+
+Sync rules: last-write-wins per page with conflict snapshots kept (no silent data loss); books are content-addressed chunks so partial sync is cheap.
+
+### 5.2 `.gpen` file format
+- Zip: `manifest.json` (schemaVersion, appVersion, timestamps), `book.json` (metadata, page order), `pages/<id>/page.json` (vector scene: cells, objects, layer stack), `layers/<id>/` (tile PNG/WebP set or full-layer image), `assets/` (stamps/textures used), `previews/`.
+- **Versioned schema + migrations from v0.** Deterministic JSON (stable ordering) → diffs, dedupe, future CRDT-lite sync.
+- Book export/import = `.gpen`; page export = PNG (transparent option); book export = **PDF** + **CBZ**.
+
+### 5.3 Accounts (server = future separate project — design so it bolts on)
+- App is fully functional unsigned-in. Everything keyed by **UUIDs + change-log entries** so a future sync server has something to sync; account layer is a provider behind `AuthContext`.
+- Account features (later): cloud backup, **share books**, **read-only links that work without an account** (reader view: page-flip or vertical-scroll webtoon mode, optional watermark, link expiry/revocation), **discovery** (public gallery, opt-in, selective per book), selective privacy everywhere.
+
+### 5.4 Export & targets
+- **PDF export** with user quality controls: DPI presets, image quality/quantization, per-target size budget (e.g. "email < 10 MB" auto-searches quality), trim/bleed/crop marks, page-range. (pdf-lib in browser; rasterize at chosen DPI via engine renderer in a worker.)
+- **Send to**: system share sheet (mobile), default email client with attachment attached via `mailto:` (small) or share (big), desktop "send to…" (Electron). Email + "other targets" are destinations behind one `ShareTarget` registry.
+
+---
+
+## 6. Missing features & criteria (additions to the original brief)
+
+**Drawing fundamentals** (the brief omitted these; they're table stakes):
+1. **Undo/redo** everywhere, consistent semantics across modes.
+2. **Layers** on pages (and later inside cells): stack, visibility, opacity, blend modes.
+3. **Stroke stabilizer / streamline** (per-tool smoothing) — the single biggest "does it feel good" factor.
+4. **Zoom & pan** on the page canvas (pinch on tablet, wheel/keys on desktop), with an infinite-feeling viewport around the page bounds.
+5. **Eyedropper**, recent colors, saved **palettes/swatches** (incl. comic standards like Copic sets as importable packs).
+6. **Fill/bucket + gradients**; erase modes.
+7. **Rulers & guides**: straight guides, radial, symmetry drawing (vertical/horizontal mirror — faces!), snapping to guides and cell edges.
+8. **Import images/photos** as layers or references (trace-over workflows).
+9. **Flood of small quality-of-life**: rotate canvas (tilt the tablet/desk workflow), spacebar pan, tool-velocity taper for fingers.
+
+**Comic-specific**:
+10. **Page presets & standards**: US comic (with trim/bleed/safe areas), manga B5/A4, A4/Letter, 4-koma, square, webtoon vertical strip. Crop-mark export.
+11. **RTL books** (manga reading direction: page order + balloon tail defaults mirrored). Cheap to do at the format level, expensive to retrofit.
+12. **Page management UI**: thumbnail strip / grid, drag-reorder, duplicate page (keeps cells), "apply template to page", spread view (2-page).
+13. **Template library**: stock template packs (grid comics, 4-koma, manga, BD album) shipped as files, user-savable templates ("make this page a template").
+14. **Cover handling**: cover page flagged in book (special page sizes), plus a **story/notes layer** (hidden on export) for lettering notes per page.
+15. **CBZ export** (comic trading standard alongside PDF) and **webtoon vertical-strip export**.
+16. **Balloon text auto-fit/balance** (re-wrap on resize; comics lettering convention), all-caps lettering default.
+
+**Robustness / product criteria**:
+17. **Autosave + crash recovery + version history** (see §3.4).
+18. **Performance budget as a hard requirement**: 60 fps drawing on a mid-tier iPad at typical page sizes; input-to-pixel < 1–2 frames; document the budget and test it in stylus-lab.
+19. **iOS WKWebView memory limits** are the main technical risk → tiling + managed texture budgets are not optional; verify early on a real iPad (M0).
+20. **Accessibility**: keyboard shortcuts + command palette (desktop), large touch targets, reduced-motion, colorblind-safe UI; canvas gets a textual description hook for screen readers.
+21. **Keyboard/mouse ergonomics on desktop/browser**: modifier-key tool switching (alt=eyedropper, [ ] size), scroll pan/zoom.
+22. **Import story**: open older `.gpen` (schema versioning), import PDF/PNG pages as references.
+23. **Font licensing discipline**: system fonts + Google Fonts (OFL) built-in; warn on commercial-use restrictions for user-imported fonts; fonts are referenced, never embedded, in `.gpen`.
+24. **Privacy**: no telemetry by default; all storage local until the user picks a provider; share links expirable/revocable.
+25. **Monetization hooks (decide later, don't block)**: tool-pack sharing format ready; "pro" feature split TBD.
+
+**Explicit non-goals for v1** (to keep scope honest): animation, real-time multi-user co-editing, 3D/poseable references, halftone/screen-tone engine (strong v2 candidate — it's the classic comic need; design layers so it can be added), story/dialogue management scripts, OCR lettering.
+
+---
+
+## 7. Testing & quality (kept current per AGENTS.md)
+
+| Layer | What | Tooling |
+|---|---|---|
+| Unit | format round-trip, scene math, hit-testing, undo algebra, dynamics mapping | Vitest |
+| **Golden-image stroke tests** | fixed input-event recordings → rendered output vs. stored PNG (brush engine regressions catch real-world breakage) | Vitest + node-canvas/headless Chrome |
+| Input replay | recorded Apple Pencil / S Pen `.ptrace` sessions replayed through the pipeline; assert dab output | custom, in `packages/engine/testdata` |
+| E2E | bookshelf→book→page→draw→cell→export happy paths; **synthetic PointerEvents with pressure** | Playwright (Chromium + WebKit) |
+| Perf | stylus-lab latency harness; frame budget assertions; memory ceiling on 100-page books | custom + trace review |
+| Device matrix | real iPad Safari/WKWebView (TestFlight build with stylus-lab), Android tablet, Chrome/Firefox/Safari desktop | manual, checklist in `docs/testing/device-matrix.md` |
+
+Recorded device traces from the iPad (M6) get committed as regression fixtures.
+
+---
+
+## 8. Build & distribution
+
+- **Dev**: browser only (`pnpm dev`). Linux dev box — Android builds need nothing extra.
+- **Android**: `apps/mobile` Capacitor → APK/AAB from Linux. Play Console $25 one-time.
+- **iPad**: needs Apple Developer Program ($99/yr) + a Mac for Xcode build/signing. No local Mac → **rented Mac** options: GitHub Actions macOS runners (build+sign via fastlane; private repo minutes ~$0.08/min), or on-demand Mac rental (Scaleway/MacinCloud/MacStadium) for interactive debugging. First iPad test = **TestFlight build of `apps/stylus-lab`** before the app itself ships anything.
+- **Desktop**: Electron (auto-update, share targets, SFTP). Tauri migration evaluated post-v1 if size matters.
+- CI: GitHub Actions — lint, unit, golden, e2e on every PR; nightly perf run; release workflow with manual macOS job.
+- Monorepo layout: `apps/web`, `apps/stylus-lab`, `packages/engine`, `packages/format`, `packages/ui`, later `apps/mobile`, `apps/desktop`.
+
+---
+
+## 9. Roadmap
+
+- **M0 — Foundations (browser):** pnpm monorepo scaffold, CI, **stylus-lab probe page** live-tested on desktop Chrome/Firefox/Safari; format v0 spec + zip round-trip test.
+- **M1 — Engine core:** input pipeline (coalesced/pressure/smoothing), tiled raster viewport, brush engine v1 (pen/pencil/eraser/fill), undo, autosave to OPFS.
+- **M2 — Books & cells:** bookshelf UI, pages + templates, cell designer (shapes, point editing, line styles), cell edit mode w/ transform+clip, drawings side menu.
+- **M3 — Toolset:** full core pack (pastels/chalk/brushes/airbrush/stamps), tool-pack format, stamp/texture maker.
+- **M4 — Lettering:** text + stylized text, balloons with tails/transparency/contain-in-cell, selection/transform/flip/recolor polish, clipboard across drawings.
+- **M5 — Output & storage:** PDF/CBZ/PNG export with quality presets, cover page, storage providers (local, WebDAV, GDrive), share/reader view (static).
+- **M6 — Mobile:** Capacitor Android → iPad via rented Mac + TestFlight; stylus-lab on real devices; device matrix green.
+- **M7 — Desktop + server-ready:** Electron shell, SFTP provider, Pencil double-tap native plugin, account/sync interface frozen for the future server project.
+
+## 10. Open questions
+
+1. Page raster resolution standard (e.g. 300 dpi US-comic ≈ 2200×3400 px vs. higher for zoom editing) — decide in M1 perf spike.
+2. Cell canvas size policy: fixed oversize canvas per cell vs. allocate-on-edit.
+3. v1 web deployment: static hosting + Service Worker PWA — where does it live?
+4. Monetization split (free vs. pro tool packs) — deferred.
+5. Server/sync protocol (future project) — keep change-log format honest enough that sync is bolt-on; revisit at M5.
+
+## 11. Decision log
+
+- 2026-12-06 — Stack: TS+Vite monorepo, custom hybrid canvas engine (Canvas2D→WebGL2 behind interface), React UI shell, Capacitor (iOS/Android), Electron desktop (Tauri revisited post-v1). Rejected: Flutter, RN+Skia, tldraw/Excalidraw bases, PWA-only.
+- 2026-12-06 — First deliverable is `apps/stylus-lab` (probe + latency + device matrix tool).
+- 2026-12-06 — Third-party tool packs are declarative (JSON+assets); no JS plugin execution in v1.
