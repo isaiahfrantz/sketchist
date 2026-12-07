@@ -1,11 +1,12 @@
-/** App root: hash router (#/ bookshelf, #/b/<bookId> editor) + shared store. */
+/** App root: hash router (#/ bookshelf, #/storage, #/b/<bookId> editor) + shared store. */
 import { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import type { PageStore } from "@gutterpen/engine";
+import { parseDriveTokenFromHash, type PageStore } from "@gutterpen/engine";
 import { createStore, PngCodec } from "./lib/store";
 import { BookEditor } from "./lib/editor";
 import { Bookshelf } from "./ui/Bookshelf";
 import { Editor } from "./ui/Editor";
+import { StoragePage } from "./ui/StoragePage";
 
 function routeFromHash(): string {
   const h = location.hash.replace(/^#\/?/, "");
@@ -49,8 +50,32 @@ function App({ store }: { store: PageStore }) {
     return editor ? <Editor editor={editor} onExit={exit} />
       : <div id="shelf"><div className="sub">opening…</div></div>;
   }
+  if (route === "storage") {
+    return <StoragePage store={store} onBack={() => { location.hash = "/"; }} />;
+  }
   return <Bookshelf store={store} tick={tick} onOpen={open} />;
 }
 
-const store = await createStore();
-createRoot(document.getElementById("root")!).render(<App store={store} />);
+// ---------- Google Drive OAuth popup callback ----------
+// The popup lands back on this origin with the token in the fragment; hand it
+// to the opener (the storage page) and don't mount the app in the popup.
+const isGdrivePopup = (() => {
+  const params = new URLSearchParams(location.search);
+  if (!params.has("gdrive-callback") || !window.opener) return false;
+  const tok = parseDriveTokenFromHash(location.hash);
+  if (tok) {
+    window.opener.postMessage(
+      { type: "gdrive-token", cfgId: params.get("gdrive-callback"), accessToken: tok.accessToken },
+      location.origin,
+    );
+  }
+  history.replaceState(null, "", location.pathname);
+  document.body.innerHTML =
+    '<div style="padding:40px;font-family:monospace;color:#d7dce3">Connected to GutterPen — you can close this window.</div>';
+  return true;
+})();
+
+if (!isGdrivePopup) {
+  const store = await createStore();
+  createRoot(document.getElementById("root")!).render(<App store={store} />);
+}

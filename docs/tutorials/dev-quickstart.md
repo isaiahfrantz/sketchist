@@ -55,7 +55,21 @@ fails the app will **not** overwrite the stored doc.
 **Export** (topbar Export…): current page as PNG, whole book as CBZ (comic
 archive) or PDF (72/150/300 dpi presets, high/medium/low JPEG quality). Exports
 render through the same compositor as the screen (`paintPage`), and open
-surfaces are authoritative — unsaved ink is included.
+surfaces are authoritative — unsaved ink is included. The destination
+dropdown picks where files go: download, or any configured storage system;
+“Email / share…” sends the book as a zip via the Web Share API (download
+fallback where unsupported).
+
+**Storage** (bookshelf Storage… or #/storage): add as many storage systems
+as you want. Local disk is the default (browser OPFS; on desktop Chromium you
+can point it at a real folder — e.g. Documents/gutterpen — via the folder
+picker). WebDAV: server URL + optional user/pass; the target directory
+(default `gutterpen`) is created during **Test connection**. Google Drive:
+paste an OAuth client ID (drive.file scope — GutterPen only sees files it
+creates), save, then Connect. iCloud appears on iOS only (ships with M6).
+The Full backup section zips everything (library, books, stamps, templates —
+credentials excluded) to a chosen system, as an email/share attachment, or as
+a download.
 
 For E2E/debug the canvas exposes `window.__gpen = { editor, view, drawFrame,
 rasters, exportPagePngBytes, exportBookCbzBytes, exportBookPdfBytes,

@@ -10,6 +10,7 @@ import {
   exportPagePngBytes, exportBookCbzBytes, exportBookPdfBytes, downloadBytes, safeFileName,
   type PdfQuality,
 } from "../lib/exporter";
+import { listTargets, type StorageTarget } from "../lib/storages";
 import { CanvasView } from "./CanvasView";
 import { TemplatePickerGrid } from "./Bookshelf";
 import { StampEditor, stampPngToMask } from "./StampEditor";
@@ -24,6 +25,8 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   const [showExport, setShowExport] = useState(false);
   const [exportDpi, setExportDpi] = useState(150);
   const [exportQuality, setExportQuality] = useState<PdfQuality>("high");
+  const [exportDest, setExportDest] = useState("download");
+  const [targets, setTargets] = useState<StorageTarget[]>([]);
   const [userStamps, setUserStamps] = useState<StampMeta[]>([]);
   const [userStampId, setUserStampId] = useState<string | null>(null);
   const [packsVersion, setPacksVersion] = useState(0);
@@ -87,15 +90,38 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
     }
   };
   const bookName = () => safeFileName(editor.book.meta.title);
+  /** send bytes to the chosen destination (download or a configured storage system) */
+  const deliver = async (name: string, bytes: Uint8Array, mime: string) => {
+    if (exportDest === "download") { downloadBytes(bytes, name, mime); return; }
+    const t = targets.find((x) => x.cfg.id === exportDest);
+    if (!t) throw new Error("storage system not found");
+    await t.writeFile(name, bytes, mime);
+  };
   const exportPng = () => runExport(async () => {
-    downloadBytes(await exportPagePngBytes(editor, editor.activePageId), `${bookName()}-page.png`, "image/png");
+    await deliver(`${bookName()}-page.png`, await exportPagePngBytes(editor, editor.activePageId), "image/png");
   });
   const exportCbz = () => runExport(async () => {
-    downloadBytes(await exportBookCbzBytes(editor), `${bookName()}.cbz`, "application/vnd.comicbook+zip");
+    await deliver(`${bookName()}.cbz`, await exportBookCbzBytes(editor), "application/vnd.comicbook+zip");
   });
   const exportPdf = () => runExport(async () => {
-    downloadBytes(await exportBookPdfBytes(editor, { dpi: exportDpi, quality: exportQuality }), `${bookName()}.pdf`, "application/pdf");
+    await deliver(`${bookName()}.pdf`, await exportBookPdfBytes(editor, { dpi: exportDpi, quality: exportQuality }), "application/pdf");
   });
+  /** email/share the book as a zip (CBZ); falls back to download */
+  const shareBook = () => runExport(async () => {
+    const bytes = await exportBookCbzBytes(editor);
+    const name = `${bookName()}.cbz`;
+    const file = new File([bytes.slice() as BlobPart], name, { type: "application/vnd.comicbook+zip" });
+    const nav = navigator as Navigator & { canShare?: (d: unknown) => boolean };
+    if (nav.canShare?.({ files: [file] })) {
+      await nav.share({ files: [file], title: editor.book.meta.title });
+    } else {
+      downloadBytes(bytes, name, "application/vnd.comicbook+zip");
+      setStatus("share not supported here — CBZ downloaded (attach it to an email)");
+    }
+  });
+  useEffect(() => {
+    if (showExport) void listTargets(editor.store).then(setTargets);
+  }, [showExport, editor]);
 
   /** Resolve the mask for a stamp tool: user pick > pack asset > null (dot fallback). */
   const resolveStampMask = (spec: ToolSpec): StampMask | null => {
@@ -272,13 +298,29 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
         <div className="modal-back" onClick={() => setShowExport(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <h2>Export</h2>
+            <div className="row" style={{ marginTop: 0 }}>
+              <label>to
+                <select data-export-dest value={exportDest} onChange={(e) => setExportDest(e.target.value)}>
+                  <option value="download">Download to device</option>
+                  {targets.map((t) => (
+                    <option key={t.cfg.id} value={t.cfg.id} disabled={!t.ready}>
+                      {t.label}{t.readyNote ? ` (${t.readyNote})` : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button data-add-storage-link onClick={() => { location.hash = "/storage"; }}>Add storage…</button>
+            </div>
             <div className="row spread">
               <span>Current page — PNG (working resolution)</span>
               <button data-export-png onClick={() => void exportPng()}>PNG</button>
             </div>
             <div className="row spread">
               <span>Whole book — CBZ (comic archive)</span>
-              <button data-export-cbz onClick={() => void exportCbz()}>CBZ</button>
+              <span className="row" style={{ marginTop: 0 }}>
+                <button data-export-share onClick={() => void shareBook()}>Email / share…</button>
+                <button data-export-cbz onClick={() => void exportCbz()}>CBZ</button>
+              </span>
             </div>
             <div className="row spread">
               <span>Whole book — PDF</span>

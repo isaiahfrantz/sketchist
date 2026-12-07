@@ -25,7 +25,9 @@ export function Bookshelf({ store, tick, onOpen }: {
   return (
     <div id="shelf">
       <h1>GutterPen</h1>
-      <div className="sub">comic drawing — offline-first · local library</div>
+      <div className="sub">comic drawing — offline-first · local library
+        <button style={{ marginLeft: 10 }} data-storage-link onClick={() => { location.hash = "/storage"; }}>Storage…</button>
+      </div>
       <div className="books">
         {books.map((b) => (
           <div key={b.id} className="book" onClick={() => onOpen(b.id)} data-book-id={b.id}>

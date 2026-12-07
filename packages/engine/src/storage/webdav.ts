@@ -22,12 +22,16 @@ function davUrl(baseUrl: string, path: string): string {
   return encoded ? `${base}/${encoded}` : `${base}/`;
 }
 
+function base64(s: string): string {
+  const bytes = new TextEncoder().encode(s);
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin); // browser + Node ≥16
+}
+
 function authHeader(opts: WebDavOptions): Record<string, string> {
   if (!opts.username) return {};
-  // btoa exists in browser + Node ≥16
-  const cred = `${opts.username}:${opts.password ?? ""}`;
-  const enc = typeof btoa === "function" ? btoa(cred) : Buffer.from(cred, "binary").toString("base64");
-  return { Authorization: `Basic ${enc}` };
+  return { Authorization: `Basic ${base64(`${opts.username}:${opts.password ?? ""}`)}` };
 }
 
 async function davFetch(opts: WebDavOptions, path: string, init: RequestInit): Promise<Response> {

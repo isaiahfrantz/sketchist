@@ -4,14 +4,14 @@
 
 **Working agreement:** every session that changes project state updates this file in the same commit and bumps *Last updated*. Claims here must be falsifiable (commit hash, test count, command). Re-run the gates below before trusting or repeating a claim.
 
-**Last updated:** 2026-12-06 (PST) · HEAD carries M2+M3+M4+M5(export) (see re-verification log) · previous HEAD `df71e31` (M4) · no remote configured yet.
+**Last updated:** 2026-12-06 (PST) · HEAD carries M2–M5(export+storage) (see re-verification log) · previous HEAD `038abb2` (storage engine) · no remote configured yet.
 
 ## Gates (re-verify in <1 min)
 ```bash
 cd ~/dev/gutterpen
-pnpm test          # expect: 115 passed (8 files)
+pnpm test          # expect: 129 passed (9 files)
 pnpm build         # expect: 5 packages/apps build Done
-pnpm test:e2e      # expect: 71 PASS total, "M2/M3/M4/M5 E2E: all checks passed"
+pnpm test:e2e      # expect: 87 PASS total, "M2/M3/M4/M5/Storage E2E: all checks passed"
                    #         (needs pnpm build first; system Chromium-family browser)
 pnpm dev           # stylus-lab at http://localhost:5173
 pnpm dev:web       # GutterPen app (bookshelf + editor) at http://localhost:5174
@@ -59,6 +59,10 @@ pnpm dev:web       # GutterPen app (bookshelf + editor) at http://localhost:5174
   - PNG page / CBZ book (engine `makeCbz`, fflate) / PDF book (pdf-lib — the planned §5.4 dep; dpi presets 72/150/300, JPEG quality high/medium/low, constant physical page size). Export… modal in the topbar; open surfaces authoritative over disk (unsaved ink exports too).
   - **Perf fix found by the M2 E2E flake**: `PagePersistence.load` read all 63 meta tile-keys sequentially (~60 missing files) — 5.6 s per cell-canvas load in the full flow. Now enumerates tile files once via `store.list()` (fallback to per-key reads). Load is sub-second; the M2 poll timeout got headroom (15 s) too.
   - E2E (`e2e/m5-export.mjs`, 8 checks): PNG magic+ink content, CBZ entries/names/size-ordering (Node-side unzip), PDF magic + dpi size ordering, UI download flow (filename + valid archive).
+- **M5 storage providers** (`packages/engine/src/storage/` + `apps/web` `#/storage`) —
+  - Engine (DOM-free, 14 tests): `WebDavClient` (PROPFIND/MKCOL/PUT/GET/DELETE + basic auth; tested against a real in-memory WebDAV server in the unit test), `GoogleDriveClient` + OAuth helpers (implicit flow, drive.file scope; mocked-fetch tests), `StorageConfigStore` (unlimited systems), `zipEntries` (backups).
+  - App: `lib/storages.ts` — `StorageTarget` factory (local OPFS / real folder via File System Access API + IndexedDB handle persistence / WebDAV / Drive / iCloud-gated), session-scoped Drive tokens, `backupBytes` (excludes secrets + exports); `StoragePage` (#/storage): platform-appropriate kinds (local default selected; iCloud iOS-only), add forms, dir field default `gutterpen`, test-connection creates the dir, full-backup section (destination dropdown + email/share-as-zip + download); export dialog gained the destination dropdown + "Add storage…" + "Email / share…" (CBZ via Web Share, download fallback); Google OAuth popup callback handled in main.tsx (token posted to opener, never persisted).
+  - E2E (`e2e/storage.mjs`, 16 checks): kinds/local-default/dir-default, WebDAV add→test→**dir created server-side**→save, GDrive gating (not-connected note + readable test failure), export dropdown contents, **CBZ written into the WebDAV dir + valid archive (server-side)**, share-fallback download, backup zip contents (library/books/docs in, storage config out) + backup written to WebDAV.
 
 ## Remaining
 | # | Item | Milestone | Who/how |
@@ -69,7 +73,7 @@ pnpm dev:web       # GutterPen app (bookshelf + editor) at http://localhost:5174
 | ~~4~~ | ~~M2 books & cells~~ — ✅ done 2026-12-06 (Done section above + DESIGN.md decision log) | M2 | — |
 | ~~5~~ | ~~M3 tool-pack format + stamp/texture maker~~ — ✅ done 2026-12-06 (Done section above + DESIGN.md decision log) | M3 | — |
 | ~~6~~ | ~~M4 text + balloons~~ — ✅ core done 2026-12-06 (Done section + DESIGN decision log); deferred: SFX presets, clipboard-across-drawings, flip/recolor polish, auto-balance | M4 | — |
-| 7 | M5 storage providers (WebDAV/GDrive) + share/reader view — **needs user input**: WebDAV server URL/creds, GDrive OAuth client decision, hosting decision. Export (PNG/CBZ/PDF) ✅ done 2026-12-06 | M5 tail | user decisions first |
+| 7 | ~~M5 storage providers~~ ✅ done 2026-12-06 (WebDAV/GDrive/local-folder/iCloud-gated; export+backup destinations). Remaining M5 tail: real-GDrive-credentials validation (needs your Google OAuth client), share/reader view (hosting decision) | M5 tail | user credentials/decision |
 | 8 | M6 Capacitor Android → iPad (rented Mac + fastlane + TestFlight) | M6 | needs Apple Developer $99/yr decision |
 | 9 | M7 Electron + SFTP; Pencil double-tap plugin; sync interface freeze | M7 | DESIGN §2 |
 | 10 | WebGL2/tiled-upload render path **only if** device testing shows frame drops (measure, don't preempt) | M6 prep | stylus-lab/sandbox perf runs on tablets |
@@ -93,3 +97,4 @@ M4 leftovers: SFX stylized-text presets (style-registry generators); clipboard a
 - 2026-12-06 (M3) — gates re-run: **98 tests** (6 files; +22 M3), 5/5 builds Done, tsc clean; **E2E 45/45 checks** (M2 23 + M3 22, both specs in one `pnpm test:e2e` run). Redo-exactness bug found by the M3 stamp undo test and fixed.
 - 2026-12-06 (M4) — gates re-run: **112 tests** (7 files; +14 M4 objects), 5/5 builds Done, tsc clean; **E2E 63/63 checks** (M2 23 + M3 22 + M4 18, all specs in one run). The two M4 failures on first run were spec bugs (page- vs screen-space drag deltas); an instrumented probe proved the app correct before the spec was fixed.
 - 2026-12-06 (M5 export) — gates re-run: **115 tests** (+1 persistence-enumeration), 5/5 builds Done, tsc clean; **E2E 71/71 checks** (M2 23 + M3 22 + M4 18 + M5 8). The M2 cell-persistence check had started failing after the M5 changes — bisected (stash/rebuild) to a real perf regression surface: 63 sequential tile reads per load (5.6 s) vs the spec's 5 s poll; fixed in the engine (list-based enumeration) + poll headroom. M2 spec re-verified green.
+- 2026-12-06 (M5 storage) — gates re-run: **129 tests** (9 files; +14 storage), 5/5 builds Done, tsc clean; **E2E 87/87 checks** (M2 23 + M3 22 + M4 18 + M5 8 + storage 16), all five specs in one run. Storage E2E drove a live WebDAV server (CORS-enabled, in-memory) — WebDAV add/test/dir-create and CBZ+backup writes asserted server-side. Two early spec bugs fixed (card-wait race; selectOption regex→string).
