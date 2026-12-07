@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>GutterPen Stylus Lab</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 13px/1.45 ui-monospace, "Cascadia Code", Menlo, monospace; background:#101216; color:#d7dce3; display:flex; height:100vh; overflow:hidden; }
+  aside { width: 380px; min-width:340px; padding:14px; overflow-y:auto; border-right:1px solid #262b33; background:#14171c; }
+  h1 { font-size:15px; margin:0 0 2px; color:#fff; }
+  h2 { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:#7d8694; margin:16px 0 6px; }
+  .sub { color:#7d8694; margin-bottom:10px; }
+  #wrap { flex:1; position:relative; }
+  canvas { position:absolute; inset:0; touch-action:none; }
+  #overlay { pointer-events:none; }
+  .cap { display:flex; justify-content:space-between; padding:2px 0; }
+  .yes { color:#5dd879; } .no { color:#e0645c; } .warn { color:#e3b341; }
+  .read { display:flex; justify-content:space-between; padding:1px 0; }
+  .read b { font-weight:600; color:#fff; }
+  label { display:flex; gap:8px; align-items:center; padding:2px 0; user-select:none; }
+  input[type=range] { flex:1; }
+  #hints { white-space:pre-wrap; }
+  #hints div { background:#3a2417; border:1px solid #6b3f1e; border-radius:6px; padding:6px 8px; margin:4px 0; color:#ffc9a3; }
+  button { background:#242a34; color:#d7dce3; border:1px solid #39414e; border-radius:6px; padding:6px 10px; cursor:pointer; font:inherit; }
+  button:hover { background:#2d3540; }
+  textarea { width:100%; background:#0d0f12; color:#9aa4b2; border:1px solid #262b33; border-radius:6px; padding:6px; font:inherit; height:64px; }
+  .badge { font-size:11px; padding:1px 6px; border-radius:10px; border:1px solid #39414e; margin-left:6px; }
+</style>
+</head>
+<body>
+<aside>
+  <h1>GutterPen Stylus Lab <span class="badge">M0</span></h1>
+  <div class="sub">Probe pointer events on this device/browser. Draw on the canvas → read results → export for the device matrix.</div>
+
+  <h2>Capabilities (detected)</h2>
+  <div id="caps"></div>
+
+  <h2>Live input</h2>
+  <div id="live"></div>
+
+  <h2>This session</h2>
+  <div id="stats"></div>
+
+  <h2>Hints</h2>
+  <div id="hints"><span style="color:#7d8694">none yet — draw something</span></div>
+
+  <h2>Options</h2>
+  <label><input type="checkbox" id="optCoalesced" checked /> expand coalesced samples</label>
+  <label><input type="checkbox" id="optPredicted" checked /> draw predicted tip</label>
+  <label><input type="checkbox" id="optStylusOnly" /> stylus only (ignore finger)</label>
+  <label>streamline <input type="range" id="optSmooth" min="0" max="0.9" step="0.05" value="0.3" /></label>
+  <label>brush width <input type="range" id="optWidth" min="1" max="40" step="1" value="6" /></label>
+
+  <h2>Device info (for the matrix)</h2>
+  <textarea id="hwDevice" placeholder="device model, e.g. iPad Pro M4 13in"></textarea>
+  <textarea id="hwDriver" placeholder="pen + driver, e.g. Apple Pencil 2 / S Pen / Wacom driver 6.3"></textarea>
+  <textarea id="hwSession" placeholder="session: browser / WKWebView / Electron; Linux: X11 or Wayland"></textarea>
+
+  <h2>Export</h2>
+  <button id="btnExport">Export probe result JSON</button>
+  <button id="btnStrokes">Save strokes .json</button>
+  <button id="btnClear">Clear canvas</button>
+  <div class="sub" id="copyNote" style="margin-top:6px"></div>
+</aside>
+<div id="wrap">
+  <canvas id="main"></canvas>
+  <canvas id="overlay"></canvas>
+</div>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

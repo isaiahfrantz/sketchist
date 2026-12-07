@@ -17,4 +17,5 @@
 
 ## Environment notes
 - Dev box for this project is the **local desktop** (`/home/isaiah/dev/gutterpen`), not the sshfs-mounted `~/dev/ai` box.
+- Commands: `pnpm install` · `pnpm test` (vitest) · `pnpm build` (typecheck + vite) · `pnpm dev` (stylus-lab). Node ≥ 22, pnpm 12.
 - No local Mac. iPad builds/tests happen later via rented Mac (GitHub Actions macOS runners or Mac rental) + TestFlight — see DESIGN.md §8.

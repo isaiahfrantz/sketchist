@@ -256,7 +256,7 @@ Recorded device traces from the iPad (M6) get committed as regression fixtures.
 
 ## 9. Roadmap
 
-- **M0 — Foundations (browser):** pnpm monorepo scaffold, CI, **stylus-lab probe page** live-tested on desktop Chrome/Firefox/Safari **with the user's real stylus/tablet hardware** plus mouse emulation checks (pressure-stuck-at-0.5 detection, X11-vs-Wayland check on the Linux dev box); format v0 spec + zip round-trip test.
+- **M0 — Foundations (browser):** ✅ code-complete 2026-12-06 — pnpm monorepo scaffold, CI, `apps/stylus-lab` probe page (smoke-tested in Chromium: capabilities, pen sample flow, stats, export all verified), `.gpen` v0 format + 23 unit tests green. ⏳ pending: live runs on user's stylus hardware + browsers (fills device matrix).
 - **M1 — Engine core:** input pipeline (coalesced/pressure/smoothing), tiled raster viewport, brush engine v1 (pen/pencil/eraser/fill), undo, autosave to OPFS.
 - **M2 — Books & cells:** bookshelf UI, pages + templates, cell designer (shapes, point editing, line styles), cell edit mode w/ transform+clip, drawings side menu.
 - **M3 — Toolset:** full core pack (pastels/chalk/brushes/airbrush/stamps), tool-pack format, stamp/texture maker.
