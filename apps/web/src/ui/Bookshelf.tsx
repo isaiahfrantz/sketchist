@@ -30,8 +30,10 @@ export function Bookshelf({ store, tick, onOpen }: {
       </div>
       <div className="books">
         {books.map((b) => (
-          <div key={b.id} className="book" onClick={() => onOpen(b.id)} data-book-id={b.id}>
-            <button className="del" onClick={(e) => void del(e, b.id)} title="Delete book">✕</button>
+          <div key={b.id} className="book" onClick={() => onOpen(b.id)} data-book-id={b.id}
+            role="button" tabIndex={0} aria-label={`Open ${b.title}`}
+            onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(b.id); } }}>
+            <button className="del" onClick={(e) => void del(e, b.id)} title="Delete book" aria-label={`Delete book "${b.title}"`}>✕</button>
             <div className="cover"><BookCover store={store} bookId={b.id} /></div>
             <div className="title">{b.title}</div>
             <div className="meta">{new Date(b.updatedAt).toLocaleDateString()}</div>
@@ -48,7 +50,7 @@ export function Bookshelf({ store, tick, onOpen }: {
 
 function BookCover({ store, bookId }: { store: PageStore; bookId: string }) {
   const ref = useEffectCanvasCover(store, bookId);
-  return <canvas ref={ref} width={120} height={165} />;
+  return <canvas ref={ref} width={120} height={165} aria-hidden="true" />;
 }
 
 function useEffectCanvasCover(store: PageStore, bookId: string) {
@@ -114,9 +116,9 @@ function NewBookModal({ store, onClose, onCreated }: {
   const [tpl, setTpl] = useState("single");
   return (
     <div className="modal-back" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label="New book" onClick={(e) => e.stopPropagation()}>
         <h2>New book</h2>
-        <input type="text" value={title} autoFocus style={{ width: "100%" }}
+        <input type="text" value={title} autoFocus aria-label="Book title" style={{ width: "100%" }}
           onChange={(e) => setTitle(e.target.value)} placeholder="Book title" />
         <div style={{ marginTop: 12, color: "#7d8694" }}>First page template</div>
         <TemplatePickerGrid selected={tpl} onSelect={setTpl} />

@@ -334,7 +334,7 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
           ))}
         </span>
         <details className="pageops-overflow" ref={overflowRef} data-overflow-menu>
-          <summary data-overflow-toggle title="Page actions">⋯</summary>
+          <summary data-overflow-toggle title="Page actions" aria-label="Page actions">⋯</summary>
           <div className="overflow-panel">
             {pageOps.map((op) => (
               <button key={op.label} disabled={op.disabled}
@@ -360,7 +360,7 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
         doUndo={doUndo} doRedo={doRedo} />
       {showTemplates && (
         <div className="modal-back" onClick={() => setShowTemplates(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label="Apply template to this page" onClick={(e) => e.stopPropagation()}>
             <h2>Apply template to this page</h2>
             <TemplatePickerGrid selected="" onSelect={(id) => void applyTemplate(id)} />
             <UserTemplateList editor={editor} onPick={(tpl) => {
@@ -384,7 +384,7 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
       )}
       {showPacks && (
         <div className="modal-back" onClick={() => setShowPacks(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label="Tool packs" onClick={(e) => e.stopPropagation()}>
             <h2>Tool packs</h2>
             <div className="row" style={{ flexWrap: "wrap", marginTop: 0 }}>
               {registry.packIds().map((p) => (
@@ -408,7 +408,7 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
       )}
       {showExport && (
         <div className="modal-back" onClick={() => setShowExport(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label="Export" onClick={(e) => e.stopPropagation()}>
             <h2>Export</h2>
             <div className="row" style={{ marginTop: 0 }}>
               <label>to
@@ -807,7 +807,7 @@ function PageThumb({ editor, pageId, version }: { editor: BookEditor; pageId: st
     })();
     return () => { dead = true; };
   }, [editor, pageId, version]);
-  return <canvas ref={ref} width={120} height={165} />;
+  return <canvas ref={ref} width={120} height={165} aria-hidden="true" />;
 }
 
 function UserTemplateList({ editor, onPick }: { editor: BookEditor; onPick(t: { cells: unknown[] }): void }) {

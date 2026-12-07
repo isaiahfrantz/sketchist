@@ -152,6 +152,12 @@ export async function runSpec({ url }) {
     await page.waitForFunction(() =>
       [...document.querySelectorAll("[data-storage-id]")].some((c) => c.textContent.includes("Google Drive")),
       { timeout: 8000 });
+    // wait for the NOTE itself, not just the card (the note renders a tick later under load)
+    await page.waitForFunction(() => {
+      const cards = [...document.querySelectorAll("[data-storage-id]")];
+      const card = cards.find((c) => c.textContent.includes("Google Drive"));
+      return !!card?.textContent.includes("not connected");
+    }, { timeout: 8000 });
     const gdriveNote = await page.evaluate(() => {
       const cards = [...document.querySelectorAll("[data-storage-id]")];
       const card = cards.find((c) => c.textContent.includes("Google Drive"));

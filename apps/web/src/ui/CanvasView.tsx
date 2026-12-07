@@ -693,7 +693,7 @@ export function CanvasView({ editor, requestRerender }: Props) {
 
   return (
     <div id="canvasWrap" ref={wrapRef}>
-      <canvas id="view" ref={canvasRef} />
+      <canvas id="view" ref={canvasRef} role="img" aria-label="Drawing canvas" />
       {textEdit && (
         <textarea
           autoFocus

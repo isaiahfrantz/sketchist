@@ -133,7 +133,7 @@ export function StampEditor({ store, codec, onClose, onSaved }: {
   const stampTools: ToolSpec[] = CORE_PACK.filter((t) => t.renderer !== "fill");
   return (
     <div className="modal-back" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label="New stamp" onClick={(e) => e.stopPropagation()}>
         <h2>New stamp</h2>
         <div className="row" style={{ flexWrap: "wrap", marginTop: 0 }}>
           {stampTools.map((t) => (
@@ -145,7 +145,7 @@ export function StampEditor({ store, codec, onClose, onSaved }: {
           style={{ touchAction: "none", border: "1px solid #39414e", borderRadius: 6, marginTop: 10, cursor: "crosshair" }} />
         <div className="row">
           <input type="text" value={name} onChange={(e) => setName(e.target.value)}
-            placeholder="Stamp name" style={{ flex: 1 }} />
+            aria-label="Stamp name" placeholder="Stamp name" style={{ flex: 1 }} />
           <button onClick={clear}>Clear</button>
         </div>
         <div className="row spread">

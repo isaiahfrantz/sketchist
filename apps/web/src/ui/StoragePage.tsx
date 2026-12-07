@@ -124,7 +124,7 @@ export function StoragePage({ store, onBack }: { store: PageStore; onBack(): voi
         const t = targets.find((x) => x.cfg.id === cfg.id);
         return (
           <div key={cfg.id} className="book" style={{ minHeight: 0, marginBottom: 8, cursor: "default" }} data-storage-id={cfg.id}>
-            <button className="del" onClick={() => void removeConfig(cfg.id)} title="Remove">✕</button>
+            <button className="del" onClick={() => void removeConfig(cfg.id)} title="Remove" aria-label={`Remove ${cfg.name || KIND_LABEL[cfg.kind]}`}>✕</button>
             <div style={{ fontWeight: "bold" }}>{cfg.name || KIND_LABEL[cfg.kind]}
               <span style={{ color: "#7d8694", fontWeight: "normal" }}> · {KIND_LABEL[cfg.kind]}
                 {cfg.kind !== "local" && cfg.dir ? ` · /${cfg.dir}/` : ""}</span>
@@ -225,7 +225,7 @@ function AddStorageModal({ kinds, cfg, supportsFolderPicker, isIOS, onCancel, on
 
   return (
     <div className="modal-back" onClick={onCancel}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label="Add storage" onClick={(e) => e.stopPropagation()}>
         <h2>Add storage</h2>
         <div className="row" style={{ marginTop: 0, flexWrap: "wrap" }}>
           {kinds.map((k) => (

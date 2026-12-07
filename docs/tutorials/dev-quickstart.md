@@ -19,7 +19,9 @@ pnpm dev:web     # GutterPen app: bookshelf + editor (http://localhost:5174)
 - `apps/stylus-lab` — the device probe page (see below)
 - `apps/web` — the GutterPen app (React shell + engine; see below)
 - `e2e/` — browser E2E specs (playwright-core against a system Chromium-family browser;
-  `GPEN_E2E_BROWSER` env overrides the browser search list)
+  `GPEN_E2E_BROWSER` env overrides the browser search list). Specs: M2 books/cells,
+  M3 tools, M4/M4b lettering, M5 export, storage, tablet-UI (CDP touch emulation),
+  a11y-keyboard (accessible names, dialogs, keyboard shortcuts, focus ring).
 
 ## Using the GutterPen app (`pnpm dev:web`)
 **Bookshelf** (`#/`): create books (title + first-page template), open, delete.
