@@ -8,6 +8,7 @@
 3. **Log real decisions.** Non-obvious technical choices (framework, format, rendering, deps) get a dated entry in DESIGN.md §11 Decision log.
 4. **No scope creep past §6 "non-goals"** without updating DESIGN.md first.
 5. Browser is the dev/test target; do not add native-shell-specific behavior without a capability-probed fallback that works in the browser.
+6. **Commit after every phase/milestone** (and any chunk of work that leaves the gates green) so git history tracks progress. Local-only for now — remote will be set up later; don't wait on it.
 
 ## Repo layout
 - `DESIGN.md` — living plan (scope, architecture, roadmap, decision log)
