@@ -4,7 +4,7 @@
 
 **Working agreement:** every session that changes project state updates this file in the same commit and bumps *Last updated*. Claims here must be falsifiable (commit hash, test count, command). Re-run the gates below before trusting or repeating a claim.
 
-**Last updated:** 2026-12-06 (PST) / 12-07 (UTC) · HEAD carries M2–M5, M4 tail, vector undo, webtoon export, M7 desktop shell + SFTP, Linux web-test pass · previous HEAD `d6006c3` · no remote configured yet (user NAS git server planned).
+**Last updated:** 2026-12-06 (PST) / 12-07 (UTC) · HEAD carries M2–M5, M4 tail, vector undo, webtoon export, M7 desktop shell + SFTP, Linux web-test pass · previous HEAD `d6006c3` · no remote configured yet — plan: local git server + self-hosted CI runner, both on the user's NAS (see remaining #3 + DESIGN decision log).
 
 ## Gates (re-verify in <1 min)
 ```bash
@@ -86,7 +86,7 @@ pnpm dev:web       # GutterPen app (bookshelf + editor) at http://localhost:5174
 |---|---|---|---|
 | 1 | ~~Linux web-version testing~~ ✅ done 2026-12-07 (see Done); **remaining**: real pen hardware (this box + user devices) + iPad/Android runs — fill matrix from stylus-lab Export JSON | M0/M1 tail | user + agent |
 | 2 | Commit ≥1 real-device stroke JSON as an input-replay fixture (`packages/engine/testdata/`) | M1 tail | after #1 |
-| 3 | Git remote + first green CI run | tail | user decides repo location |
+| 3 | Git remote + CI/CD — **plan (user, 2026-12-07): local git server on the NAS + a self-hosted runner/server from the same NAS.** When it exists: add the remote, point the runner at this repo, adapt `.github/workflows/ci.yml` to the NAS server's CI (Gitea Actions speaks GH Actions syntax if that's the server), and extend the workflow beyond build+test: add the E2E job (browser in the runner — reuse the `Dockerfile`/podman approach so the runner needs no host toolchain) and keep gates in sync with this file | tail | user NAS setup |
 | ~~4~~ | ~~M2 books & cells~~ — ✅ done 2026-12-06 (Done section above + DESIGN.md decision log) | M2 | — |
 | ~~5~~ | ~~M3 tool-pack format + stamp/texture maker~~ — ✅ done 2026-12-06 (Done section above + DESIGN.md decision log) | M3 | — |
 | ~~6~~ | ~~M4 text + balloons~~ — ✅ complete 2026-12-06 incl. tail (presets, recolor, clipboard) + vector undo (§3.4); deferred: flip (inert for symmetric shapes), auto-balance, page-op undo, raster-paste undo | M4 | — |
