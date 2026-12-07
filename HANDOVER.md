@@ -4,14 +4,15 @@
 
 **Working agreement:** every session that changes project state updates this file in the same commit and bumps *Last updated*. Claims here must be falsifiable (commit hash, test count, command). Re-run the gates below before trusting or repeating a claim.
 
-**Last updated:** 2026-12-06 (PST) · **HEAD:** `b212a51` on `main`, working tree **clean** · no remote configured yet.
+**Last updated:** 2026-12-06 (PST) · previous HEAD `d228449` on `main`; M1 lands in the commit that includes this file · no remote configured yet.
 
 ## Gates (re-verify in <1 min)
 ```bash
 cd ~/dev/gutterpen
-pnpm test    # expect: 23 passed (2 files)
-pnpm build   # expect: all packages tsc-clean; stylus-lab + web vite builds ok
-pnpm dev     # stylus-lab at http://localhost:5173
+pnpm test     # expect: 49 passed (3 files)
+pnpm build    # expect: 5 packages/apps build Done
+pnpm dev      # stylus-lab at http://localhost:5173
+pnpm dev:web  # M1 drawing sandbox at http://localhost:5174
 ```
 
 ## Environment (probed 2026-12-06)
@@ -20,34 +21,40 @@ pnpm dev     # stylus-lab at http://localhost:5173
 - No local Mac — iPad builds deferred to rented Mac/CI macOS + TestFlight (DESIGN.md §8).
 - pnpm 12 note: `esbuild` build script allowed via root `package.json → pnpm.onlyBuiltDependencies`; re-add entries there if a new dep needs postinstall scripts.
 
-## Done (verified, as of `b212a51`)
-- **Plan & conventions** — `DESIGN.md` (scope, stack decision TS+Vite+custom canvas engine+React, Capacitor/Electron, stylus capability matrix incl. desktop, roadmap M0–M7, decision log); `AGENTS.md`; device-matrix stub.
-- **M0 scaffold** — pnpm workspace: `packages/{engine,format,ui}`, `apps/{stylus-lab,web}`, `tsconfig.base.json`, vitest root config, GitHub Actions CI (`install → build → test`, Node 24; CI has not run yet — no remote).
-- **`.gpen` v0 format** (`packages/format`) — deterministic zip, manifest + `schemaVersion`, per-page JSON, strict `FormatError` validation. Spec: `docs/format-v0.md`. Tests: 8 (round-trip, byte-determinism, validation branches).
-- **Engine input primitives** (`packages/engine/src/input/`) — `StylusSample` type, capability detection, `expandCoalesced`, predicted samples, pressure-0.5 sentinel + Windows-Ink/Wayland hints, barrel/eraser button bits, Quantile/RateCounter. Tests: 15.
-- **`apps/stylus-lab`** — live probe page: coalescing/prediction toggles, streamline/width, stylus-only filter, raw-vs-move dedupe (no double-draw), live readouts, session stats (batch/dispatch-lag/input→frame), hints panel, device-info boxes, Export JSON + Save strokes.
-- **Browser smoke test (headless Chromium, 2026-12-06):** page loads; caps all `yes` (coalesced/predicted/alt-az/rawupdate); synthetic pen stroke → live readouts correct, 1 stroke counted, dispatch lag p95 0.1 ms, **1362 ink pixels** on canvas. Bugs found & fixed in same commit (raw/move double-draw; untrusted-event `setPointerCapture`).
-- **Docs/tutorials** — `docs/tutorials/dev-quickstart.md` (incl. how to run the lab per device and interpret sentinel/lag results).
+## Done (verified, as of 2026-12-06)
+- **Plan & conventions** — `DESIGN.md` (scope, stack, stylus capability matrix incl. desktop, roadmap M0–M7, decision log incl. the M1 software-raster + autosave-snapshot + never-clobber-restore decisions); `AGENTS.md`; device-matrix stub.
+- **M0 scaffold** — pnpm workspace, CI workflow (still unrun — no remote), `apps/stylus-lab` probe (Chromium smoke-verified), `.gpen` v0 format (`docs/format-v0.md`, 8 tests).
+- **M1 engine core** (`packages/engine`) —
+  - `raster/`: `TileGrid` (256px RGBA tiles, dirty tracking, batch before-images), software `stampDab` (soft-edge source-over, destination-out eraser, grain jitter), scanline `floodFill` with tolerance, declarative `ToolSpec` + CORE_PACK (pen/pencil/soft brush/eraser/fill; pressure + velocity-taper dynamics), distance-based dab interpolation incl. incremental live mode (spacing carry across events).
+  - `input/`: streamline `Stabilizer` (speed-adaptive) on top of the M0 probe layer.
+  - `undo/`: `History` — tile-diff commands, redo = deterministic re-render, bounded depth.
+  - `storage/`: `PageStore`/`TileCodec` interfaces, `MemoryStore` + `RawTileCodec` (Node tests), debounced `PagePersistence` — **tiles snapshotted at queue time**, incremental saves, static `load`.
+  - `page.ts`: `Page` — live stroke session (begin/append/end), fill-on-down, undo/redo wiring, dirty-tile callbacks.
+  - Tests: **49 passing**, incl. regression tests for three real M1 bugs (redo dirty-key drain; autosave stale-buffer read; failed restore overwriting the doc).
+- **M1 drawing sandbox** (`apps/web`) — viewport (wheel zoom at cursor, 1-finger pan, pinch zoom, space/middle/alt pan; fingers never draw), coalesced-aware input → `Page`, offscreen compositor (`drawFrame` callable — hidden tabs throttle rAF), toolbar + keyboard (1–5 tools, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y), OPFS persistence (`OpfsStore` + `PngCodec` via OffscreenCanvas) with restore-on-load; seed-save only when nothing was restored.
+  - Browser E2E (headless Chromium, 2026-12-06): stroke → 2061 ink px → `saveNow` → `saved` → reload → `restored:true`, canvas pixel-identical (2061), grid pixel at stroke [17,17,20,138]; undo/redo pixel cycle (2061 ↔ baseline 1310). Also fixed: `ImageBitmap.close()` zeroing width/height before `getImageData`.
+- **Docs** — `docs/tutorials/dev-quickstart.md` covers both apps, incl. the `window.__gpen` E2E handle and its rules (call `drawFrame()`/`saveNow()` explicitly; hidden-tab rAF throttle).
 
 ## Remaining
 | # | Item | Milestone | Who/how |
 |---|---|---|---|
-| 1 | Run stylus-lab on real hardware: dev-machine browser(s) + Chrome/Firefox (Linux: record **X11 vs Wayland**), any Windows/Surface if available, later real iPad via TestFlight | M0 | user + agent; fill `docs/testing/device-matrix.md` from Export JSON |
-| 2 | Commit ≥1 real-device stroke JSON under `packages/engine/testdata/` as replay fixture | M0 | after #1 |
-| 3 | Configure git remote (GitHub) so CI actually runs; first green CI run | M0 tail | user decides repo location |
-| 4 | Engine core: tiled raster viewport, brush engine v1 (pen/pencil/eraser/fill), undo, autosave to OPFS | M1 | agent-led; **raise reasoning effort** for input-pipeline/tile/undo internals |
-| 5 | Books & cells (bookshelf UI, templates, cell designer + edit mode + clipping, drawings menu) | M2 | see DESIGN.md §3 |
-| 6 | Tool packs + stamp/texture maker | M3 | DESIGN.md §4 |
-| 7 | Text + balloons (tails, transparency, contain-in-cell) | M4 | DESIGN.md §3.2 |
-| 8 | Export/storage: PDF quality presets, CBZ, cover, OPFS/WebDAV/GDrive providers | M5 | DESIGN.md §5 |
-| 9 | Capacitor Android → iPad (rented Mac + fastlane + TestFlight) | M6 | needs Apple Developer $99/yr decision |
-| 10 | Electron desktop + SFTP; Pencil double-tap plugin; sync interface freeze | M7 | DESIGN.md §2 |
+| 1 | Run stylus-lab **and the M1 sandbox** on real hardware: dev-machine browsers (Linux: record **X11 vs Wayland**), any Windows/Surface pen, later real iPad TestFlight | M0/M1 tail | user + agent; fill `docs/testing/device-matrix.md` from Export JSON |
+| 2 | Commit ≥1 real-device stroke JSON as an input-replay fixture (`packages/engine/testdata/`) | M1 tail | after #1 |
+| 3 | Git remote + first green CI run | tail | user decides repo location |
+| 4 | M2 books & cells: React shell, bookshelf/pages/templates, cell designer + cell edit mode + clipping, drawings menu | M2 | DESIGN.md §3; raise reasoning for cell-transform/clip internals |
+| 5 | M3 tool-pack format + stamp/texture maker | M3 | DESIGN §4 |
+| 6 | M4 text + balloons (tails, transparency, contain-in-cell) | M4 | DESIGN §3.2 |
+| 7 | M5 PDF/CBZ export, cover, storage providers (WebDAV/GDrive) | M5 | DESIGN §5 |
+| 8 | M6 Capacitor Android → iPad (rented Mac + fastlane + TestFlight) | M6 | needs Apple Developer $99/yr decision |
+| 9 | M7 Electron + SFTP; Pencil double-tap plugin; sync interface freeze | M7 | DESIGN §2 |
+| 10 | WebGL2/tiled-upload render path **only if** device testing shows frame drops (measure, don't preempt) | M6 prep | stylus-lab/sandbox perf runs on tablets |
 
 ## Known caveats / open questions
-- `input→frame` metric reads `—` for **synthetic** events (constructor timestamps are relative); real input only. Documented in the tutorial.
-- `pointerrawupdate` requires https/localhost — LAN-http testing won't show raw events (by design).
-- CI untested against GitHub (no remote yet). Format v0 is explicitly unstable until M5.
-- Open questions list (page raster dpi, Wayland row results, monetization, sync protocol): DESIGN.md §10.
+- Hidden/background tabs throttle rAF to ~0 frames: the sandbox exposes `drawFrame()` + repaints on `visibilitychange`; browser E2E must call it (sleeping proves nothing).
+- stylus-lab `input→frame` needs **real** input (synthetic events have relative timestamps); `pointerrawupdate` needs https/localhost.
+- CI untested against GitHub (no remote). `.gpen` v0 unstable until M5; the sandbox's OPFS `docs/<id>/` tile tree is its own interim format and migrates to `.gpen` in M5.
+- Open questions (page raster dpi, Wayland matrix results, monetization, sync protocol): DESIGN.md §10.
 
 ## Re-verification log
-- 2026-12-06 — initial version written at `b212a51`; gates run same session (23 tests, builds green, Chromium smoke test above).
+- 2026-12-06 — initial version at `b212a51` (23 tests, Chromium smoke).
+- 2026-12-06 (M1) — gates re-run same session: **49 tests**, 5/5 builds Done; E2E draw→save→reload→restore cycle executed (headless Chromium, `vite preview` :5198).

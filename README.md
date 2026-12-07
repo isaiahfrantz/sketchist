@@ -7,8 +7,8 @@ extensible tool packs. Offline-first, no account required.
 
 **The plan lives in [DESIGN.md](DESIGN.md).** State of play in [HANDOVER.md](HANDOVER.md). Conventions in [AGENTS.md](AGENTS.md).
 
-Status: **M0 implemented** (2026-12-06) — monorepo scaffold, CI, `apps/stylus-lab`
-(capability probe + latency, smoke-tested in Chromium), `.gpen` v0 format with
-round-trip tests. Remaining M0 item: run stylus-lab on your real hardware and
-fill `docs/testing/device-matrix.md` (`pnpm dev` → open on device → Export JSON).
-See `docs/tutorials/dev-quickstart.md`.
+Status: **M1 complete** (2026-12-06) — engine core (tiled RGBA raster, brush v1:
+pen/pencil/soft brush/eraser/fill, streamline, undo/redo, OPFS autosave with
+crash recovery) + drawing sandbox (`pnpm dev:web`). 49 unit tests, browser E2E
+verified (draw → save → reload → restore). M0 device runs on real stylus
+hardware are still open — see HANDOVER.md.

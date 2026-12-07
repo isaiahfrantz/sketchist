@@ -16,7 +16,19 @@ pnpm dev:web     # app-shell placeholder
   probe, sample expansion, diagnostics (`src/input/`)
 - `packages/ui` — React shell lands in M2
 - `apps/stylus-lab` — the device probe page (see below)
-- `apps/web` — placeholder shell
+- `apps/web` — M1 drawing sandbox (see above; grows into the real app in M2)
+
+## Using the M1 drawing sandbox (`pnpm dev:web`)
+Tools 1–5 (or toolbar): Ink Pen, Pencil, Soft Brush, Eraser, Fill. Pen/mouse
+draw (pressure-driven); one finger pans, two pinch-zoom; wheel zooms at cursor;
+space/middle/alt-drag pans. Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y undo-redo. Autosave
+(700 ms debounced, OPFS) restores automatically on reload — if a restore fails
+the app will **not** overwrite the stored doc.
+
+For E2E/debug the page exposes `window.__gpen = { page, view, persist, store,
+drawFrame, restoredFromDisk }`. Hidden tabs throttle rAF, so E2E must call
+`drawFrame()` explicitly after drawing before sampling canvas pixels, and
+`await persist.saveNow()` before navigating.
 
 ## Using stylus-lab (device matrix tool)
 1. `pnpm dev`, open the URL **on the device under test** (same LAN: use the

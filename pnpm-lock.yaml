@@ -187,6 +187,10 @@ importers:
         version: 7.3.8
 
   apps/web:
+    dependencies:
+      '@gutterpen/engine':
+        specifier: workspace:*
+        version: link:../../packages/engine
     devDependencies:
       typescript:
         specifier: ^5.9.0
