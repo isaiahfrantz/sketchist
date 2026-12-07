@@ -3,7 +3,7 @@
 **Read DESIGN.md first.** It is the single source of truth for product scope, architecture, and roadmap.
 
 ## Standing rules (every session, every change)
-1. **Keep docs current with the code.** Any change to behavior, architecture, format, or scope MUST update, in the same commit: `DESIGN.md` (plan/spec/decision log), affected docs/tutorials, and affected tests. Outdated docs are a bug.
+1. **Keep docs current with the code.** Any change to behavior, architecture, format, or scope MUST update, in the same commit: `DESIGN.md` (plan/spec/decision log), `HANDOVER.md` (state of play: done/remaining, bump *Last updated*, re-verify gates before repeating a claim), affected docs/tutorials, and affected tests. Outdated docs are a bug.
 2. **Tests ship with features.** Unit tests for engine/format logic; golden-image tests for brush rendering; E2E for user flows. Run the full test suite before declaring work done and report real output.
 3. **Log real decisions.** Non-obvious technical choices (framework, format, rendering, deps) get a dated entry in DESIGN.md §11 Decision log.
 4. **No scope creep past §6 "non-goals"** without updating DESIGN.md first.

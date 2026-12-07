@@ -5,7 +5,7 @@ Bookshelf → books → pages with templates, a cell (panel) designer with per-c
 canvases, balloons/lettering tools, and stylus-grade brushes shipped as
 extensible tool packs. Offline-first, no account required.
 
-**The plan lives in [DESIGN.md](DESIGN.md).** Conventions in [AGENTS.md](AGENTS.md).
+**The plan lives in [DESIGN.md](DESIGN.md).** State of play in [HANDOVER.md](HANDOVER.md). Conventions in [AGENTS.md](AGENTS.md).
 
 Status: **M0 implemented** (2026-12-06) — monorepo scaffold, CI, `apps/stylus-lab`
 (capability probe + latency, smoke-tested in Chromium), `.gpen` v0 format with
