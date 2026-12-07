@@ -1,0 +1,133 @@
+import { describe, expect, it } from "vitest";
+import {
+  shapePolygon, pointInPolygon, pointInShape, shapeBounds, canvasToPage, pageToCanvas,
+  nearestPointOnPolygon, withMovedVertex, borderPolylines, TEMPLATES, getTemplate,
+  defaultBorder, identityTransform, makeCell, newCellId,
+  LibraryStore, MemoryStore, pageDocId,
+  type Cell, type CellShape,
+} from "@gutterpen/engine";
+
+const rect = (x0: number, y0: number, x1: number, y1: number): CellShape =>
+  ({ kind: "rect", points: [{ x: x0, y: y0 }, { x: x1, y: y1 }] });
+
+describe("cell geometry", () => {
+  it("rect flattens to 4 corners normalized", () => {
+    const p = shapePolygon(rect(100, 80, 10, 20));
+    expect(p).toEqual([{ x: 10, y: 20 }, { x: 100, y: 20 }, { x: 100, y: 80 }, { x: 10, y: 80 }]);
+  });
+  it("ellipse polygon lies on the ellipse", () => {
+    const poly = shapePolygon({ kind: "ellipse", points: [{ x: 0, y: 0 }, { x: 200, y: 100 }] });
+    expect(poly.length).toBe(48);
+    for (const p of poly) {
+      const n = ((p.x - 100) / 100) ** 2 + ((p.y - 50) / 50) ** 2;
+      expect(n).toBeCloseTo(1, 6);
+    }
+  });
+  it("point-in-polygon handles concave", () => {
+    const star: CellShape = { kind: "polygon", points: [
+      { x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 60, y: 100 }, { x: 60, y: 40 }, { x: 0, y: 40 },
+    ] };
+    expect(pointInShape({ x: 30, y: 20 }, star)).toBe(true);
+    expect(pointInShape({ x: 80, y: 70 }, star)).toBe(true);
+    expect(pointInShape({ x: 30, y: 70 }, star)).toBe(false); // concave notch
+  });
+  it("canvas<->page transform round-trips with scale+rotation", () => {
+    const cell: Cell = makeCell("c", rect(0, 0, 10, 10),
+      { transform: { x: 30, y: 40, scale: 1.7, rotation: 0.6 } });
+    const p = { x: 123, y: 456 };
+    const back = pageToCanvas(canvasToPage(p, cell), cell);
+    expect(back.x).toBeCloseTo(p.x, 6);
+    expect(back.y).toBeCloseTo(p.y, 6);
+  });
+  it("nearest point on polygon edge", () => {
+    const sq = shapePolygon(rect(0, 0, 100, 100));
+    const n = nearestPointOnPolygon({ x: 120, y: 50 }, sq);
+    expect(n.point.x).toBeCloseTo(100, 9);
+    expect(n.point.y).toBeCloseTo(50, 9);
+  });
+  it("vertex editing produces new shape without mutating", () => {
+    const poly: CellShape = { kind: "polygon", points: [{ x: 0, y: 0 }, { x: 9, y: 0 }, { x: 9, y: 9 }] };
+    const moved = withMovedVertex(poly, 0, { x: 5, y: 5 });
+    expect(poly.points[0]).toEqual({ x: 0, y: 0 });
+    expect(moved.points[0]).toEqual({ x: 5, y: 5 });
+  });
+});
+
+describe("cell border line styles", () => {
+  const shape = rect(0, 0, 200, 100);
+  it("solid yields one polyline equal to the outline", () => {
+    const [a] = borderPolylines(shape, { ...defaultBorder(), style: "solid" });
+    expect(a.length).toBe(4);
+  });
+  it("calligraphy yields two offset strokes symmetric about the outline", () => {
+    const lines = borderPolylines(shape, { ...defaultBorder(), style: "calligraphy", width: 6, nibAngle: 0 });
+    expect(lines.length).toBe(2);
+    const mid = { x: (lines[0][0].x + lines[1][0].x) / 2, y: (lines[0][0].y + lines[1][0].y) / 2 };
+    expect(mid.x).toBeCloseTo(0, 9); expect(mid.y).toBeCloseTo(0, 9);
+  });
+  it("jagged is deterministic and densifies the outline", () => {
+    const b = { ...defaultBorder(), style: "jagged" as const, width: 8 };
+    const a1 = borderPolylines(shape, b, 42)[0];
+    const a2 = borderPolylines(shape, b, 42)[0];
+    expect(a1).toEqual(a2);
+    expect(a1.length).toBeGreaterThan(4);
+    // different seed -> different geometry
+    expect(borderPolylines(shape, b, 43)[0]).not.toEqual(a1);
+  });
+});
+
+describe("templates", () => {
+  const W = 1600, H = 2200;
+  it("every template fits inside the page", () => {
+    for (const t of TEMPLATES) {
+      for (const c of t.make(W, H)) {
+        const b = shapeBounds(c.shape);
+        expect(b.x).toBeGreaterThanOrEqual(0);
+        expect(b.y).toBeGreaterThanOrEqual(0);
+        expect(b.x + b.w).toBeLessThanOrEqual(W + 1e-9);
+        expect(b.y + b.h).toBeLessThanOrEqual(H + 1e-9);
+      }
+    }
+  });
+  it("nine-grid has 9 non-degenerate cells; 4koma is vertical", () => {
+    expect(getTemplate("grid-3x3").make(W, H)).toHaveLength(9);
+    const k = getTemplate("4koma").make(W, H);
+    expect(k).toHaveLength(4);
+    expect(k[1].shape.points[0].y).toBeGreaterThan(k[0].shape.points[0].y);
+  });
+  it("cells default to clipOverlying + solid border + identity transform", () => {
+    const c = getTemplate("single").make(W, H)[0];
+    expect(c.clipOverlying).toBe(true);
+    expect(c.border.style).toBe("solid");
+    expect(c.transform).toEqual(identityTransform());
+    expect(c.canvasDocId).toContain(c.id);
+  });
+  it("ids are unique", () => {
+    const ids = new Set<string>();
+    for (let i = 0; i < 500; i++) ids.add(newCellId());
+    expect(ids.size).toBe(500);
+  });
+});
+
+describe("LibraryStore", () => {
+  it("create/save/load/delete books with index maintained", async () => {
+    const store = new MemoryStore();
+    const lib = new LibraryStore(store);
+    expect(await lib.listBooks()).toEqual([]);
+    const b = await lib.createBook("Test Comics");
+    expect((await lib.listBooks()).map((x) => x.title)).toEqual(["Test Comics"]);
+    b.pageOrder = ["p1"];
+    b.pages.p1 = { id: "p1", background: { kind: "template", templateId: "grid-2" }, cells: [], objects: [] };
+    b.meta.coverPageId = "p1";
+    await lib.saveBook(b);
+    const loaded = await lib.loadBook(b.meta.id);
+    expect(loaded!.pages.p1.background).toEqual({ kind: "template", templateId: "grid-2" });
+    expect(loaded!.meta.coverPageId).toBe("p1");
+    await lib.deleteBook(b.meta.id);
+    expect(await lib.listBooks()).toEqual([]);
+    expect(await lib.loadBook(b.meta.id)).toBeNull();
+  });
+  it("pageDocId namespaces per book", () => {
+    expect(pageDocId("b1", "p2")).toBe("b1--p2");
+  });
+});
