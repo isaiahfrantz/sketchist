@@ -34,6 +34,14 @@ space/middle/alt-drag pans. Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y undo-redo.
 one on the 160px scratch canvas (auto-trimmed, saved to the library, survives
 reload). **Packs…**: export the core pack or import a `.gtoolkit` file —
 imported tools appear in the toolbar immediately.
+**Letter mode** (`L` or the 💬 button): ＋ Balloon / ＋ Text add topmost
+objects. Click to select, drag to move, corner handles resize, the round handle
+above rotates, and the tail's anchor dot drags to the speaking character.
+Double-click edits the lettering inline (Enter/blur commits, Escape cancels).
+Controls: size, color, bold, caps, fill (opaque/transparent), tail style
+(pointed/rounded/thought/shout/none), and **in cell** (clip the object to the
+cell containing its center). Del removes the selection. Lettering auto-fits and
+re-wraps as you resize.
 **Cells mode** (`C` or the ▦ button): click a cell to select (drag body = move,
 edge = resize rect/ellipse, handles = vertices on polygon/freehand), drag empty
 space = new freehand cell, Del removes, double-click opens the cell's own canvas

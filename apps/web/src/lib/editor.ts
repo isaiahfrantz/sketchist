@@ -9,6 +9,7 @@ import {
   CORE_PACK, type BookFile, type PageVector, type PageStore, type TileCodec, type UserTemplate,
 } from "@gutterpen/engine";
 import type { Cell } from "@gutterpen/engine";
+import type { TopObject } from "@gutterpen/engine";
 
 export const PAGE_W = 1600, PAGE_H = 2200, TILE = 256;
 
@@ -22,7 +23,7 @@ export interface Surface {
   persist: PagePersistence;
 }
 
-export type Mode = "draw" | "cells";
+export type Mode = "draw" | "cells" | "letter";
 
 export interface EditorHooks {
   onSurfacesChanged?(): void;
@@ -42,6 +43,8 @@ export class BookEditor {
   mode: Mode = "draw";
   /** selected cell in cells mode */
   selectedCellId: string | null = null;
+  /** selected top object (balloon/text) in letter mode */
+  selectedObjectId: string | null = null;
   saveStatus = "idle";
 
   private constructor(
@@ -85,6 +88,15 @@ export class BookEditor {
 
   setCells(pageId: string, cells: Cell[]) {
     this.pageVector(pageId).cells = cells;
+    this.hooks.onPageSceneChanged?.();
+  }
+
+  /** Top objects (balloons/text) of a page — M4 lettering layer. */
+  objectsOf(pageId: string): TopObject[] {
+    return this.pageVector(pageId).objects as TopObject[];
+  }
+  setObjects(pageId: string, objects: TopObject[]) {
+    this.pageVector(pageId).objects = objects;
     this.hooks.onPageSceneChanged?.();
   }
 
@@ -142,6 +154,7 @@ export class BookEditor {
     this.activeDocId = docId;
     this.mode = "draw";
     this.selectedCellId = null;
+    this.selectedObjectId = null;
     this.hooks.onSurfacesChanged?.();
   }
 

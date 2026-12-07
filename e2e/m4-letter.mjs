@@ -1,0 +1,216 @@
+/**
+ * M4 E2E — lettering (DESIGN §3.2): letter mode, balloon add/edit/move/
+ * resize/tail-anchor, inline text editing, transparent fill, contain-in-cell,
+ * text objects, persistence across reload, Delete removal.
+ *
+ * Canvas-local coordinates; initial view = scale 0.35, offset (20,20).
+ */
+import { chromium } from "playwright-core";
+import { existsSync } from "node:fs";
+
+const BROWSER_CANDIDATES = [
+  process.env.GPEN_E2E_BROWSER,
+  "/usr/bin/microsoft-edge",
+  "/usr/bin/brave-browser",
+  "/usr/bin/vivaldi-stable",
+  "/usr/bin/google-chrome",
+  "/usr/bin/chromium",
+].filter(Boolean);
+
+const failures = [];
+function check(name, ok, detail = "") {
+  if (ok) console.log(`  PASS  ${name}`);
+  else { failures.push(name); console.log(`  FAIL  ${name}${detail ? ` — ${detail}` : ""}`); }
+}
+
+export async function runSpec({ url }) {
+  failures.length = 0;
+  const exe = BROWSER_CANDIDATES.find((b) => existsSync(b));
+  if (!exe) throw new Error("no Chromium-family browser found (set GPEN_E2E_BROWSER)");
+  console.log(`M4 E2E browser: ${exe}`);
+  const browser = await chromium.launch({ executablePath: exe, headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const page = await context.newPage();
+    await page.goto(url);
+    await page.waitForSelector("#shelf h1");
+
+    // ---------- helpers ----------
+    const S = (px, py) => [20 + 0.35 * px, 20 + 0.35 * py];
+    const ink = (x0, y0, x1, y1) => page.evaluate(([x0, y0, x1, y1]) => {
+      const canvas = document.getElementById("view");
+      const dpr = window.devicePixelRatio || 1;
+      const img = canvas.getContext("2d").getImageData(
+        Math.round(x0 * dpr), Math.round(y0 * dpr),
+        Math.round((x1 - x0) * dpr), Math.round((y1 - y0) * dpr),
+      ).data;
+      let n = 0;
+      for (let i = 0; i < img.length; i += 4)
+        if (Math.abs(img[i] - 244) + Math.abs(img[i + 1] - 241) + Math.abs(img[i + 2] - 234) > 40) n++;
+      return n;
+    }, [x0, y0, x1, y1]);
+    const frame = () => page.evaluate(() => window.__gpen.drawFrame());
+    /** pointer drag through canvas-local points */
+    const drag = (pts) => page.evaluate((pts) => {
+      const canvas = document.getElementById("view");
+      const rect = canvas.getBoundingClientRect();
+      const ev = (type, i, last) => new PointerEvent(type, {
+        pointerId: 21, pointerType: "pen", isPrimary: true, button: 0,
+        buttons: last ? 0 : 1, pressure: last ? 0 : 0.5,
+        clientX: rect.left + pts[i][0], clientY: rect.top + pts[i][1],
+        bubbles: true, cancelable: true,
+      });
+      canvas.dispatchEvent(ev("pointerdown", 0, false));
+      for (let i = 1; i < pts.length; i++) canvas.dispatchEvent(ev("pointermove", i, i === pts.length - 1));
+      canvas.dispatchEvent(ev("pointerup", pts.length - 1, true));
+    }, pts);
+    const objects = () => page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      return JSON.parse(JSON.stringify(ed.objectsOf(ed.activePageId)));
+    });
+    const selectedId = () => page.evaluate(() => window.__gpen.editor.selectedObjectId);
+    const dblclick = async (x, y) => {
+      const [ox, oy] = await page.evaluate(() => {
+        const r = document.getElementById("view").getBoundingClientRect();
+        return [r.left, r.top];
+      });
+      await page.mouse.dblclick(ox + x, oy + y);
+    };
+
+    // ---------- setup ----------
+    await page.click(".newbook");
+    await page.fill(".modal input[type=text]", "M4 Letter");
+    await page.click('[data-template="single"]');
+    await page.click("[data-create]");
+    await page.waitForSelector("#editor");
+    await page.waitForFunction(() => !!window.__gpen);
+    await page.click("[data-letter-mode]");
+
+    // ---------- 1. add a balloon ----------
+    await page.click("[data-add-balloon]");
+    let objs = await objects();
+    const selAfterAdd = await selectedId();
+    check("balloon added + selected", objs.length === 1 && objs[0].kind === "balloon" && selAfterAdd === objs[0].id);
+    const b0 = objs[0];
+    check("balloon defaults (opaque, pointed tail, all-caps)",
+      b0.fillMode === "opaque" && b0.tail?.style === "pointed" && b0.text.allCaps === true);
+    await frame();
+    const balloonInk = await ink(230, 350, 380, 460);
+    check("balloon renders on the page", balloonInk > 50, `got ${balloonInk}`);
+
+    // ---------- 2. inline text editing ----------
+    await dblclick(...S(b0.x + b0.w / 2, b0.y + b0.h / 2));
+    await page.waitForSelector("[data-text-edit]");
+    await page.fill("[data-text-edit]", "hi there");
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("[data-text-edit]", { state: "detached" });
+    objs = await objects();
+    check("double-click edits lettering", objs[0].text.content === "hi there", objs[0].text.content);
+    await frame();
+    const textInk = await ink(250, 370, 360, 440);
+    check("lettering renders inside the balloon", textInk > 50, `got ${textInk}`);
+
+    // ---------- 3. move the balloon ----------
+    const before = await objects();
+    const c0 = S(before[0].x + before[0].w / 2, before[0].y + before[0].h / 2);
+    await drag([c0, [c0[0] + 60, c0[1] + 20], [c0[0] + 120, c0[1] + 40]]); // screen-space deltas
+    objs = await objects();
+    const dxe = objs[0].x - before[0].x, dye = objs[0].y - before[0].y;
+    check("drag moves the balloon", Math.abs(dxe - 120 / 0.35) < 3 && Math.abs(dye - 40 / 0.35) < 3,
+      `dx=${dxe.toFixed(1)} dy=${dye.toFixed(1)}`);
+
+    // ---------- 4. tail anchor drag ----------
+    const anchorBefore = (await objects())[0].tail.anchor;
+    const a0 = S(anchorBefore.x, anchorBefore.y);
+    await drag([a0, [a0[0], a0[1] + 60]]); // screen-space delta
+    objs = await objects();
+    check("tail anchor drags", Math.abs(objs[0].tail.anchor.y - (anchorBefore.y + 60 / 0.35)) < 3,
+      `y: ${anchorBefore.y} -> ${objs[0].tail.anchor.y}`);
+
+    // ---------- 5. corner resize ----------
+    objs = await objects();
+    const corner = S(objs[0].x + objs[0].w, objs[0].y + objs[0].h); // bottom-right (rotation 0)
+    await drag([corner, [corner[0] + 60, corner[1] + 40]]);
+    objs = await objects();
+    check("corner handle resizes the balloon",
+      objs[0].w > before[0].w + 100 && objs[0].h > before[0].h + 60,
+      `w ${before[0].w} -> ${objs[0].w}, h ${before[0].h} -> ${objs[0].h}`);
+
+    // ---------- 6. transparent fill + tail style + contain-in-cell ----------
+    await page.selectOption("[data-fill-mode]", "transparent");
+    await page.selectOption("[data-tail-style]", "thought");
+    await page.check("[data-contain]");
+    objs = await objects();
+    check("fill/tail/contain controls update the balloon",
+      objs[0].fillMode === "transparent" && objs[0].tail.style === "thought" && objs[0].containInCell === true);
+    await frame();
+    // balloon has moved+resized since section 1 — measure its CURRENT box
+    const bb = [20 + 0.35 * objs[0].x - 10, 20 + 0.35 * objs[0].y - 10,
+      20 + 0.35 * (objs[0].x + objs[0].w) + 10, 20 + 0.35 * (objs[0].y + objs[0].h) + 10];
+    const transparentInk = await ink(bb[0], bb[1], bb[2], bb[3]);
+    check("transparent fill still renders border+lettering", transparentInk > 50, `got ${transparentInk}`);
+
+    // ---------- 7. text object ----------
+    await page.click("[data-add-text]");
+    objs = await objects();
+    const txt = objs.find((o) => o.kind === "text");
+    check("text object added + selected", !!txt && (await selectedId()) === txt.id);
+    await dblclick(...S(txt.x + txt.w / 2, txt.y + txt.h / 2));
+    await page.waitForSelector("[data-text-edit]");
+    await page.fill("[data-text-edit]", "note");
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("[data-text-edit]", { state: "detached" });
+    objs = await objects();
+    const txt2 = objs.find((o) => o.kind === "text");
+    check("text object edits + re-measures", txt2.text.content === "note" && txt2.w > 0 && txt2.h > 0,
+      JSON.stringify({ w: txt2.w, h: txt2.h }));
+    // move the text to a clear area (below the balloon, still inside the cell)
+    await drag([S(txt2.x + txt2.w / 2, txt2.y + txt2.h / 2), S(300, 1900)]);
+    objs = await objects();
+    const txt3 = objs.find((o) => o.kind === "text");
+    check("text object drags (center lands on target)",
+      Math.abs(txt3.x + txt3.w / 2 - 300) < 30 && Math.abs(txt3.y + txt3.h / 2 - 1900) < 30,
+      `center=(${(txt3.x + txt3.w / 2).toFixed(0)},${(txt3.y + txt3.h / 2).toFixed(0)})`);
+    await frame();
+    const captionInk = await ink(60, 620, 220, 720);
+    check("text object renders", captionInk > 20, `got ${captionInk}`);
+
+    // ---------- 8. persistence across reload ----------
+    await page.evaluate(() => window.__gpen.editor.saveAll());
+    await page.waitForTimeout(300);
+    await page.reload();
+    await page.waitForSelector("#editor");
+    await page.waitForFunction(() => !!window.__gpen);
+    objs = await objects();
+    const balloon = objs.find((o) => o.kind === "balloon");
+    const textObj = objs.find((o) => o.kind === "text");
+    check("objects persist across reload",
+      objs.length === 2 && !!balloon && !!textObj &&
+      balloon.text.content === "hi there" && balloon.fillMode === "transparent" &&
+      balloon.tail?.style === "thought" && balloon.containInCell === true &&
+      textObj.text.content === "note",
+      JSON.stringify(objs.map((o) => ({ kind: o.kind, content: o.text.content }))));
+    await frame();
+    const bb2 = [20 + 0.35 * balloon.x - 10, 20 + 0.35 * balloon.y - 10,
+      20 + 0.35 * (balloon.x + balloon.w) + 10, 20 + 0.35 * (balloon.y + balloon.h) + 10];
+    const restoredInk = await ink(bb2[0], bb2[1], bb2[2], bb2[3]);
+    check("balloon renders after reload", restoredInk > 50, `got ${restoredInk}`);
+
+    // ---------- 9. Delete removes objects ----------
+    await page.click("[data-letter-mode]");
+    await drag([S(balloon.x + balloon.w / 2, balloon.y + balloon.h / 2)]); // tap = select
+    await page.keyboard.press("Delete");
+    objs = await objects();
+    check("Delete removes the selected balloon", objs.length === 1 && objs[0].kind === "text",
+      JSON.stringify(objs.map((o) => o.kind)));
+    await drag([S(textObj.x + textObj.w / 2, textObj.y + textObj.h / 2)]);
+    await page.keyboard.press("Delete");
+    objs = await objects();
+    check("Delete removes the text object", objs.length === 0);
+  } finally {
+    await browser.close();
+  }
+
+  if (failures.length) throw new Error(`${failures.length} check(s) failed: ${failures.join("; ")}`);
+  console.log("M4 E2E: all checks passed");
+}

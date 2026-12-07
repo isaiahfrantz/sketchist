@@ -9,14 +9,17 @@
  *  - cell canvas      → strokes into the cell's own raster; pinch/pan adjusts
  *                       the cell VIEW transform (what shows through the cell)
  */
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   shapeBounds, withMovedVertex, withResizedBox, pointInShape, newCellId, makeCell,
-  cellDocId, PagePersistence, pageToCanvas,
-  type Cell, type CellTransform, type StylusSample,
+  cellDocId, PagePersistence, pageToCanvas, wrapText,
+  type Cell, type CellTransform, type StylusSample, type TopObject,
 } from "@gutterpen/engine";
 import { PAGE_W, PAGE_H, type BookEditor } from "../lib/editor";
-import { drawFrame, hitTestCells, nearCellEdge, screenToPage, type ViewTransform } from "../lib/compositor";
+import {
+  drawFrame, hitTestCells, nearCellEdge, screenToPage,
+  hitTestTopObjects, resizeBalloonCorner, rotateBalloonTo, type ViewTransform,
+} from "../lib/compositor";
 
 interface Props {
   editor: BookEditor;
@@ -27,6 +30,37 @@ interface Props {
 export function CanvasView({ editor, requestRerender }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  // inline lettering editor (M4): double-click a balloon/text to edit content
+  const [textEdit, setTextEdit] = useState<{ id: string; value: string; left: number; top: number; width: number } | null>(null);
+
+  const commitTextEdit = (value: string) => {
+    const te = textEdit;
+    setTextEdit(null);
+    if (!te) return;
+    const s = editor.surface;
+    if (s.kind !== "page") return;
+    const objects = editor.objectsOf(s.pageId);
+    const i = objects.findIndex((o) => o.id === te.id);
+    if (i < 0) return;
+    const o = objects[i];
+    const updated: TopObject = { ...o, text: { ...o.text, content: value } };
+    if (updated.kind === "text") {
+      // re-measure the block so hit-testing + wrap stay honest
+      const m = document.createElement("canvas").getContext("2d")!;
+      const st = updated.text;
+      m.font = `${st.bold ? "bold " : ""}${st.fontSize}px ${st.fontFamily}`;
+      const transform = st.allCaps || st.smallCaps ? (w: string) => w.toUpperCase() : (w: string) => w;
+      const lines = wrapText(value, Math.max(40, updated.w), (w) => m.measureText(transform(w)).width, transform);
+      let maxW = 0;
+      for (const l of lines) maxW = Math.max(maxW, m.measureText(transform(l)).width);
+      updated.w = Math.ceil(maxW) + 8;
+      updated.h = Math.ceil(lines.length * st.fontSize * 1.15) + 8;
+    }
+    objects[i] = updated;
+    editor.setObjects(s.pageId, objects);
+    void editor.saveBook();
+    requestRerender();
+  };
 
   useEffect(() => {
     const canvas = canvasRef.current!, wrap = wrapRef.current!;
@@ -136,6 +170,9 @@ export function CanvasView({ editor, requestRerender }: Props) {
         designVertex: editor.mode === "cells" && editor.selectedCellId
           ? { cellId: editor.selectedCellId, index: 0 } : null,
         cellLayers,
+        topObjects: showCells ? editor.objectsOf(s.pageId) : undefined,
+        selectedObjectId: editor.selectedObjectId,
+        letterMode: showCells && editor.mode === "letter",
       });
       raf = requestAnimationFrame(frame);
     }
@@ -178,6 +215,12 @@ export function CanvasView({ editor, requestRerender }: Props) {
       | { kind: "vertex"; cellId: string; index: number }
       | { kind: "newfreehand"; points: { x: number; y: number }[] };
     let cellDrag: CellDrag | null = null;
+
+    // --- letter-mode drag state (M4) ---
+    type ObjDrag =
+      | { kind: "move"; id: string; start: { x: number; y: number }; orig: TopObject }
+      | { kind: "corner" | "rotate" | "anchor"; id: string; index: number };
+    let objDrag: ObjDrag | null = null;
 
     // --- cell VIEW transform gestures (cells mode + selected cell) ---
     // Pan/zoom the window a cell shows into its own canvas (DESIGN §3.1).
@@ -265,6 +308,26 @@ export function CanvasView({ editor, requestRerender }: Props) {
         if (drawPointer === null) { drawPointer = e.pointerId; s.page.beginStroke(toSample(e)); }
         return;
       }
+      // letter mode (M4): balloon/text manipulation — handles first, then bodies
+      if (editor.mode === "letter") {
+        const p = pagePoint(e);
+        const objects = editor.objectsOf(s.pageId);
+        const hit = hitTestTopObjects(objects, editor.selectedObjectId, p, view.scale);
+        if (hit && hit.part !== "body") {
+          objDrag = { kind: hit.part, id: hit.id, index: hit.index ?? 0 };
+          return;
+        }
+        if (hit) {
+          editor.selectedObjectId = hit.id;
+          const o = objects.find((x) => x.id === hit.id)!;
+          objDrag = { kind: "move", id: hit.id, start: p, orig: JSON.parse(JSON.stringify(o)) as TopObject };
+          requestRerender();
+          return;
+        }
+        editor.selectedObjectId = null;
+        requestRerender();
+        return;
+      }
       // cells designer mode
       const p = pagePoint(e);
       const cells = editor.cellsOf(s.pageId);
@@ -343,8 +406,32 @@ export function CanvasView({ editor, requestRerender }: Props) {
         s.page.appendStroke((raws.length ? raws : [e]).map(toSample));
         return;
       }
-      if (!cellDrag) return;
       const p = pagePoint(e);
+      const drag = objDrag;
+      if (drag) {
+        const s2 = surface();
+        const objects = editor.objectsOf(s2.pageId);
+        const i = objects.findIndex((o) => o.id === drag.id);
+        if (i >= 0) {
+          const o = objects[i];
+          if (drag.kind === "move") {
+            const dx = p.x - drag.start.x, dy = p.y - drag.start.y;
+            objects[i] = { ...o, x: drag.orig.x + dx, y: drag.orig.y + dy };
+            editor.setObjects(s2.pageId, objects);
+          } else if (drag.kind === "corner" && o.kind === "balloon") {
+            objects[i] = resizeBalloonCorner(o, drag.index, p);
+            editor.setObjects(s2.pageId, objects);
+          } else if (drag.kind === "rotate" && o.kind === "balloon") {
+            objects[i] = rotateBalloonTo(o, p);
+            editor.setObjects(s2.pageId, objects);
+          } else if (drag.kind === "anchor" && o.kind === "balloon" && o.tail) {
+            objects[i] = { ...o, tail: { ...o.tail, anchor: p } };
+            editor.setObjects(s2.pageId, objects);
+          }
+        }
+        return;
+      }
+      if (!cellDrag) return;
       const cells = editor.cellsOf(s.pageId);
       const dragCellId = cellDrag.kind !== "newfreehand" ? cellDrag.cellId : "";
       const idx = cells.findIndex((c) => c.id === dragCellId);
@@ -395,6 +482,11 @@ export function CanvasView({ editor, requestRerender }: Props) {
         scheduleCellSave();
       }
 
+      if (objDrag) {
+        objDrag = null;
+        void editor.saveBook();
+        requestRerender();
+      }
       if (cellDrag) {
         const s = surface();
         if (cellDrag.kind === "newfreehand") {
@@ -416,13 +508,35 @@ export function CanvasView({ editor, requestRerender }: Props) {
 
     const onDblClick = async (e: MouseEvent) => {
       const s = surface();
-      if (s.kind !== "page" || editor.mode !== "cells") return;
+      if (s.kind !== "page") return;
       const rect = canvas.getBoundingClientRect();
       const p = screenToPage(view, e.clientX - rect.left, e.clientY - rect.top);
+      if (editor.mode === "letter") {
+        const hit = hitTestTopObjects(editor.objectsOf(s.pageId), editor.selectedObjectId, p, view.scale);
+        if (hit && hit.part === "body") {
+          editor.selectedObjectId = hit.id;
+          openTextEdit(hit.id);
+        }
+        requestRerender();
+        return;
+      }
+      if (editor.mode !== "cells") return;
       const hit = hitTestCells(editor.cellsOf(s.pageId), p, view.scale, null);
       if (hit) await editor.openCellCanvas(s.pageId, hit.cellId);
       requestRerender();
     };
+
+    /** Open the inline lettering editor over a balloon/text object. */
+    function openTextEdit(id: string) {
+      const o = editor.objectsOf(surface().pageId).find((x) => x.id === id);
+      if (!o) return;
+      setTextEdit({
+        id, value: o.text.content,
+        left: view.ox + o.x * view.scale,
+        top: view.oy + o.y * view.scale,
+        width: Math.max(140, o.w * view.scale),
+      });
+    }
 
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
@@ -478,7 +592,31 @@ export function CanvasView({ editor, requestRerender }: Props) {
   // warm raster cache (and force disk reloads) on every selection/mode/surface
   // change. React chrome re-renders via the version prop elsewhere.
 
-  return <div id="canvasWrap" ref={wrapRef}><canvas id="view" ref={canvasRef} /></div>;
+  return (
+    <div id="canvasWrap" ref={wrapRef}>
+      <canvas id="view" ref={canvasRef} />
+      {textEdit && (
+        <textarea
+          autoFocus
+          data-text-edit
+          value={textEdit.value}
+          onChange={(e) => setTextEdit({ ...textEdit, value: e.target.value })}
+          onBlur={() => commitTextEdit(textEdit.value)}
+          onKeyDown={(e) => {
+            e.stopPropagation(); // don't let editor shortcuts fire while typing
+            if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); commitTextEdit(textEdit.value); }
+            if (e.key === "Escape") { e.preventDefault(); setTextEdit(null); }
+          }}
+          style={{
+            position: "absolute", left: textEdit.left, top: textEdit.top,
+            width: textEdit.width, minHeight: 44, font: "16px sans-serif",
+            background: "#fff", color: "#111", border: "2px solid #3a86ff",
+            borderRadius: 4, padding: 4, zIndex: 10, resize: "vertical",
+          }}
+        />
+      )}
+    </div>
+  );
 }
 
 // keep TS aware these are used by helpers above

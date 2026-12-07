@@ -1,11 +1,13 @@
 /**
  * Page compositor: draws the active surface (page or cell canvas) plus the
- * vector cell overlay — borders, clip of page paint to cells, selection and
- * designer handles. Pure drawing; state lives in BookEditor + CanvasView.
+ * vector overlays — cell borders, clip of page paint to cells, selection and
+ * designer handles, and the topmost lettering layer (balloons/text, M4).
+ * Pure drawing; state lives in BookEditor + CanvasView.
  */
 import {
   shapePolygon, shapeBounds, pointInShape, borderPolylines, polygonFlatPoints,
-  type Cell,
+  balloonPolygon, pointInBalloon, tailPolylines, wrapText, fitFontSize, objectCenter,
+  type Cell, type TopObject, type BalloonObject, type TextObject, type LetteringStyle, type Pt,
 } from "@gutterpen/engine";
 
 export interface ViewTransform { scale: number; ox: number; oy: number; }
@@ -69,6 +71,11 @@ export function drawFrame(opts: {
   designVertex?: { cellId: string; index: number } | null;
   /** page mode: each cell's own canvas raster, composited transformed+clipped (DESIGN §3.1) */
   cellLayers?: { cell: Cell; raster: OffscreenCanvas }[];
+  /** topmost lettering layer (balloons/text), drawn over everything (DESIGN §3.2) */
+  topObjects?: TopObject[];
+  selectedObjectId?: string | null;
+  /** letter mode: draw selection handles on the selected object */
+  letterMode?: boolean;
 }): void {
   const { ctx, dpr, view, viewW, viewH, pageW, pageH, raster, cells, showCells, selectedCellId } = opts;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -134,6 +141,18 @@ export function drawFrame(opts: {
     }
   }
 
+  // topmost lettering layer (balloons/text) — over cells, under nothing
+  if (opts.topObjects?.length) {
+    for (const o of opts.topObjects) {
+      if (o.kind === "balloon") drawBalloon(ctx, o, cells);
+      else drawTextObject(ctx, o, cells);
+    }
+    if (opts.letterMode && opts.selectedObjectId) {
+      const sel = opts.topObjects.find((o) => o.id === opts.selectedObjectId);
+      if (sel) drawObjectHandles(ctx, sel, view.scale);
+    }
+  }
+
   // page outline
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.strokeStyle = "#39414e";
@@ -184,4 +203,267 @@ export function nearCellEdge(cell: Cell, p: { x: number; y: number }, viewScale:
     return nearBox && (inside || (p.x >= b.x - tol && p.x <= b.x + b.w + tol && p.y >= b.y - tol && p.y <= b.y + b.h + tol));
   }
   return false;
+}
+
+// ---------- lettering layer (M4, DESIGN §3.2) ----------
+
+const rgb = (c: { r: number; g: number; b: number }) => `rgb(${c.r},${c.g},${c.b})`;
+
+function letteringFont(style: LetteringStyle, size: number): string {
+  return `${style.bold ? "bold " : ""}${size}px ${style.fontFamily}`;
+}
+
+/** Display transform for all-caps / small-caps lettering conventions. */
+function letteringTransform(style: LetteringStyle): (s: string) => string {
+  return style.allCaps || style.smallCaps ? (s) => s.toUpperCase() : (s) => s;
+}
+
+/**
+ * Draw wrapped lettering inside `box` (page space). Auto-fit shrinks the font
+ * until the block fits; align + outline + color per style.
+ */
+function drawLetteringInBox(
+  ctx: CanvasRenderingContext2D, style: LetteringStyle, box: { x: number; y: number; w: number; h: number },
+): { lines: string[]; size: number } {
+  const transform = letteringTransform(style);
+  const baseSize = style.smallCaps ? style.fontSize * 0.82 : style.fontSize;
+  const size = style.autoFit
+    ? fitFontSize({ ...style, fontSize: baseSize }, box.w, box.h,
+        (w, s) => { ctx.font = letteringFont(style, s); return ctx.measureText(w).width; },
+        transform)
+    : baseSize;
+  ctx.font = letteringFont(style, size);
+  const lines = wrapText(style.content, box.w, (w) => ctx.measureText(w).width, transform);
+  const lh = size * 1.15;
+  const totalH = lines.length * lh;
+  let y = box.y + (box.h - totalH) / 2 + size * 0.82; // first baseline
+  ctx.textAlign = style.align === "center" ? "center" : style.align === "right" ? "right" : "left";
+  ctx.textBaseline = "alphabetic";
+  const x = style.align === "center" ? box.x + box.w / 2
+    : style.align === "right" ? box.x + box.w : box.x;
+  for (const line of lines) {
+    if (style.outline && style.outlineWidth > 0) {
+      ctx.lineWidth = style.outlineWidth;
+      ctx.strokeStyle = rgb(style.outline);
+      ctx.lineJoin = "round";
+      ctx.strokeText(line, x, y);
+    }
+    ctx.fillStyle = rgb(style.color);
+    ctx.fillText(line, x, y);
+    y += lh;
+  }
+  return { lines, size };
+}
+
+/** contain-in-cell: clip to the cell containing the object's center (§3.2). */
+function clipToCenterCell(ctx: CanvasRenderingContext2D, o: { x: number; y: number; w: number; h: number; containInCell: boolean }, cells: Cell[]): boolean {
+  if (!o.containInCell) return false;
+  const c = cells.find((cell) => pointInShape({ x: o.x + o.w / 2, y: o.y + o.h / 2 }, cell.shape));
+  if (!c) return false;
+  pathFromPoly(ctx, shapePolygon(c.shape));
+  ctx.clip();
+  return true;
+}
+
+function drawBalloon(ctx: CanvasRenderingContext2D, b: BalloonObject, cells: Cell[]): void {
+  ctx.save();
+  const clipped = clipToCenterCell(ctx, b, cells);
+  // rotate about the box center; everything below draws in the unrotated frame
+  const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+  ctx.translate(cx, cy);
+  ctx.rotate(b.rotation);
+  ctx.translate(-cx, -cy);
+
+  // tail first (so the body edge covers its base)
+  if (b.tail) {
+    // anchor lives in page space -> local frame (inverse rotation)
+    const cos = Math.cos(-b.rotation), sin = Math.sin(-b.rotation);
+    const dx = b.tail.anchor.x - cx, dy = b.tail.anchor.y - cy;
+    const localTail = { ...b.tail, anchor: { x: cx + dx * cos - dy * sin, y: cx * 0 + cy + dx * sin + dy * cos } };
+    for (const poly of tailPolylines(b, localTail)) {
+      pathFromPoly(ctx, poly);
+      if (b.fillMode === "opaque") { ctx.fillStyle = rgb(b.fillColor); ctx.fill(); }
+      ctx.strokeStyle = rgb(b.borderColor);
+      ctx.lineWidth = b.borderWidth;
+      ctx.lineJoin = "round";
+      ctx.stroke();
+    }
+  }
+  // body
+  pathFromPoly(ctx, balloonPolygon(b));
+  if (b.fillMode === "opaque") { ctx.fillStyle = rgb(b.fillColor); ctx.fill(); }
+  ctx.strokeStyle = rgb(b.borderColor);
+  ctx.lineWidth = b.borderWidth;
+  ctx.stroke();
+  // lettering in an inner box
+  const iw = b.w * 0.84, ih = b.h * 0.78;
+  drawLetteringInBox(ctx, b.text, { x: cx - iw / 2, y: cy - ih / 2, w: iw, h: ih });
+  ctx.restore();
+  if (clipped) ctx.restore();
+}
+
+function drawTextObject(ctx: CanvasRenderingContext2D, o: TextObject, cells: Cell[]): void {
+  ctx.save();
+  clipToCenterCell(ctx, o, cells);
+  const cx = o.x + o.w / 2, cy = o.y + o.h / 2;
+  ctx.translate(cx, cy);
+  ctx.rotate(o.rotation);
+  ctx.translate(-cx, -cy);
+  // fixed-size lettering: wrap at the object's measured width
+  const style = o.text;
+  ctx.font = letteringFont(style, style.fontSize);
+  const transform = letteringTransform(style);
+  const lines = wrapText(style.content, Math.max(40, o.w), (w) => ctx.measureText(w).width, transform);
+  const lh = style.fontSize * 1.15;
+  let y = o.y + style.fontSize * 0.82;
+  ctx.textAlign = "left";
+  for (const line of lines) {
+    if (style.outline && style.outlineWidth > 0) {
+      ctx.lineWidth = style.outlineWidth;
+      ctx.strokeStyle = rgb(style.outline);
+      ctx.strokeText(line, o.x, y);
+    }
+    ctx.fillStyle = rgb(style.color);
+    ctx.fillText(line, o.x, y);
+    y += lh;
+  }
+  ctx.restore();
+}
+
+/** Selection handles for the letter-mode selected object. */
+function drawObjectHandles(ctx: CanvasRenderingContext2D, o: TopObject, viewScale: number): void {
+  const hs = 6 / viewScale;
+  ctx.save();
+  ctx.strokeStyle = "#3a86ff";
+  ctx.fillStyle = "#3a86ff";
+  ctx.lineWidth = Math.max(1, 1.5 / viewScale);
+  ctx.setLineDash([8 / viewScale, 6 / viewScale]);
+  if (o.kind === "balloon") {
+    for (const p of rotatedCorners(o)) {
+      ctx.beginPath();
+      ctx.rect(p.x - hs, p.y - hs, hs * 2, hs * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    const rh = rotateHandlePos(o, viewScale);
+    ctx.beginPath();
+    ctx.arc(rh.x, rh.y, hs * 1.2, 0, Math.PI * 2);
+    ctx.fill();
+    if (o.tail) {
+      ctx.beginPath();
+      ctx.arc(o.tail.anchor.x, o.tail.anchor.y, hs * 1.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else {
+    ctx.strokeRect(o.x, o.y, o.w, o.h);
+  }
+  ctx.restore();
+}
+
+// ---------- letter-mode interaction helpers (pure; page space) ----------
+
+/** The 4 box corners of a balloon, rotated about its center (page space). */
+export function rotatedCorners(b: BalloonObject): Pt[] {
+  const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+  const cos = Math.cos(b.rotation), sin = Math.sin(b.rotation);
+  return [
+    { x: b.x, y: b.y }, { x: b.x + b.w, y: b.y }, { x: b.x + b.w, y: b.y + b.h }, { x: b.x, y: b.y + b.h },
+  ].map((p) => {
+    const ox = p.x - cx, oy = p.y - cy;
+    return { x: cx + ox * cos - oy * sin, y: cy + ox * sin + oy * cos };
+  });
+}
+
+/** Rotation handle: above the top-center edge, in the rotated frame. */
+export function rotateHandlePos(b: BalloonObject, viewScale: number): Pt {
+  const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+  const off = b.h / 2 + 36 / viewScale;
+  const cos = Math.cos(b.rotation), sin = Math.sin(b.rotation);
+  // local (0, -off) rotated about the center
+  return { x: cx + off * sin, y: cy - off * cos };
+}
+
+export type ObjHitPart = "body" | "corner" | "rotate" | "anchor";
+export interface ObjHit { id: string; part: ObjHitPart; index?: number; }
+
+/**
+ * Hit-test top objects: selected object's handles first (anchor, rotate,
+ * corners), then bodies topmost-last. `tol` is screen px (converted here).
+ */
+export function hitTestTopObjects(
+  objects: TopObject[], selectedId: string | null, p: Pt, viewScale: number, tol = 12,
+): ObjHit | null {
+  const t = tol / viewScale;
+  if (selectedId) {
+    const sel = objects.find((o) => o.id === selectedId);
+    if (sel?.kind === "balloon") {
+      if (sel.tail && Math.hypot(sel.tail.anchor.x - p.x, sel.tail.anchor.y - p.y) <= t * 1.2)
+        return { id: sel.id, part: "anchor" };
+      const rh = rotateHandlePos(sel, viewScale);
+      if (Math.hypot(rh.x - p.x, rh.y - p.y) <= t * 1.2) return { id: sel.id, part: "rotate" };
+      for (let i = 0; i < 4; i++) {
+        const c = rotatedCorners(sel)[i];
+        if (Math.abs(c.x - p.x) <= t && Math.abs(c.y - p.y) <= t)
+          return { id: sel.id, part: "corner", index: i };
+      }
+    }
+  }
+  for (let i = objects.length - 1; i >= 0; i--) {
+    const o = objects[i];
+    if (o.kind === "balloon") {
+      if (pointInBalloon(p, o)) return { id: o.id, part: "body" };
+      if (o.tail) {
+        for (const poly of tailPolylines(o, o.tail)) {
+          for (let k = 0; k < poly.length - 1; k++) {
+            if (distToSegment(p, poly[k], poly[k + 1]) <= t) return { id: o.id, part: "body" };
+          }
+        }
+      }
+    } else if (p.x >= o.x - t && p.x <= o.x + o.w + t && p.y >= o.y - t && p.y <= o.y + o.h + t) {
+      return { id: o.id, part: "body" };
+    }
+  }
+  return null;
+}
+
+function distToSegment(p: Pt, a: Pt, b: Pt): number {
+  const abx = b.x - a.x, aby = b.y - a.y;
+  const len2 = abx * abx + aby * aby || 1;
+  let t = ((p.x - a.x) * abx + (p.y - a.y) * aby) / len2;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(p.x - (a.x + abx * t), p.y - (a.y + aby * t));
+}
+
+/**
+ * Corner resize: the opposite corner stays fixed; the dragged corner follows
+ * `p`. Works in the balloon's local (unrotated) frame, so rotated balloons
+ * resize along their own axes.
+ */
+export function resizeBalloonCorner(b: BalloonObject, cornerIndex: number, p: Pt): BalloonObject {
+  const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+  const cos = Math.cos(-b.rotation), sin = Math.sin(-b.rotation);
+  const toLocal = (q: Pt): Pt => ({
+    x: cx + (q.x - cx) * cos - (q.y - cy) * sin,
+    y: cy + (q.x - cx) * sin + (q.y - cy) * cos,
+  });
+  const cornersL: Pt[] = [
+    { x: b.x, y: b.y }, { x: b.x + b.w, y: b.y }, { x: b.x + b.w, y: b.y + b.h }, { x: b.x, y: b.y + b.h },
+  ];
+  const fixed = cornersL[(cornerIndex + 2) % 4];
+  const pl = toLocal(p);
+  const nx = Math.min(fixed.x, pl.x), ny = Math.min(fixed.y, pl.y);
+  const nw = Math.max(16, Math.abs(pl.x - fixed.x));
+  const nh = Math.max(16, Math.abs(pl.y - fixed.y));
+  // new center in local frame -> back to page frame
+  const ncx = nx + nw / 2, ncy = ny + nh / 2;
+  const c2 = Math.cos(b.rotation), s2 = Math.sin(b.rotation);
+  const pcx = cx + (ncx - cx) * c2 - (ncy - cy) * s2;
+  const pcy = cy + (ncx - cx) * s2 + (ncy - cy) * c2;
+  return { ...b, x: pcx - nw / 2, y: pcy - nh / 2, w: nw, h: nh };
+}
+
+/** Rotation: point the top edge away from `p`'s angle about the center. */
+export function rotateBalloonTo(b: BalloonObject, p: Pt): BalloonObject {
+  const c = objectCenter(b);
+  return { ...b, rotation: Math.atan2(p.y - c.y, p.x - c.x) + Math.PI / 2 };
 }

@@ -4,14 +4,14 @@
 
 **Working agreement:** every session that changes project state updates this file in the same commit and bumps *Last updated*. Claims here must be falsifiable (commit hash, test count, command). Re-run the gates below before trusting or repeating a claim.
 
-**Last updated:** 2026-12-06 (PST) · HEAD carries M2+M3 (see re-verification log) · previous HEAD `515a970` (M2) · no remote configured yet.
+**Last updated:** 2026-12-06 (PST) · HEAD carries M2+M3+M4 (see re-verification log) · previous HEAD `7f152c3` (M3 app) · no remote configured yet.
 
 ## Gates (re-verify in <1 min)
 ```bash
 cd ~/dev/gutterpen
-pnpm test          # expect: 98 passed (6 files)
+pnpm test          # expect: 112 passed (7 files)
 pnpm build         # expect: 5 packages/apps build Done
-pnpm test:e2e      # expect: 45 PASS total, "M2 E2E: all checks passed" + "M3 E2E: all checks passed"
+pnpm test:e2e      # expect: 63 PASS total, "M2/M3/M4 E2E: all checks passed"
                    #         (needs pnpm build first; system Chromium-family browser)
 pnpm dev           # stylus-lab at http://localhost:5173
 pnpm dev:web       # GutterPen app (bookshelf + editor) at http://localhost:5174
@@ -49,6 +49,11 @@ pnpm dev:web       # GutterPen app (bookshelf + editor) at http://localhost:5174
   - Stamp maker: `StampEditor` (160px scratch canvas, any core tool, auto-trim to alpha bbox, PNG + meta via `StampStore`); stamp picker in the toolbar (user picks beat pack assets); imported pack stamp assets decode to masks; redo captures a stroke's mask at `endStroke`.
   - **Redo-exactness fix**: `samplesToDabs`' closing tip dab was never drawn live → redo added one dab (found by the stamp undo test); redo now replays live dabs exactly (`final=false`).
   - E2E (`e2e/m3-tools.mjs`, 22 checks): all 10 toolbar tools, spray/pastel/ribbon ink, stamp editor→save→picker→paint→reload-persist, `.gtoolkit` import→toolbar→red-color paint→undo/redo.
+- **M4 lettering** (`packages/engine/objects` + `apps/web` letter mode) —
+  - Engine: balloon/text object model (`TopObject`), balloon polygon + hit-test, deterministic `tailPolylines` (pointed/rounded/thought/shout), `wrapText`/`fitFontSize` with injected measure functions — 14 tests.
+  - App: letter mode (`L` / 💬 button): ＋ Balloon / ＋ Text, select/move/corner-resize/rotate/tail-anchor drags, inline text editing (double-click → textarea; Enter/blur commits), style controls (size/color/bold/caps/fill opaque|transparent/tail style/contain-in-cell), Delete removes.
+  - Compositor: topmost lettering layer — balloon tail→body→lettering under box-center rotation; contain-in-cell clips to the cell containing the object's center (DESIGN decision log).
+  - E2E (`e2e/m4-letter.mjs`, 18 checks): add/edit/move/resize/tail/text-object/transparent/contain/persist-across-reload/Delete. (Two early failures were test bugs — page- vs screen-space drag deltas — app verified correct via instrumented probe.)
 
 ## Remaining
 | # | Item | Milestone | Who/how |
@@ -58,7 +63,7 @@ pnpm dev:web       # GutterPen app (bookshelf + editor) at http://localhost:5174
 | 3 | Git remote + first green CI run | tail | user decides repo location |
 | ~~4~~ | ~~M2 books & cells~~ — ✅ done 2026-12-06 (Done section above + DESIGN.md decision log) | M2 | — |
 | ~~5~~ | ~~M3 tool-pack format + stamp/texture maker~~ — ✅ done 2026-12-06 (Done section above + DESIGN.md decision log) | M3 | — |
-| 6 | M4 text + balloons (tails, transparency, contain-in-cell) | M4 | DESIGN §3.2 |
+| ~~6~~ | ~~M4 text + balloons~~ — ✅ core done 2026-12-06 (Done section + DESIGN decision log); deferred: SFX presets, clipboard-across-drawings, flip/recolor polish, auto-balance | M4 | — |
 | 7 | M5 PDF/CBZ export, cover, storage providers (WebDAV/GDrive) | M5 | DESIGN §5 |
 | 8 | M6 Capacitor Android → iPad (rented Mac + fastlane + TestFlight) | M6 | needs Apple Developer $99/yr decision |
 | 9 | M7 Electron + SFTP; Pencil double-tap plugin; sync interface freeze | M7 | DESIGN §2 |
@@ -67,6 +72,8 @@ pnpm dev:web       # GutterPen app (bookshelf + editor) at http://localhost:5174
 M2 leftovers (small; fold into the M3 session if convenient): cell **rotation** gesture (data model ready, not gesture-bound); border **width/color** UI (styles exist, width/color fixed at defaults); duplicate-page copies cell vectors but not cell-canvas rasters (by design for now); cell canvases are full page-size (1600×2200 RGBA each) — memory policy is open question #2 and matters for the M6 WKWebView limit.
 
 M3 leftovers (small): smudge/blender + loaded-wash brushes not in the M3 row (deferred); `tileable` stamps are metadata-only (true repeating textures land with a later pass); pack stamp assets paint only when the pack declares `stamp.assetId` (no asset-browsing UI yet); core pack export has no assets (core.stamp starts as a dot until a user stamp is picked).
+
+M4 leftovers: SFX stylized-text presets (style-registry generators); clipboard across drawings (§3.3); flip H/V + recolor polish on selection; balloon auto-balance/re-wrap niceties; vector-edit undo (§3.4 — cell designer has the same gap); rect/oval/polygon cell-shape creators for balloons (ellipse-only in v1).
 
 ## Known caveats / open questions
 - Hidden/background tabs throttle rAF to ~0 frames: the sandbox exposes `drawFrame()` + repaints on `visibilitychange`; browser E2E must call it (sleeping proves nothing).
@@ -79,3 +86,4 @@ M3 leftovers (small): smudge/blender + loaded-wash brushes not in the M3 row (de
 - 2026-12-06 (M1) — gates re-run same session: **49 tests**, 5/5 builds Done; E2E draw→save→reload→restore cycle executed (headless Chromium, `vite preview` :5198).
 - 2026-12-06 (M2) — gates re-run: **76 tests** (5 files), 5/5 builds Done, `tsc --noEmit` apps/web clean; **E2E 23/23 checks ×4 consecutive runs** (headless Edge via playwright-core, `vite preview` :5199). The 4 M2 bugs listed above were caught by this E2E on first run. One earlier E2E run flaked on the cell-persistence check while debug instrumentation was hammering the session; 4 clean runs since — if it recurs, suspect headless OffscreenCanvas backing-store loss under memory pressure (M6-relevant), not the save path.
 - 2026-12-06 (M3) — gates re-run: **98 tests** (6 files; +22 M3), 5/5 builds Done, tsc clean; **E2E 45/45 checks** (M2 23 + M3 22, both specs in one `pnpm test:e2e` run). Redo-exactness bug found by the M3 stamp undo test and fixed.
+- 2026-12-06 (M4) — gates re-run: **112 tests** (7 files; +14 M4 objects), 5/5 builds Done, tsc clean; **E2E 63/63 checks** (M2 23 + M3 22 + M4 18, all specs in one run). The two M4 failures on first run were spec bugs (page- vs screen-space drag deltas); an instrumented probe proved the app correct before the spec was fixed.

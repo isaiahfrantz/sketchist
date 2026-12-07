@@ -2,7 +2,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   PagePersistence, registry, compilePack, exportGtoolkit, importGtoolkit, manifestFromSpecs,
-  StampStore, type Cell, type StampMeta, type StampMask, type ToolSpec,
+  StampStore, makeBalloon, makeText, defaultLettering,
+  type Cell, type StampMeta, type StampMask, type ToolSpec, type TopObject, type BalloonObject,
 } from "@gutterpen/engine";
 import { PAGE_W, PAGE_H, pageLabel, type BookEditor } from "../lib/editor";
 import { CanvasView } from "./CanvasView";
@@ -37,7 +38,8 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   // keyboard: tools (1..9, 0), undo/redo, Delete in cells mode
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement)?.tagName === "INPUT") return;
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
         e.preventDefault();
         if (e.shiftKey) editor.surface.page.redo(); else editor.surface.page.undo();
@@ -49,6 +51,8 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
         if (spec) pickTool(spec.id);
       } else if ((e.key === "Delete" || e.key === "Backspace") && editor.mode === "cells" && editor.selectedCellId) {
         removeSelected();
+      } else if ((e.key === "Delete" || e.key === "Backspace") && editor.mode === "letter" && editor.selectedObjectId) {
+        removeSelectedObject();
       } else if (e.key === "Escape") {
         if (showPacks) setShowPacks(false);
         else if (showStampEditor) setShowStampEditor(false);
@@ -56,6 +60,8 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
         else { editor.selectedCellId = null; bump(); }
       } else if (e.key.toLowerCase() === "c" && !e.ctrlKey && !e.metaKey) {
         editor.mode = editor.mode === "cells" ? "draw" : "cells"; bump();
+      } else if (e.key.toLowerCase() === "l" && !e.ctrlKey && !e.metaKey) {
+        editor.mode = editor.mode === "letter" ? "draw" : "letter"; bump();
       }
     };
     addEventListener("keydown", onKey);
@@ -141,6 +147,14 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
     const next = editor.cellsOf(s.pageId).filter((c) => c.id !== editor.selectedCellId);
     editor.selectedCellId = null;
     editor.setCells(s.pageId, next);
+    await editor.saveBook();
+    bump();
+  }
+
+  async function removeSelectedObject() {
+    if (s.kind !== "page" || !editor.selectedObjectId) return;
+    editor.setObjects(s.pageId, editor.objectsOf(s.pageId).filter((o) => o.id !== editor.selectedObjectId));
+    editor.selectedObjectId = null;
     await editor.saveBook();
     bump();
   }
@@ -243,6 +257,7 @@ function Toolbar({ editor, tool, pickTool, bump, cells, tools, userStamps, userS
         <>
           <button className={editor.mode === "draw" ? "active" : ""} onClick={() => { editor.mode = "draw"; bump(); }}>✏️ Draw</button>
           <button className={editor.mode === "cells" ? "active" : ""} onClick={() => { editor.mode = "cells"; bump(); }}>▦ Cells</button>
+          <button className={editor.mode === "letter" ? "active" : ""} data-letter-mode onClick={() => { editor.mode = "letter"; bump(); }}>💬 Letter</button>
           <span className="sep" />
         </>
       )}
@@ -279,6 +294,8 @@ function Toolbar({ editor, tool, pickTool, bump, cells, tools, userStamps, userS
           <button onClick={() => editor.surface.page.undo()} title="Ctrl+Z">Undo</button>
           <button onClick={() => editor.surface.page.redo()} title="Ctrl+Shift+Z">Redo</button>
         </>
+      ) : editor.mode === "letter" ? (
+        <LetterControls editor={editor} bump={bump} />
       ) : (
         <>
           <span style={{ color: "#7d8694" }}>
@@ -308,6 +325,104 @@ function Toolbar({ editor, tool, pickTool, bump, cells, tools, userStamps, userS
         </>
       )}
     </div>
+  );
+}
+
+const rgbHex = (c: { r: number; g: number; b: number }) =>
+  "#" + [c.r, c.g, c.b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("");
+const hexRgb = (h: string) => ({
+  r: parseInt(h.slice(1, 3), 16), g: parseInt(h.slice(3, 5), 16), b: parseInt(h.slice(5, 7), 16),
+});
+
+/** Letter-mode toolbar: add balloons/text; style the selection (DESIGN §3.2). */
+function LetterControls({ editor, bump }: { editor: BookEditor; bump(): void }) {
+  const s = editor.surface;
+  const objects = s.kind === "page" ? editor.objectsOf(s.pageId) : [];
+  const sel = objects.find((o) => o.id === editor.selectedObjectId) ?? null;
+  const tailStyles = ["pointed", "rounded", "thought", "shout"] as const;
+
+  const update = (patch: (o: TopObject) => TopObject) => {
+    if (s.kind !== "page" || !sel) return;
+    editor.setObjects(s.pageId, objects.map((o) => (o.id === sel.id ? patch(o) : o)));
+    void editor.saveBook();
+    bump();
+  };
+  const addBalloon = () => {
+    if (s.kind !== "page") return;
+    const b = makeBalloon(PAGE_W / 2 - 200, PAGE_H / 2 - 140, 400, 240, {
+      tail: { anchor: { x: PAGE_W / 2, y: PAGE_H / 2 + 260 }, style: "pointed", curvature: 0, width: 40 },
+    });
+    editor.setObjects(s.pageId, [...objects, b]);
+    editor.selectedObjectId = b.id;
+    void editor.saveBook();
+    bump();
+  };
+  const addText = () => {
+    if (s.kind !== "page") return;
+    const t = makeText(PAGE_W / 2 - 160, PAGE_H / 2 - 30, { text: defaultLettering("CAPTION") });
+    editor.setObjects(s.pageId, [...objects, t]);
+    editor.selectedObjectId = t.id;
+    void editor.saveBook();
+    bump();
+  };
+
+  return (
+    <>
+      <button data-add-balloon onClick={addBalloon}>＋ Balloon</button>
+      <button data-add-text onClick={addText}>＋ Text</button>
+      <span className="sep" />
+      {sel ? (
+        <>
+          <span style={{ color: "#7d8694" }}>drag=move · dbl-click=edit text · Del=remove</span>
+          <span className="sep" />
+          <label>size
+            <input type="number" data-font-size min={8} max={300} value={sel.text.fontSize}
+              onChange={(e) => update((o) => ({ ...o, text: { ...o.text, fontSize: Number(e.target.value) || o.text.fontSize } }))} />
+          </label>
+          <label>color
+            <input type="color" data-text-color value={rgbHex(sel.text.color)}
+              onChange={(e) => update((o) => ({ ...o, text: { ...o.text, color: hexRgb(e.target.value) } }))} />
+          </label>
+          <label><input type="checkbox" data-bold checked={sel.text.bold}
+            onChange={(e) => update((o) => ({ ...o, text: { ...o.text, bold: e.target.checked } }))} /> bold</label>
+          <label><input type="checkbox" data-allcaps checked={sel.text.allCaps}
+            onChange={(e) => update((o) => ({ ...o, text: { ...o.text, allCaps: e.target.checked } }))} /> caps</label>
+          {sel.kind === "balloon" && (
+            <>
+              <label>fill
+                <select data-fill-mode value={sel.fillMode}
+                  onChange={(e) => update((o) => ({ ...o, fillMode: e.target.value as "opaque" | "transparent" }))}>
+                  <option value="opaque">opaque</option>
+                  <option value="transparent">transparent</option>
+                </select>
+              </label>
+              <label>tail
+                <select data-tail-style value={sel.tail?.style ?? "none"}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    update((o) => {
+                      if (o.kind !== "balloon") return o;
+                      if (v === "none") return { ...o, tail: null };
+                      const tail = o.tail ?? {
+                        anchor: { x: o.x + o.w / 2, y: o.y + o.h + 160 },
+                        style: "pointed" as const, curvature: 0, width: 40,
+                      };
+                      return { ...o, tail: { ...tail, style: v as (typeof tailStyles)[number] } };
+                    });
+                  }}>
+                <option value="none">none</option>
+                {tailStyles.map((t) => <option key={t} value={t}>{t}</option>)}
+              </select>
+              </label>
+              <label><input type="checkbox" data-contain checked={sel.containInCell}
+                onChange={(e) => update((o) => ({ ...o, containInCell: e.target.checked }))} /> in cell</label>
+            </>
+          )}
+        </>
+      ) : (
+        <span style={{ color: "#7d8694" }}>click an object · drag to move · handles resize/rotate/tail · dbl-click edits text</span>
+      )}
+    </>
   );
 }
 
