@@ -1,16 +1,30 @@
 /** Editor route (#/b/<id>): topbar + page thumbnails + drawings menu + toolbar. */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CORE_PACK, PagePersistence, type Cell } from "@gutterpen/engine";
+import {
+  PagePersistence, registry, compilePack, exportGtoolkit, importGtoolkit, manifestFromSpecs,
+  StampStore, type Cell, type StampMeta, type StampMask, type ToolSpec,
+} from "@gutterpen/engine";
 import { PAGE_W, PAGE_H, pageLabel, type BookEditor } from "../lib/editor";
 import { CanvasView } from "./CanvasView";
 import { TemplatePickerGrid } from "./Bookshelf";
+import { StampEditor, stampPngToMask } from "./StampEditor";
 
 export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void }) {
   const [version, setVersion] = useState(0);
   const [status, setStatus] = useState("idle");
   const [tool, setTool] = useState("core.pen");
   const [showTemplates, setShowTemplates] = useState(false);
+  const [showStampEditor, setShowStampEditor] = useState(false);
+  const [showPacks, setShowPacks] = useState(false);
+  const [userStamps, setUserStamps] = useState<StampMeta[]>([]);
+  const [userStampId, setUserStampId] = useState<string | null>(null);
+  const [packsVersion, setPacksVersion] = useState(0);
+  const assetMasks = useRef(new Map<string, StampMask>()); // imported pack stamp assets
   const bump = useCallback(() => setVersion((v) => v + 1), []);
+
+  // tools come from the registry (core + imported packs); recompute on import
+  const tools = registry.list();
+  void packsVersion;
 
   // engine → chrome status
   useEffect(() => {
@@ -20,7 +34,7 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   const s = editor.surface;
   const cells = editor.cellsOf(s.pageId);
 
-  // keyboard: tools, undo/redo, Delete in cells mode
+  // keyboard: tools (1..9, 0), undo/redo, Delete in cells mode
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement)?.tagName === "INPUT") return;
@@ -29,13 +43,16 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
         if (e.shiftKey) editor.surface.page.redo(); else editor.surface.page.undo();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
         e.preventDefault(); editor.surface.page.redo();
-      } else if (e.key >= "1" && e.key <= "9" && editor.mode === "draw") {
-        const spec = CORE_PACK[Number(e.key) - 1];
+      } else if (editor.mode === "draw" && /^[0-9]$/.test(e.key)) {
+        const idx = e.key === "0" ? 9 : Number(e.key) - 1;
+        const spec = tools[idx];
         if (spec) pickTool(spec.id);
       } else if ((e.key === "Delete" || e.key === "Backspace") && editor.mode === "cells" && editor.selectedCellId) {
         removeSelected();
       } else if (e.key === "Escape") {
-        if (s.kind === "cell") { void editor.openPage(s.pageId).then(bump); }
+        if (showPacks) setShowPacks(false);
+        else if (showStampEditor) setShowStampEditor(false);
+        else if (s.kind === "cell") { void editor.openPage(s.pageId).then(bump); }
         else { editor.selectedCellId = null; bump(); }
       } else if (e.key.toLowerCase() === "c" && !e.ctrlKey && !e.metaKey) {
         editor.mode = editor.mode === "cells" ? "draw" : "cells"; bump();
@@ -44,12 +61,81 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
     addEventListener("keydown", onKey);
     return () => removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editor, version]);
+  }, [editor, version, packsVersion, showPacks, showStampEditor]);
+
+  /** Resolve the mask for a stamp tool: user pick > pack asset > null (dot fallback). */
+  const resolveStampMask = (spec: ToolSpec): StampMask | null => {
+    if (userStampId) {
+      const picked = userStamps.find((x) => x.id === userStampId);
+      if (picked) return stampMasks.current.get(picked.id) ?? null;
+    }
+    const assetId = spec.stamp?.assetId;
+    return assetId ? assetMasks.current.get(assetId) ?? null : null;
+  };
+  const stampMasks = useRef(new Map<string, StampMask>()); // user stamp id -> decoded mask
 
   function pickTool(id: string) {
-    editor.surface.page.setTool(id);
+    const spec = registry.require(id);
+    editor.surface.page.useTool(spec);
+    editor.surface.page.setStampMask(spec.renderer === "stamp" ? resolveStampMask(spec) : null);
     setTool(id);
   }
+
+  const loadUserStamps = useCallback(async () => {
+    const list = await new StampStore(editor.store).list();
+    setUserStamps(list);
+    // decode masks lazily-but-eagerly-enough: small PNGs
+    for (const m of list) {
+      if (stampMasks.current.has(m.id)) continue;
+      const png = await new StampStore(editor.store).readPng(m.id);
+      if (png) {
+        const mask = await stampPngToMask(editor.codec, png);
+        if (mask) stampMasks.current.set(m.id, mask);
+      }
+    }
+  }, [editor]);
+  useEffect(() => { void loadUserStamps(); }, [loadUserStamps, version]);
+
+  const pickUserStamp = async (id: string | null) => {
+    setUserStampId(id);
+    const spec = registry.get(tool);
+    if (spec?.renderer === "stamp") {
+      editor.surface.page.setStampMask(id ? stampMasks.current.get(id) ?? null : null);
+    }
+    bump();
+  };
+
+  const importPack = async (file: File) => {
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const { manifest, assets } = importGtoolkit(bytes);
+      for (const [assetId, png] of Object.entries(assets)) {
+        const mask = await stampPngToMask(editor.codec, png);
+        if (mask) assetMasks.current.set(`${manifest.id}:${assetId}`, mask);
+      }
+      const specs = compilePack(manifest);
+      // stamp tools referencing pack assets get their masks under "<pack>:<asset>"
+      for (const spec of specs) {
+        const assetId = spec.stamp?.assetId;
+        if (assetId) spec.stamp = { assetId: `${manifest.id}:${assetId}` };
+      }
+      registry.register(specs);
+      setPacksVersion((v) => v + 1);
+      setStatus(`imported pack: ${manifest.name}`);
+    } catch (e) {
+      setStatus(`import failed: ${String((e as Error)?.message ?? e)}`);
+    }
+  };
+
+  const exportCorePack = () => {
+    const bytes = exportGtoolkit(manifestFromSpecs(registry.listPack("core")));
+    const blob = new Blob([bytes.slice() as BlobPart], { type: "application/zip" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "core.gtoolkit";
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
 
   async function removeSelected() {
     const next = editor.cellsOf(s.pageId).filter((c) => c.id !== editor.selectedCellId);
@@ -86,7 +172,11 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
         <SidePanel editor={editor} version={version} bump={bump} />
         <CanvasView editor={editor} version={version} requestRerender={bump} />
       </div>
-      <Toolbar editor={editor} tool={tool} pickTool={pickTool} bump={bump} cells={cells} />
+      <Toolbar editor={editor} tool={tool} pickTool={pickTool} bump={bump} cells={cells}
+        tools={tools} userStamps={userStamps} userStampId={userStampId}
+        onPickUserStamp={(id) => void pickUserStamp(id)}
+        onNewStamp={() => setShowStampEditor(true)}
+        onOpenPacks={() => setShowPacks(true)} />
       {showTemplates && (
         <div className="modal-back" onClick={() => setShowTemplates(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
@@ -101,15 +191,52 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
           </div>
         </div>
       )}
+      {showStampEditor && (
+        <StampEditor store={editor.store} codec={editor.codec}
+          onClose={() => setShowStampEditor(false)}
+          onSaved={async (meta) => {
+            await loadUserStamps();
+            setUserStampId(meta.id);
+            setShowStampEditor(false);
+            setStatus(`stamp saved: ${meta.name}`);
+          }} />
+      )}
+      {showPacks && (
+        <div className="modal-back" onClick={() => setShowPacks(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h2>Tool packs</h2>
+            <div className="row" style={{ flexWrap: "wrap", marginTop: 0 }}>
+              {registry.packIds().map((p) => (
+                <span key={p} className="sub" style={{ marginRight: 12 }}>{p} · {registry.listPack(p).length} tools</span>
+              ))}
+            </div>
+            <div className="row spread" style={{ marginTop: 14 }}>
+              <button onClick={exportCorePack} data-export-pack>Export core pack (.gtoolkit)</button>
+              <label style={{ cursor: "pointer" }}>
+                Import .gtoolkit
+                <input type="file" accept=".gtoolkit,.zip" style={{ display: "none" }} data-import-pack
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void importPack(f);
+                    e.target.value = "";
+                  }} />
+              </label>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
-function Toolbar({ editor, tool, pickTool, bump, cells }: {
+function Toolbar({ editor, tool, pickTool, bump, cells, tools, userStamps, userStampId, onPickUserStamp, onNewStamp, onOpenPacks }: {
   editor: BookEditor; tool: string; pickTool(id: string): void; bump(): void; cells: Cell[];
+  tools: ToolSpec[]; userStamps: StampMeta[]; userStampId: string | null;
+  onPickUserStamp(id: string | null): void; onNewStamp(): void; onOpenPacks(): void;
 }) {
   const s = editor.surface;
   const selected = cells.find((c) => c.id === editor.selectedCellId);
+  const activeSpec = tools.find((t) => t.id === tool);
   return (
     <div id="toolbar">
       {s.kind === "page" && (
@@ -127,11 +254,28 @@ function Toolbar({ editor, tool, pickTool, bump, cells }: {
       )}
       {(s.kind === "page" && editor.mode === "draw") || s.kind === "cell" ? (
         <>
-          {CORE_PACK.map((spec) => (
-            <button key={spec.id} className={tool === spec.id ? "active" : ""} data-tool={spec.id}
-              onClick={() => pickTool(spec.id)}>{spec.name}</button>
+          {tools.map((spec, i) => (
+            <span key={spec.id} style={{ display: "contents" }}>
+              {i > 0 && spec.pack !== tools[i - 1].pack && <span className="sep" />}
+              <button className={tool === spec.id ? "active" : ""} data-tool={spec.id}
+                onClick={() => pickTool(spec.id)}>{spec.name}</button>
+            </span>
           ))}
+          {activeSpec?.renderer === "stamp" && (
+            <>
+              <span className="sep" />
+              <label>stamp
+                <select value={userStampId ?? ""} data-stamp-picker
+                  onChange={(e) => onPickUserStamp(e.target.value || null)}>
+                  <option value="">(dot)</option>
+                  {userStamps.map((st) => <option key={st.id} value={st.id}>{st.name}</option>)}
+                </select>
+              </label>
+              <button onClick={onNewStamp} data-new-stamp>＋ Stamp…</button>
+            </>
+          )}
           <span className="sep" />
+          <button onClick={onOpenPacks} data-packs>Packs…</button>
           <button onClick={() => editor.surface.page.undo()} title="Ctrl+Z">Undo</button>
           <button onClick={() => editor.surface.page.redo()} title="Ctrl+Shift+Z">Redo</button>
         </>

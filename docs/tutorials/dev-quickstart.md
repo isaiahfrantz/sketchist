@@ -25,9 +25,15 @@ pnpm dev:web     # GutterPen app: bookshelf + editor (http://localhost:5174)
 **Bookshelf** (`#/`): create books (title + first-page template), open, delete.
 **Editor** (`#/b/<bookId>`): page thumbnails + add/duplicate/remove pages; Template…
 applies a stock or saved user template; "Save as template" keeps the current page's
-cells for reuse. Tools 1–5 (or toolbar): Ink Pen, Pencil, Soft Brush, Eraser, Fill.
-Pen/mouse draw (pressure-driven); one finger pans, two pinch-zoom; wheel zooms at
-cursor; space/middle/alt-drag pans. Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y undo-redo.
+cells for reuse. Tools 1–9 + 0 (or toolbar): Ink Pen, Pencil, Pastel, Chalk, Flat
+Brush, Soft Brush, Airbrush, Eraser, Fill, Stamp — plus any tools from imported
+tool packs (Packs… button; `.gtoolkit` zip import/export). Pen/mouse draw
+(pressure-driven); one finger pans, two pinch-zoom; wheel zooms at cursor;
+space/middle/alt-drag pans. Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y undo-redo.
+**Stamp tool**: pick a user stamp in the toolbar picker or hit ＋ Stamp… to draw
+one on the 160px scratch canvas (auto-trimmed, saved to the library, survives
+reload). **Packs…**: export the core pack or import a `.gtoolkit` file —
+imported tools appear in the toolbar immediately.
 **Cells mode** (`C` or the ▦ button): click a cell to select (drag body = move,
 edge = resize rect/ellipse, handles = vertices on polygon/freehand), drag empty
 space = new freehand cell, Del removes, double-click opens the cell's own canvas

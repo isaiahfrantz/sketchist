@@ -6,7 +6,7 @@
  * env or the first existing Chromium-family binary (edge/brave/vivaldi/chrome).
  */
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -38,9 +38,13 @@ for (let i = 0; i < 60 && !up; i++) {
 if (!up) { console.error(`vite preview never came up on :${PORT}`); child.kill(); process.exit(1); }
 
 const specs = process.argv.slice(2);
+const here = path.dirname(fileURLToPath(import.meta.url));
+const allSpecs = readdirSync(here)
+  .filter((f) => f.endsWith(".mjs") && f !== "run.mjs" && !f.startsWith("debug"))
+  .sort();
 let failed = 0;
 try {
-  for (const spec of specs.length ? specs : ["m2-books-cells.mjs"]) {
+  for (const spec of specs.length ? specs : allSpecs) {
     const { runSpec } = await import(new URL(`./${spec}`, import.meta.url));
     await runSpec({ url });
   }
