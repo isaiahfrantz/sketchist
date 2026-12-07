@@ -1,4 +1,4 @@
-import type { Cell, CellShape, Pt } from "./types.js";
+import type { Cell, CellShape, CellTransform, Pt } from "./types.js";
 
 export const ELLIPSE_SEGMENTS = 48;
 
@@ -68,6 +68,26 @@ export function pageToCanvas(p: Pt, cell: Cell): Pt {
   const sx = p.x / t.scale, sy = p.y / t.scale;
   const cos = Math.cos(-t.rotation), sin = Math.sin(-t.rotation);
   return { x: sx * cos - sy * sin + t.x, y: sx * sin + sy * cos + t.y };
+}
+
+/**
+ * Rotate a cell's VIEW transform by `dAngle` radians about a page-space
+ * anchor: the canvas point currently shown at the anchor stays pinned there
+ * (same anchoring rule as the app's pinch-zoom helper). Scale is unchanged.
+ * Property: canvasToPage'(q) = anchor + R(dAngle)·(canvasToPage(q) − anchor)
+ * — the whole mapped canvas turns about the anchor.
+ */
+export function rotateCellView(cell: Cell, dAngle: number, anchor: Pt): CellTransform {
+  const t = cell.transform;
+  const p0 = pageToCanvas(anchor, cell); // canvas point currently at the anchor
+  const nr = t.rotation + dAngle;
+  const cos = Math.cos(-nr), sin = Math.sin(-nr);
+  return {
+    x: p0.x - (anchor.x * cos - anchor.y * sin) / t.scale,
+    y: p0.y - (anchor.x * sin + anchor.y * cos) / t.scale,
+    scale: t.scale,
+    rotation: nr,
+  };
 }
 
 /** Closest point on a polygon edge to p (for balloon tail attachment etc.). */

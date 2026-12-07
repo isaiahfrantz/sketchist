@@ -4,14 +4,14 @@
 
 **Working agreement:** every session that changes project state updates this file in the same commit and bumps *Last updated*. Claims here must be falsifiable (commit hash, test count, command). Re-run the gates below before trusting or repeating a claim.
 
-**Last updated:** 2026-12-06 (PST) / 12-07 (UTC) · HEAD carries M2–M5, M4 tail, vector undo, webtoon export, M7 desktop shell + SFTP, Linux web-test pass · previous HEAD `d6006c3` · no remote configured yet — plan: local git server + self-hosted CI runner, both on the user's NAS (see remaining #3 + DESIGN decision log).
+**Last updated:** 2026-12-07 (UTC) · HEAD carries M2–M5, M4 tail, vector undo, webtoon export, M7 desktop shell + SFTP, Linux web-test pass, M2 leftovers (cell view rotation + border width/color/nib UI) · previous HEAD `cafc706` · no remote configured yet — plan: local git server + self-hosted CI runner, both on the user's NAS (see remaining #3 + DESIGN decision log).
 
 ## Gates (re-verify in <1 min)
 ```bash
 cd ~/dev/gutterpen
-pnpm test          # expect: 150 passed (12 files — includes apps/desktop server/sftp tests)
+pnpm test          # expect: 153 passed (12 files — includes apps/desktop server/sftp tests)
 pnpm build         # expect: 6 packages/apps build Done (incl. apps/desktop)
-pnpm test:e2e      # expect: 113 PASS total, six specs (M2/M3/M4/M4b/M5/Storage)
+pnpm test:e2e      # expect: 124 PASS total, six specs (M2 36 + M3 22 + M4 18 + M4b 22 + M5 10 + Storage 16)
                    #         (needs pnpm build first; system Chromium-family browser)
 pnpm dev           # stylus-lab at http://localhost:5173
 pnpm dev:web       # GutterPen app (bookshelf + editor) at http://localhost:5174
@@ -81,6 +81,8 @@ pnpm dev:web       # GutterPen app (bookshelf + editor) at http://localhost:5174
   - Tooling: `scripts/probe-browsers.mjs` (capability export per browser), `scripts/smoke-headed.mjs` (headed smoke + screenshot).
   - **Containerized build proven**: `Dockerfile` (node:24-slim + corepack-resolved pnpm@12.15.0, electron binary download skipped) — `podman build` → image 484 MB → **150/150 unit tests + web build pass inside the image**; host OS gets no build libs/tools. pnpm itself needs no global install either: `corepack pnpm …` (or `corepack enable pnpm`) honors the repo pin.
 
+- **M2 leftovers closed (2026-12-07)** — cell view **rotation**: rotate handle above the selected cell (mouse/pen drag about the cell center, Shift snaps 15°) + touch two-finger twist composed with pinch-zoom; engine `rotateCellView(cell, Δ, anchor)` (pure, anchor-invariant `p' = a + R(Δ)(p − a)` — 3 unit tests); view state stays outside vector undo (tracked, like pan/zoom) but persists with the book. Border **width/color + calligraphy nib-angle** toolbar controls (model + renderer already supported them; vector-undoable via `commitVector`; style select got `data-cell-border-style`). E2E m2 +11 checks (25→36): controls update model + red render, color-edit undo/redo, nib radians conversion, handle drag ≈ +90° with the anchor/scale invariant (independent `unmap` oracle), border+rotation persist across reload.
+
 ## Remaining
 | # | Item | Milestone | Who/how |
 |---|---|---|---|
@@ -95,7 +97,7 @@ pnpm dev:web       # GutterPen app (bookshelf + editor) at http://localhost:5174
 | 9 | ~~M7 Electron + SFTP~~ ✅ done 2026-12-06 (apps/desktop: loopback server shell, preload bridge, SFTP storage kind, Save-to-disk dialog). Remaining: Pencil double-tap plugin (iOS-native, ships with M6), account/sync interface freeze (design task) | M7 tail | iOS decision (M6) / design |
 | 10 | WebGL2/tiled-upload render path **only if** device testing shows frame drops (measure, don't preempt) | M6 prep | stylus-lab/sandbox perf runs on tablets |
 
-M2 leftovers (small; fold into the M3 session if convenient): cell **rotation** gesture (data model ready, not gesture-bound); border **width/color** UI (styles exist, width/color fixed at defaults); duplicate-page copies cell vectors but not cell-canvas rasters (by design for now); cell canvases are full page-size (1600×2200 RGBA each) — memory policy is open question #2 and matters for the M6 WKWebView limit.
+M2 leftovers (small): duplicate-page copies cell vectors but not cell-canvas rasters (by design for now); cell canvases are full page-size (1600×2200 RGBA each) — memory policy is open question #2 and matters for the M6 WKWebView limit. (Cell rotation gesture + border width/color/nib UI landed 2026-12-07 — see Done.)
 
 M3 leftovers (small): smudge/blender + loaded-wash brushes not in the M3 row (deferred); `tileable` stamps are metadata-only (true repeating textures land with a later pass); pack stamp assets paint only when the pack declares `stamp.assetId` (no asset-browsing UI yet); core pack export has no assets (core.stamp starts as a dot until a user stamp is picked).
 
@@ -119,3 +121,4 @@ M4 leftovers: SFX stylized-text presets (style-registry generators); clipboard a
 - 2026-12-06 (vector undo) — gates re-run: **137 tests**, 5/5 builds Done, tsc clean; **E2E 111/111 checks** (M2 25 + M3 22 + M4 18 + M4b 22 + M5 8 + storage 16). New checks: freehand-cell undo/redo (m2), balloon-move undo/redo + raster-undo regression in draw mode (m4b) — all green first run.
 - 2026-12-06 (webtoon + M7 desktop) — gates re-run: **150 tests** (12 files; +13 desktop server/sftp), **6/6 builds** Done (apps/desktop added), tsc clean; **E2E 113/113 checks** (m5 now 10 with the webtoon strip checks). Desktop static server smoke-tested against the real `apps/web/dist`; `electron --version` verified (v45.6.1). GUI smoke of the Electron window itself pending a real desktop (no display here).
 - 2026-12-07 (UTC; Linux web-test pass) — E2E 113/113 on Edge 158 **and** Brave 157; headed Wayland smoke ✓ (real mouse input, OPFS restore pixel-identical, screenshot committed); Vivaldi probed via headed CDP (pipe-launch + native headless hang — harness quirk); Firefox snap unlaunchable under playwright (confinement) — both documented in the device matrix. Container: `podman build` (node:24-slim image, 484 MB) → 150/150 unit tests + web build pass **inside** the container. No code changes to the app itself this pass (test/tooling/docs only): Dockerfile, .dockerignore, scripts/, probes/, screenshot, matrix.
+- 2026-12-07 (UTC; M2 leftovers — rotation + border UI) — gates re-run: **153 tests** (12 files; +3 `rotateCellView`), **6/6 builds** Done, tsc clean; **E2E 124/124 checks** across six specs (m2 25→36). All green on the first full run (Edge, headless). New m2 checks: border width/color/nib controls (model + render + undo/redo + radians), rotate-handle drag ≈ +90° with anchor/scale invariant, border+rotation persistence across reload.

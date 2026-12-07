@@ -47,7 +47,10 @@ edge = resize rect/ellipse, handles = vertices on polygon/freehand), drag empty
 space = new freehand cell, Del removes, double-click opens the cell's own canvas
 (design §3.1: drawings compose back through the cell, clipped + transformed).
 With a cell selected, **alt-drag / alt-wheel** (touch: 1-finger / 2-finger pinch)
-pan/zoom the cell's view into its canvas; Escape deselects / returns to the page.
+pan/zoom the cell's view into its canvas; the **rotate handle** above the cell
+(mouse/pen drag about the cell center, Shift snaps 15°; touch: two-finger twist)
+turns that view; the toolbar exposes border width/color (+ calligraphy nib
+angle) for the selection; Escape deselects / returns to the page.
 **Drawings menu** (side panel): every page and cell canvas — open any one.
 **Select mode** (`S` or the ▭ button): drag a rect, then Ctrl+C / Ctrl+X /
 Ctrl+V — copy or cut the region and paste it into **any drawing** (another

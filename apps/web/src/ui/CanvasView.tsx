@@ -12,13 +12,13 @@
 import { useEffect, useRef, useState } from "react";
 import {
   shapeBounds, withMovedVertex, withResizedBox, pointInShape, newCellId, makeCell,
-  cellDocId, PagePersistence, pageToCanvas, wrapText,
+  cellDocId, PagePersistence, pageToCanvas, rotateCellView, wrapText,
   type Cell, type CellTransform, type StylusSample, type TopObject,
 } from "@gutterpen/engine";
 import { PAGE_W, PAGE_H, type BookEditor } from "../lib/editor";
 import { clipboard } from "../lib/clipboard";
 import {
-  drawFrame, hitTestCells, nearCellEdge, screenToPage,
+  drawFrame, hitTestCells, nearCellEdge, screenToPage, cellRotateHandlePos,
   hitTestTopObjects, resizeBalloonCorner, rotateBalloonTo, type ViewTransform,
 } from "../lib/compositor";
 import { exportPagePngBytes, exportBookCbzBytes, exportBookPdfBytes, exportBookWebtoonBytes } from "../lib/exporter";
@@ -235,10 +235,12 @@ export function CanvasView({ editor, requestRerender }: Props) {
     let vecBefore: { pageId: string; cells: unknown[]; objects: unknown[] } | null = null;
 
     // --- cell VIEW transform gestures (cells mode + selected cell) ---
-    // Pan/zoom the window a cell shows into its own canvas (DESIGN §3.1).
-    // Desktop: alt-drag pans, alt-wheel zooms. Touch: 1 finger pans, 2 pinch-zooms.
+    // Pan/zoom/rotate the window a cell shows into its own canvas (DESIGN §3.1).
+    // Desktop: alt-drag pans, alt-wheel zooms, rotate-handle drag turns (Shift
+    // snaps 15°). Touch: 1 finger pans, 2-finger pinch zooms + twists.
     let cellPan: { cellId: string; x: number; y: number; orig: CellTransform } | null = null;
-    let cellPinch: { cellId: string; dist: number; scale: number; orig: CellTransform } | null = null;
+    let cellPinch: { cellId: string; dist: number; angle0: number; scale: number; orig: CellTransform } | null = null;
+    let cellRotate: { cellId: string; angle0: number; orig: CellTransform; cp: { x: number; y: number } } | null = null;
     let cellSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
     function selectedCellForGesture(): Cell | null {
@@ -290,7 +292,11 @@ export function CanvasView({ editor, requestRerender }: Props) {
           if (drawPointer !== null) { surface().page.endStroke(); drawPointer = null; }
           const [a, b] = [...touches.values()];
           if (sel) {
-            cellPinch = { cellId: sel.id, dist: Math.hypot(a.x - b.x, a.y - b.y), scale: sel.transform.scale, orig: { ...sel.transform } };
+            cellPinch = {
+              cellId: sel.id, dist: Math.hypot(a.x - b.x, a.y - b.y),
+              angle0: Math.atan2(b.y - a.y, b.x - a.x),
+              scale: sel.transform.scale, orig: { ...sel.transform },
+            };
           } else {
             pinch = { dist: Math.hypot(a.x - b.x, a.y - b.y), scale: view.scale, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 };
           }
@@ -351,6 +357,22 @@ export function CanvasView({ editor, requestRerender }: Props) {
       }
       // cells designer mode
       const p = pagePoint(e);
+      // rotate handle on the selected cell: drag turns the cell VIEW about its
+      // center (checked before the shape hit-test so it wins over move/resize)
+      const selForRotate = selectedCellForGesture();
+      if (selForRotate) {
+        const hp = cellRotateHandlePos(selForRotate, view.scale);
+        if (Math.hypot(hp.x - p.x, hp.y - p.y) <= 14 / view.scale) {
+          const b = shapeBounds(selForRotate.shape);
+          const cp = { x: b.x + b.w / 2, y: b.y + b.h / 2 };
+          cellRotate = {
+            cellId: selForRotate.id, cp,
+            angle0: Math.atan2(p.y - cp.y, p.x - cp.x),
+            orig: { ...selForRotate.transform },
+          };
+          return;
+        }
+      }
       vecBefore = { pageId: s.pageId, ...editor.snapshotScene(s.pageId) };
       const cells = editor.cellsOf(s.pageId);
       const hit = hitTestCells(cells, p, view.scale, editor.selectedCellId);
@@ -394,7 +416,14 @@ export function CanvasView({ editor, requestRerender }: Props) {
       const [a, b] = [...touches.values()];
       const dist = Math.hypot(a.x - b.x, a.y - b.y);
       const ns = Math.max(0.05, Math.min(8, (cellPinch.scale * dist) / cellPinch.dist));
-      setCellTransform(cellPinch.cellId, zoomCellTransform({ ...cell, transform: cellPinch.orig }, ns));
+      const zoomed = zoomCellTransform({ ...cell, transform: cellPinch.orig }, ns);
+      // twist: rotate the view about the cell center (seam-safe angle delta)
+      let d = Math.atan2(b.y - a.y, b.x - a.x) - cellPinch.angle0;
+      d = Math.atan2(Math.sin(d), Math.cos(d));
+      if (!d) { setCellTransform(cellPinch.cellId, zoomed); return; }
+      const bt = shapeBounds(cell.shape);
+      setCellTransform(cellPinch.cellId,
+        rotateCellView({ ...cell, transform: zoomed }, d, { x: bt.x + bt.w / 2, y: bt.y + bt.h / 2 }));
     }
 
     const onMove = (e: PointerEvent) => {
@@ -411,6 +440,18 @@ export function CanvasView({ editor, requestRerender }: Props) {
         if (touches.size === 2 && pinch) {
           applyPinch(e);
         }
+        return;
+      }
+      if (cellRotate) {
+        const s = surface();
+        const cell = editor.cellsOf(s.pageId).find((c) => c.id === cellRotate!.cellId);
+        if (!cell) return;
+        const pt = pagePoint(e);
+        let d = Math.atan2(pt.y - cellRotate.cp.y, pt.x - cellRotate.cp.x) - cellRotate.angle0;
+        if (e.shiftKey) { const step = Math.PI / 12; d = Math.round(d / step) * step; } // 15° snap
+        // always rotate from the gesture-start transform (no drift while dragging)
+        setCellTransform(cellRotate.cellId,
+          rotateCellView({ ...cell, transform: cellRotate.orig }, d, cellRotate.cp));
         return;
       }
       if (cellPan) { applyCellPan(e); return; }
@@ -511,6 +552,7 @@ export function CanvasView({ editor, requestRerender }: Props) {
         cellPan = null; cellPinch = null;
         scheduleCellSave();
       }
+      if (cellRotate) { cellRotate = null; scheduleCellSave(); }
 
       if (objDrag) {
         objDrag = null;
@@ -619,6 +661,13 @@ export function CanvasView({ editor, requestRerender }: Props) {
       exportBookWebtoonBytes: () => exportBookWebtoonBytes(editor),
       forceFullRedraw: (docId: string) => fullyBlitted.delete(docId ?? editor.activeDocId),
       screenToPage: (sx: number, sy: number) => screenToPage(view, sx, sy),
+      /** page-space position of the selected cell's rotate handle (cells mode) */
+      cellRotateHandle: () => {
+        const s = surface();
+        if (s.kind !== "page" || !editor.selectedCellId) return null;
+        const c = editor.cellsOf(s.pageId).find((x) => x.id === editor.selectedCellId);
+        return c ? cellRotateHandlePos(c, view.scale) : null;
+      },
     };
 
     return () => {

@@ -140,7 +140,7 @@ export function paintPageChrome(ctx: CanvasRenderingContext2D, opts: {
   const { cells, viewScale } = opts;
   if (opts.selectedCellId) {
     const c = cells.find((x) => x.id === opts.selectedCellId);
-    if (c) drawSelection(ctx, c);
+    if (c) drawSelection(ctx, c, viewScale);
   }
   if (opts.designVertex) {
     const c = cells.find((x) => x.id === opts.designVertex!.cellId);
@@ -222,13 +222,32 @@ export function drawFrame(opts: {
   ctx.strokeRect(view.ox - 0.5, view.oy - 0.5, pageW * view.scale + 1, pageH * view.scale + 1);
 }
 
-function drawSelection(ctx: CanvasRenderingContext2D, cell: Cell) {
+/** Rotate handle for the selected cell: above the top-center of its bounds (page space). */
+export function cellRotateHandlePos(cell: Cell, viewScale: number): Pt {
+  const b = shapeBounds(cell.shape);
+  return { x: b.x + b.w / 2, y: b.y - 36 / viewScale };
+}
+
+function drawSelection(ctx: CanvasRenderingContext2D, cell: Cell, viewScale: number) {
   ctx.save();
   ctx.strokeStyle = "#3a86ff";
   ctx.lineWidth = Math.max(1.5, cell.border.width * 0.4);
   ctx.setLineDash([8, 6]);
   pathFromPoly(ctx, shapePolygon(cell.shape));
   ctx.stroke();
+  // rotate handle: drag turns the cell VIEW about its center (DESIGN §3.1)
+  const b = shapeBounds(cell.shape);
+  const hp = cellRotateHandlePos(cell, viewScale);
+  ctx.setLineDash([]);
+  ctx.lineWidth = Math.max(1, 1.5 / viewScale);
+  ctx.beginPath();
+  ctx.moveTo(b.x + b.w / 2, b.y);
+  ctx.lineTo(hp.x, hp.y);
+  ctx.stroke();
+  ctx.fillStyle = "#3a86ff";
+  ctx.beginPath();
+  ctx.arc(hp.x, hp.y, 7 / viewScale, 0, Math.PI * 2);
+  ctx.fill();
   ctx.restore();
 }
 

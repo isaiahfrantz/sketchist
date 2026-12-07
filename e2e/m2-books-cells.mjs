@@ -1,6 +1,7 @@
 /**
  * M2 E2E — bookshelf → book → page draw → clip-to-cells → cell designer →
- * cell view transform → cell canvas edit → composite back → persistence.
+ * cell view transform (+ rotation handle) → cell canvas edit → composite
+ * back → border width/color UI → persistence.
  *
  * Coordinate conventions: all points below are CANVAS-LOCAL px (#view fills
  * #canvasWrap; client = canvas rect + local). The initial viewport is
@@ -106,6 +107,44 @@ export async function runSpec({ url }) {
       const r = document.getElementById("view").getBoundingClientRect();
       return [r.left, r.top];
     });
+    const cellsJson = () => page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      return JSON.parse(JSON.stringify(ed.cellsOf(ed.activePageId)));
+    });
+    /** pointer drag through canvas-local points (mouse); optional Shift for snapping */
+    const dragMouse = (pts, shift = false) => page.evaluate(([pts, shift]) => {
+      const canvas = document.getElementById("view");
+      const rect = canvas.getBoundingClientRect();
+      const ev = (type, i, last) => new PointerEvent(type, {
+        pointerId: 31, pointerType: "mouse", isPrimary: true, button: 0,
+        buttons: last ? 0 : 1, pressure: 0, shiftKey: shift,
+        clientX: rect.left + pts[i][0], clientY: rect.top + pts[i][1],
+        bubbles: true, cancelable: true,
+      });
+      canvas.dispatchEvent(ev("pointerdown", 0, false));
+      for (let i = 1; i < pts.length; i++) canvas.dispatchEvent(ev("pointermove", i, i === pts.length - 1));
+      canvas.dispatchEvent(ev("pointerup", pts.length - 1, true));
+    }, [pts, shift]);
+    /** screen position of the selected cell's rotate handle (null when none) */
+    const handleScreen = () => page.evaluate(() => {
+      const h = window.__gpen.cellRotateHandle?.();
+      if (!h) return null;
+      const v = window.__gpen.view;
+      return [v.ox + h.x * v.scale, v.oy + h.y * v.scale];
+    });
+    /** count clearly-red pixels in a canvas-local region (border-color check) */
+    const redPixels = (x0, y0, x1, y1) => page.evaluate(([x0, y0, x1, y1]) => {
+      const canvas = document.getElementById("view");
+      const dpr = window.devicePixelRatio || 1;
+      const img = canvas.getContext("2d").getImageData(
+        Math.round(x0 * dpr), Math.round(y0 * dpr),
+        Math.round((x1 - x0) * dpr), Math.round((y1 - y0) * dpr),
+      ).data;
+      let n = 0;
+      for (let i = 0; i < img.length; i += 4)
+        if (img[i] > 150 && img[i + 1] < 110 && img[i + 2] < 110) n++;
+      return n;
+    }, [x0, y0, x1, y1]);
 
     // ---------- 1. bookshelf -> new book ----------
     check("bookshelf renders", (await page.textContent("#shelf h1")) === "GutterPen");
@@ -281,6 +320,87 @@ export async function runSpec({ url }) {
       `${JSON.stringify(tAfter)} vs ${JSON.stringify(t2)}`);
     const inkA3 = await ink(100, 100, 190, 175);
     check("page ink still intact after all edits", inkA3 === inkA1, `${inkA1} -> ${inkA3}`);
+
+    // ---------- 8b. M2 leftovers: border width/color UI + cell view ROTATION ----------
+    await clickButton("Cells");
+    await tap(...S(400, 400)); // the reload cleared the selection — re-select the template cell
+    // border width + color controls update the model (separate undo steps: >800ms apart)
+    await page.fill("[data-cell-border-width]", "14");
+    await page.waitForTimeout(900); // end the vector-undo merge window
+    await page.evaluate(() => {
+      const el = document.querySelector("[data-cell-border-color]");
+      const set = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+      set.call(el, "#ff0000");
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const borderNow = (await cellsJson())[0].border;
+    check("border width + color controls update the cell",
+      borderNow.width === 14 && borderNow.color.r === 255 && borderNow.color.g === 0 && borderNow.color.b === 0,
+      JSON.stringify(borderNow));
+    await frame();
+    const redTop = await redPixels(100, 58, 500, 76); // band along the cell's top border
+    check("red border renders", redTop > 20, `got ${redTop}`);
+    // undo reverts the color edit only (width was committed as its own step)
+    await page.evaluate(() => document.activeElement?.blur?.());
+    await page.keyboard.press("Control+z");
+    await page.waitForTimeout(250);
+    const borderUndo = (await cellsJson())[0].border;
+    check("Ctrl+Z undoes the border color edit (width kept)",
+      borderUndo.width === 14 && borderUndo.color.r === 16,
+      JSON.stringify(borderUndo));
+    await page.keyboard.press("Control+Shift+z");
+    await page.waitForTimeout(250);
+    check("Ctrl+Shift+Z redoes it", (await cellsJson())[0].border.color.r === 255);
+    // calligraphy style exposes the nib-angle control (degrees UI -> radians model)
+    await page.selectOption("[data-cell-border-style]", "calligraphy");
+    check("calligraphy style exposes the nib-angle control", await page.isVisible("[data-cell-nib-angle]"));
+    await page.evaluate(() => {
+      const el = document.querySelector("[data-cell-nib-angle]");
+      const set = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+      set.call(el, "90");
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const nibNow = (await cellsJson())[0].border.nibAngle;
+    check("nib angle control sets radians", nibNow !== undefined && Math.abs(nibNow - Math.PI / 2) < 0.01,
+      String(nibNow));
+    // rotate handle: drag turns the cell VIEW about its center (~+90° here)
+    const t3 = await cellTransform();
+    const hp = await handleScreen();
+    check("rotate handle visible for the selected cell", !!hp);
+    if (hp) {
+      const cps = S(cp[0], cp[1]); // screen position of the cell center
+      const mid = [cps[0] - (hp[1] - cps[1]) * 0.6, cps[1] + (hp[1] - cps[1]) * 0.5];
+      const end = [cps[0] - (hp[1] - cps[1]), cps[1] + (hp[0] - cps[0])]; // +90° about the center
+      await dragMouse([hp, mid, end]);
+      const t4 = await cellTransform();
+      check("rotate-handle drag turns the cell view ~+90°",
+        Math.abs(t4.rotation - t3.rotation - Math.PI / 2) < 0.15,
+        `Δ=${(t4.rotation - t3.rotation).toFixed(3)}`);
+      // the canvas point shown at the cell center must stay there (anchor invariant)
+      const p0 = unmap(cp, t3), p1 = unmap(cp, t4);
+      check("rotation keeps the cell center anchored and the scale",
+        Math.abs(t4.scale - t3.scale) < 0.01 &&
+        Math.abs(p1[0] - p0[0]) < 0.5 && Math.abs(p1[1] - p0[1]) < 0.5,
+        JSON.stringify({ p0, p1, s3: t3.scale, s4: t4.scale }));
+    } else {
+      check("rotate-handle drag turns the cell view ~+90°", false, "no handle");
+      check("rotation keeps the cell center anchored and the scale", false, "no handle");
+    }
+    // border + rotation persist through reload
+    await page.evaluate(() => window.__gpen.editor.saveAll());
+    await page.waitForTimeout(300);
+    await page.reload();
+    await page.waitForSelector("#editor");
+    await page.waitForFunction(() => !!window.__gpen);
+    const cellsR = await cellsJson();
+    const bR = cellsR[0].border, tR = cellsR[0].transform;
+    check("border width/color/style/nib persist through reload",
+      bR.width === 14 && bR.color.r === 255 && bR.style === "calligraphy" &&
+      Math.abs((bR.nibAngle ?? 0) - Math.PI / 2) < 0.01,
+      JSON.stringify(bR));
+    check("cell view rotation persists through reload",
+      Math.abs(tR.rotation - (t3.rotation + Math.PI / 2)) < 0.15 && Math.abs(tR.scale - t3.scale) < 0.01,
+      `${JSON.stringify(tR)} vs Δ+π/2 from ${JSON.stringify(t3)}`);
 
     // ---------- 9. drawings menu lists pages + cell canvases ----------
     const drawings = await page.evaluate(() =>

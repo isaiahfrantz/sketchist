@@ -444,6 +444,17 @@ function Toolbar({ editor, tool, pickTool, bump, cells, tools, userStamps, userS
   const s = editor.surface;
   const selected = cells.find((c) => c.id === editor.selectedCellId);
   const activeSpec = tools.find((t) => t.id === tool);
+  /** Patch the selected cell's border (width/color/nib) — one undo step per gesture. */
+  const updateBorder = (patch: Partial<Cell["border"]>) => {
+    if (!selected) return;
+    const before = editor.snapshotScene(s.pageId);
+    const next = cells.map((c) => c.id === selected.id
+      ? { ...c, border: { ...c.border, ...patch } } : c);
+    editor.setCells(s.pageId, next);
+    editor.commitVector(s.pageId, "cells", before,
+      { cells: editor.cellsOf(s.pageId), objects: editor.objectsOf(s.pageId) });
+    void editor.saveBook(); bump();
+  };
   return (
     <div id="toolbar">
       {s.kind === "page" && (
@@ -495,14 +506,14 @@ function Toolbar({ editor, tool, pickTool, bump, cells, tools, userStamps, userS
       ) : (
         <>
           <span style={{ color: "#7d8694" }}>
-            {selected ? "drag body=move · edge=resize · handles=vertices · alt-drag/wheel=cell view · dbl-click=open · Del=remove"
+            {selected ? "drag body=move · edge=resize · handles=vertices · rotate handle=turn view · alt-drag/wheel=cell view · dbl-click=open · Del=remove"
               : "click a cell · drag empty space = new freehand cell"}
           </span>
           {selected && (
             <>
               <span className="sep" />
               <label>border
-                <select value={selected.border.style} onChange={(e) => {
+                <select data-cell-border-style value={selected.border.style} onChange={(e) => {
                   const before = editor.snapshotScene(s.pageId);
                   const next = cells.map((c) => c.id === selected.id
                     ? { ...c, border: { ...c.border, style: e.target.value as Cell["border"]["style"] } } : c);
@@ -514,6 +525,21 @@ function Toolbar({ editor, tool, pickTool, bump, cells, tools, userStamps, userS
                   {["solid", "calligraphy", "jagged", "dashed", "none"].map((x) => <option key={x}>{x}</option>)}
                 </select>
               </label>
+              <label>width
+                <input type="number" data-cell-border-width min={1} max={48} value={selected.border.width}
+                  onChange={(e) => updateBorder({ width: Math.max(1, Math.min(48, Number(e.target.value) || 1)) })} />
+              </label>
+              <label>color
+                <input type="color" data-cell-border-color value={rgbHex(selected.border.color)}
+                  onChange={(e) => updateBorder({ color: hexRgb(e.target.value) })} />
+              </label>
+              {selected.border.style === "calligraphy" && (
+                <label>nib
+                  <input type="range" data-cell-nib-angle min={0} max={180}
+                    value={Math.round(((selected.border.nibAngle ?? Math.PI / 4) * 180) / Math.PI)}
+                    onChange={(e) => updateBorder({ nibAngle: (Number(e.target.value) * Math.PI) / 180 })} />
+                </label>
+              )}
               <label>clip
                 <input type="checkbox" checked={selected.clipOverlying} onChange={(e) => {
                   const before = editor.snapshotScene(s.pageId);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   shapePolygon, pointInPolygon, pointInShape, shapeBounds, canvasToPage, pageToCanvas,
-  nearestPointOnPolygon, withMovedVertex, borderPolylines, TEMPLATES, getTemplate,
+  nearestPointOnPolygon, withMovedVertex, borderPolylines, rotateCellView, TEMPLATES, getTemplate,
   defaultBorder, identityTransform, makeCell, newCellId,
   LibraryStore, MemoryStore, pageDocId,
   type Cell, type CellShape,
@@ -50,6 +50,45 @@ describe("cell geometry", () => {
     const moved = withMovedVertex(poly, 0, { x: 5, y: 5 });
     expect(poly.points[0]).toEqual({ x: 0, y: 0 });
     expect(moved.points[0]).toEqual({ x: 5, y: 5 });
+  });
+});
+
+describe("cell view rotation", () => {
+  const anchor = { x: 50, y: 50 };
+  it("adds to rotation, keeps scale, and pins the anchor's canvas point", () => {
+    const base: Cell = makeCell("c", rect(0, 0, 100, 100),
+      { transform: { x: 0, y: 0, scale: 1, rotation: 0 } });
+    const t = rotateCellView(base, Math.PI / 2, anchor);
+    expect(t.rotation).toBeCloseTo(Math.PI / 2, 9);
+    expect(t.scale).toBe(1);
+    // the canvas point that was shown at the anchor stays shown at the anchor
+    const p0 = pageToCanvas(anchor, base);
+    const back = canvasToPage(p0, { ...base, transform: t });
+    expect(back.x).toBeCloseTo(anchor.x, 9);
+    expect(back.y).toBeCloseTo(anchor.y, 9);
+  });
+  it("turns the mapped canvas about the anchor: p' = a + R(d)·(p − a)", () => {
+    const d = 0.7;
+    const base: Cell = makeCell("c", rect(0, 0, 10, 10),
+      { transform: { x: 30, y: 40, scale: 1.7, rotation: 0.6 } });
+    const rot: Cell = { ...base, transform: rotateCellView(base, d, anchor) };
+    const cos = Math.cos(d), sin = Math.sin(d);
+    for (const q of [{ x: 123, y: 456 }, { x: -40, y: 200 }, { x: 10, y: 10 }]) {
+      const p = canvasToPage(q, base);
+      const pr = canvasToPage(q, rot);
+      expect(pr.x).toBeCloseTo(anchor.x + (p.x - anchor.x) * cos - (p.y - anchor.y) * sin, 6);
+      expect(pr.y).toBeCloseTo(anchor.y + (p.x - anchor.x) * sin + (p.y - anchor.y) * cos, 6);
+    }
+  });
+  it("rotate +Δ then −Δ restores the transform", () => {
+    const base: Cell = makeCell("c", rect(0, 0, 10, 10),
+      { transform: { x: 30, y: 40, scale: 1.7, rotation: 0.6 } });
+    const t1 = rotateCellView(base, 0.9, anchor);
+    const t2 = rotateCellView({ ...base, transform: t1 }, -0.9, anchor);
+    expect(t2.x).toBeCloseTo(base.transform.x, 9);
+    expect(t2.y).toBeCloseTo(base.transform.y, 9);
+    expect(t2.rotation).toBeCloseTo(base.transform.rotation, 9);
+    expect(t2.scale).toBeCloseTo(base.transform.scale, 9);
   });
 });
 
