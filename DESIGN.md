@@ -226,6 +226,59 @@ Sync rules: last-write-wins per page with conflict snapshots kept (no silent dat
 
 **Explicit non-goals for v1** (to keep scope honest): animation, real-time multi-user co-editing, 3D/poseable references, halftone/screen-tone engine (strong v2 candidate — it's the classic comic need; design layers so it can be added), story/dialogue management scripts, OCR lettering.
 
+### 6.26 Portrait tablet UI — M6 design spec (audited 2026-12-07)
+
+The current web shell (`apps/web/index.html` CSS + UI components) audited against the **platform-design-skills** rule packs (Apple HIG → `ipados`, Material 3 → `android`, WCAG 2.2/web → `web`; installed at `~/.claude/skills/`). Rule IDs cite those packs. The M6 Capacitor builds must meet this spec; the browser stays the dev/test target (AGENTS #5) — every change below is web tech, no native-shell-specific code.
+
+**Audit — current state vs rules** (verified 2026-12-07 @ `47e40b5`):
+
+| # | Current state | Rule | Verdict |
+|---|---|---|---|
+| 1 | viewport meta: `maximum-scale=1, user-scalable=no` | web 2.6: never — breaks pinch-zoom (WCAG 1.4.4) | ✗ CRITICAL |
+| 2 | no `viewport-fit=cover`, zero `env(safe-area-inset-*)` | ipados 1.5; android R3.6/3.7 (edge-to-edge) | ✗ CRITICAL — toolbar sits under the iPad home indicator / Android gesture bar |
+| 3 | buttons ≈32px tall (6px pad + 13px font); drawings buttons ≈25px; book ✕ ≈22×19px | ipados HIG 44pt; android R6.5 (48dp); web 2.5 (44px; 24px AA floor); DESIGN §6 item 20 | ✗ CRITICAL |
+| 4 | book delete ✕ is `opacity:0` until `:hover` | web 9.4 (no hover-only); ipados 9.3 (hover never sole cue) | ✗ CRITICAL — unreachable on touch |
+| 5 | multitasking never enabled/tested; fixed 170px `#side`; zero `@media` queries | ipados §2 CRITICAL ("never opt out"), 1.1 (never hardcode), anti-patterns | ✗ CRITICAL |
+| 6 | `#topbar` 40px with 8+ items, no overflow handling | ipados 1.3 (744–834pt portrait widths); web 2.4 | ✗ HIGH — cramped/clipped on iPad portrait |
+| 7 | fixed-px typography (no rem); inputs 13px | ipados 9.2 (Dynamic Type); android R6.9; iOS auto-zooms focused inputs <16px | ✗ HIGH |
+| 8 | active tool/mode = background color only | android R6.8 (never color-only) | ✗ HIGH |
+| 9 | canvas has no accessibility description | DESIGN §6 item 20; ipados 9.1 | ✗ MEDIUM (backlog hook) |
+| 10 | `#view` has `touch-action:none` | web 9.1 (canvas/map: disable browser gestures) | ✓ |
+| 11 | Ctrl **and** Cmd shortcuts (1–0 tools, Ctrl+Z/Y/S/C/X/V, C/L/S modes, Del, Esc); no system-shortcut conflicts | ipados keyboard checklist | ✓ |
+| 12 | pressure + tilt plumbed through; Scribble works (standard inputs, unblocked); Pencil double-tap already tracked as M6 tail | ipados 6.3 / 6.1 / 6.2 | ✓ / ◐ |
+| 13 | bookshelf grid `auto-fill minmax(160px,1fr)`; `body overflow:hidden` | web 2.7 (reflow at 320px, no horizontal scroll) | ✓ |
+| 14 | modals are centered floating panels (max-w 520, 82vh, scrollable) | ipados anti-pattern: popovers ≠ full-screen sheets | ✓ |
+| 15 | contrast: `#7d8694` on `#14171c` ≈ 4.9:1; body text high | android R6.7 (4.5:1) | ✓ (11px labels still small) |
+
+**Target spec** (portrait-first, tablets 744–1366pt; content-based breakpoints per web 2.4 / android 3.1 size classes):
+
+1. **Viewport & safe areas** — `width=device-width, initial-scale=1, viewport-fit=cover`; drop `maximum-scale`/`user-scalable` **only after** form controls go 16px (removes the iOS focus auto-zoom that motivated the hack). `#topbar` gets `padding-top: env(safe-area-inset-top)`; `#toolbar` `padding-bottom: env(safe-area-inset-bottom)`; horizontal insets in landscape. Canvas keeps `touch-action:none` so pinch/pan stay app-owned (already true). Capacitor: status bar + edge-to-edge configured per platform (android R3.6).
+2. **Touch targets** — ≥44×44 CSS px on every toolbar/topbar/modal/thumbnail control (48dp on Android, R6.5); ≥24px spacing between targets (web 2.5); enlarge hit area via padding or `::after` without changing visual size.
+3. **Layout breakpoints** — ≥64rem: current desktop layout, side panel open. 48–64rem (iPad portrait 744–834pt, Android tablet portrait): side panel **collapsed by default**, toggle opens it as an overlay; toolbar horizontal scroll (existing). <48rem: phone — bookshelf only / degraded editor, no v1 polish, never horizontal-scroll (web 2.7).
+4. **Topbar** — below 64rem collapse secondary page ops (Duplicate / Template… / Save as template / − Remove page) into an overflow menu; keep ← Library, title (ellipsis ✓), Export…, status.
+5. **Typography** — rem-based sizes so OS text scaling works (ipados 9.2 Dynamic Type; android R6.9 bold text); form inputs ≥16px on touch; 11px labels → ≥12px on coarse pointers.
+6. **Non-color state cues** — active tool/mode gets a marker (inset ring + weight, or a dot) in addition to the background color (android R6.8).
+7. **Touch-only delete** — `@media (pointer: coarse)` → book ✕ always visible (or long-press menu); never hover-only (web 9.4).
+8. **Multitasking** — enable Split View / Slide Over / Stage Manager in the Capacitor iOS build; fluid layout (no fixed widths); verify at 1/3, 1/2, 2/3 + Slide Over compact (ipados §2 + checklist). Never full-screen-only.
+9. **Orientation** — both supported (ipados 1.6); side-panel default adapts per orientation; canvas ResizeObserver already handles resizes; verify 744×1133 / 820×1180 / 834×1194 portrait + 1024–1366 landscape + one Android tablet.
+10. **Pencil** — double-tap → tool switch (ipados 6.2; already the M6 tail item); hover brush preview optional M6+ (6.4); pressure/tilt ✓ existing.
+11. **Accessibility** — VoiceOver/TalkBack labels on icon-only buttons; canvas `role="img"` + page-description hook (§6 item 20); `:focus-visible` parity with hover (web 9.3); reduced-motion trivially satisfied (no animations today).
+12. **No scope creep** — no phone-first redesign, no PencilKit (the custom engine is the product), no native chrome duplication (AGENTS #5).
+
+**M6 acceptance checklist** (mirrors into `docs/testing/device-matrix.md` when M6 runs):
+
+- [ ] pinch-zoom enabled on bookshelf/modals; canvas gestures unaffected
+- [ ] no chrome under the home indicator / gesture bar, portrait + landscape
+- [ ] all primary controls measure ≥44px hit area
+- [ ] book delete reachable without hover
+- [ ] side panel collapsed on iPad portrait; toggle works; nothing clipped
+- [ ] Split View 1/2 + Slide Over: layout adapts, drawing still works
+- [ ] both orientations × the reference devices above
+- [ ] OS larger/bold text doesn't break the chrome
+- [ ] iPad keyboard Cmd shortcuts work; no system conflicts
+- [ ] Pencil double-tap switches tools
+- [ ] 60 fps drawing at typical page size on a mid-tier iPad (§6 item 18 budget)
+
 ---
 
 ## 7. Testing & quality (kept current per AGENTS.md)
@@ -262,7 +315,7 @@ Recorded device traces from the iPad (M6) get committed as regression fixtures.
 - **M3 — Toolset:** ✅ complete 2026-12-06 — full core pack (10 tools: pen/pencil/soft brush/eraser/fill + **Pastel, Chalk, Flat Brush, Airbrush, Stamp**), three new deterministic software dab renderers (spray/ribbon/stamp-image), declarative **tool-pack format** (validated manifest → ToolSpec, `ToolRegistry`, `.gtoolkit` zip import/export via fflate — third-party packs need no JS), **stamp maker** (scratch-canvas editor → auto-trim → PNG + meta via `StampStore`, picker wired to the stamp tool), pack import adds working tools to the toolbar. Verified: 98 unit tests (22 new) + 22-check E2E (`pnpm test:e2e` runs the M2 + M3 specs, 45 checks total).
 - **M4 — Lettering:** ✅ complete 2026-12-06 — letter mode (`L`): balloons (ellipse; opaque/**transparent** fill; border+lettering; **fill/border color controls**) and text objects; **tails** (pointed/rounded/thought/shout, deterministic geometry, draggable anchor); lettering styles (size/color/bold/all-caps/align/auto-fit/outline) + **style presets** (Plain/Inked/SFX/Outline — pure generators per §3.2 "preset generators fed from the same style registry"); selection + move + corner-resize + rotate + tail-anchor manipulation; **inline text editing** (double-click → textarea overlay); **contain-in-cell** clip; **clipboard across drawings** (select-mode rect: Ctrl+C/X/V raster copy/cut/paste into any page or cell canvas; object clipboard page→page with fresh ids); Ctrl+S save. Verified: 137 unit tests + 34-check E2E (M4 18 + M4b 16). Deferred (HANDOVER): flip H/V (visually inert for symmetric balloon shapes), auto-balance niceties (re-wrap-on-resize already satisfied by draw-time auto-fit), raster-paste undo.
 - **M5 — Output & storage:** ✅ export + storage providers complete 2026-12-06 — **PNG page / CBZ book / PDF book / webtoon vertical strip** exports (dpi presets 72/150/300, JPEG quality presets, §6.15 strip) + **storage systems** (`#/storage` setup page): unlimited configurations of local disk (default; OPFS, optional real Documents folder via File System Access API), WebDAV (full client, tested against a real server), Google Drive (OAuth client-ID config + drive.file scope; connect flow wired), iCloud (iOS-gated, ships with M6). External systems ask for the target directory (default `gutterpen`), test-connection creates it; export dialog + full backup have a destination dropdown, an add-storage link, and email/share-as-zip (Web Share, download fallback). Verified: 129 unit tests + 16-check storage E2E (CBZ/backup asserted server-side on a live test WebDAV server). ⏳ remaining: real-GDrive-credentials validation (needs a Google OAuth client), iCloud + mobile GDrive auto-suggest (M6), share/reader view (hosting decision). DESIGN §5.
-- **M6 — Mobile:** Capacitor Android → iPad via rented Mac + TestFlight; stylus-lab on real devices; device matrix green.
+- **M6 — Mobile:** Capacitor Android → iPad via rented Mac + TestFlight; stylus-lab on real devices; device matrix green. **UI spec ready: §6.26** — portrait-tablet audit vs platform-design-skills (ipados/android/web packs) + target layout + acceptance checklist (2026-12-07).
 - **M7 — Desktop + server-ready:** ✅ shell + SFTP complete 2026-12-06 — `apps/desktop` (Electron 45): loopback static server serving the built web app (normal browser behavior: OPFS, fetch — no UI duplication), context-isolated preload bridge (SFTP test/write + native Save-as… dialog), **SFTP storage kind** (desktop-only; ssh2 with an injectable connector — logic unit-tested without a server; `GPEN_DEV_URL` for vite HMR dev). ⏳ remaining: Pencil double-tap plugin (iOS-native — ships with M6), account/sync interface freeze (design task). DESIGN §2.
 
 ## 10. Open questions
@@ -302,3 +355,4 @@ Recorded device traces from the iPad (M6) get committed as regression fixtures.
 - 2026-12-06 (M5) — **Exports render through `paintPage`** (the compositor's document-content function, extracted from `drawFrame` so the live frame and the offscreen exporter share one code path — export == screen by construction). Open surfaces win over disk (authoritative grid, unsaved ink included). Working raster is treated as **300 dpi** (§10 open question #1 kept open): PDF keeps physical page size constant and varies only resolution (dpi presets) + JPEG quality; CBZ zips page PNGs in reading order via the engine (`makeCbz`, fflate). **pdf-lib added to apps/web** — the planned §5.4 dependency. Exporters are exposed on `window.__gpen` for byte-level E2E.
 - 2026-12-06 (M5 storage) — **Configured storage systems are export/backup destinations, not the primary database.** The app keeps working in its own store (OPFS; optionally a real folder via File System Access API, handle persisted in IndexedDB, permission re-acquired on use) — swapping the primary store per-system would risk the offline-first guarantee for little gain now. `StorageTarget` (test/writeFile) unifies WebDAV (DOM-free client over fetch — PROPFIND/MKCOL/PUT/GET/DELETE, basic auth, unit-tested against a real in-memory server), Google Drive (implicit-flow OAuth popup, `drive.file` scope so GutterPen only sees its own files; tokens session-scoped, never persisted), and the local folder. **Backups exclude `storage/config.json`** (secrets stay local). Setup page shows platform-appropriate kinds only (iCloud iOS-gated → M6; mobile GDrive auto-suggest is an M6 Capacitor concern). Target dir (default `gutterpen`) is created during test-connection, per spec.
 - 2026-12-07 (M2 leftovers) — **Cell view rotation is gesture-bound two ways**: a rotate handle above the selected cell's top-center (mouse/pen drag about the cell center; Shift snaps 15°) and a two-finger twist on touch (composed with the existing pinch-zoom, seam-safe angle delta). The math lives in the engine (`rotateCellView(cell, Δ, anchor)`: the canvas point shown at the anchor stays pinned — property `p' = a + R(Δ)(p − a)` — unit-tested in Node); the app only wires gestures + chrome. Like pan/zoom, view rotation stays **out of vector undo** (view state, not scene — tracked above) but persists with the book. Border **width/color + calligraphy nib-angle** get toolbar controls — the model (`CellBorder`) and renderer always supported them; only the UI was missing. These edits are vector-undoable via `commitVector`.
+- 2026-12-07 (M6 UI spec) — **Portrait-tablet UI audited against the platform-design-skills rule packs** (Apple HIG / Material 3 / WCAG 2.2 — installed at `~/.claude/skills/{ipados,android,web}`; found via GitHub skill search, ★676 MIT). Findings + target layout + acceptance checklist in **§6.26**. Key decisions: drop `user-scalable=no` only after inputs go 16px; safe-area insets on topbar/toolbar are M6 blockers (toolbar currently sits under the home indicator); 44px minimum touch targets (48dp Android); side panel collapses below 64rem; multitasking (Split View/Slide Over/Stage Manager) required — never full-screen-only; book delete must not be hover-only. The audit also confirmed the input story is already tablet-ready (pressure+tilt, canvas `touch-action:none`, Ctrl+Cmd shortcuts, ResizeObserver) — the gap is chrome/layout/a11y, not the engine.
