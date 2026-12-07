@@ -12,6 +12,9 @@ import {
 
 export interface ViewTransform { scale: number; ox: number; oy: number; }
 
+/** Any 2D context: visible canvas or offscreen (exporter). */
+export type AnyCtx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+
 export function screenToPage(view: ViewTransform, sx: number, sy: number) {
   return { x: (sx - view.ox) / view.scale, y: (sy - view.oy) / view.scale };
 }
@@ -41,7 +44,7 @@ function ensurePositiveWinding(poly: { x: number; y: number }[]): { x: number; y
 }
 
 /** Stroke a cell border per its line style (solid/dashed/calligraphy/jagged). */
-export function drawCellBorder(ctx: CanvasRenderingContext2D, cell: Cell) {
+export function drawCellBorder(ctx: AnyCtx, cell: Cell) {
   const b = cell.border;
   if (b.style === "none") return;
   ctx.save();
@@ -55,6 +58,108 @@ export function drawCellBorder(ctx: CanvasRenderingContext2D, cell: Cell) {
     ctx.stroke();
   }
   ctx.restore();
+}
+
+/**
+ * Document content in page space — shared by the live frame (drawFrame) and
+ * the offscreen page exporter (lib/exporter.ts), so exports match the screen
+ * exactly. No UI chrome, no view transform: the caller sets the transform.
+ */
+export function paintPage(ctx: AnyCtx, opts: {
+  pageW: number; pageH: number;
+  raster: OffscreenCanvas | null;       // active surface's composited raster (null until first blit)
+  cells: Cell[];
+  cellLayers?: { cell: Cell; raster: OffscreenCanvas }[];
+  topObjects?: TopObject[];
+  /** clip page paint to the union of cells (page view/export); false = cell-canvas editing */
+  clipPaint?: boolean;
+  /** draw cell borders (page view + export); false hides them */
+  borders?: boolean;
+}): void {
+  const { pageW, pageH, raster, cells } = opts;
+
+  // paper
+  ctx.fillStyle = "#f4f1ea";
+  ctx.fillRect(0, 0, pageW, pageH);
+
+  if (opts.clipPaint !== false && cells.length) {
+    // Clip page paint to the union of clip-enabled cells (DESIGN §3.1).
+    // All cell polygons go into ONE path (nonzero fill, normalized winding) —
+    // calling beginPath per cell would drop every but the last subpath.
+    ctx.save();
+    ctx.beginPath();
+    let any = false;
+    for (const c of cells) if (c.clipOverlying) { addPolyToPath(ctx, ensurePositiveWinding(shapePolygon(c.shape))); any = true; }
+    if (any) ctx.clip();
+    if (raster) ctx.drawImage(raster, 0, 0);
+    ctx.restore();
+  } else if (raster) {
+    ctx.drawImage(raster, 0, 0);
+  }
+
+  // Cell canvases (DESIGN §3.1): each cell shows a transformed window into
+  // its own drawing surface. Matrix maps cell-canvas px -> page px, matching
+  // the engine's canvasToPage(): q = s·R(θ)·(p - t). Clipped to the cell path.
+  for (const { cell, raster } of opts.cellLayers ?? []) {
+    const t = cell.transform;
+    const cos = Math.cos(t.rotation), sin = Math.sin(t.rotation);
+    const sc = t.scale;
+    ctx.save();
+    pathFromPoly(ctx, shapePolygon(cell.shape));
+    ctx.clip();
+    ctx.transform(
+      sc * cos, sc * sin, -sc * sin, sc * cos,
+      -(sc * cos) * t.x + (sc * sin) * t.y,
+      -(sc * sin) * t.x - (sc * cos) * t.y,
+    );
+    ctx.drawImage(raster, 0, 0);
+    ctx.restore();
+  }
+
+  if (opts.borders !== false) {
+    for (const c of cells) drawCellBorder(ctx, c);
+  }
+
+  // topmost lettering layer (balloons/text) — over cells, under nothing
+  for (const o of opts.topObjects ?? []) {
+    if (o.kind === "balloon") drawBalloon(ctx, o, cells);
+    else drawTextObject(ctx, o, cells);
+  }
+}
+
+/** UI chrome in page space: cell selection dashes, designer vertices, letter handles. */
+export function paintPageChrome(ctx: CanvasRenderingContext2D, opts: {
+  cells: Cell[];
+  topObjects?: TopObject[];
+  viewScale: number;
+  selectedCellId?: string | null;
+  designVertex?: { cellId: string; index: number } | null;
+  selectedObjectId?: string | null;
+  letterHandles?: boolean;
+}): void {
+  const { cells, viewScale } = opts;
+  if (opts.selectedCellId) {
+    const c = cells.find((x) => x.id === opts.selectedCellId);
+    if (c) drawSelection(ctx, c);
+  }
+  if (opts.designVertex) {
+    const c = cells.find((x) => x.id === opts.designVertex!.cellId);
+    if (c && (c.shape.kind === "polygon" || c.shape.kind === "freehand")) {
+      ctx.save();
+      ctx.fillStyle = "#5b83b8";
+      ctx.strokeStyle = "#fff";
+      ctx.lineWidth = Math.max(1, 1.5 / viewScale);
+      const hs = 5 / viewScale;
+      for (const p of c.shape.points) {
+        ctx.beginPath(); ctx.rect(p.x - hs, p.y - hs, hs * 2, hs * 2); ctx.fill(); ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+  if (opts.letterHandles && opts.selectedObjectId && opts.topObjects?.length) {
+    const sel = opts.topObjects.find((o) => o.id === opts.selectedObjectId);
+    if (sel) drawObjectHandles(ctx, sel, viewScale);
+  }
 }
 
 /** Full composite of one frame onto the visible canvas. */
@@ -82,75 +187,19 @@ export function drawFrame(opts: {
   ctx.clearRect(0, 0, viewW, viewH);
   ctx.setTransform(dpr * view.scale, 0, 0, dpr * view.scale, dpr * view.ox, dpr * view.oy);
 
-  // paper
-  ctx.fillStyle = "#f4f1ea";
-  ctx.fillRect(0, 0, pageW, pageH);
-
-  if (showCells && cells.length) {
-    // Clip page paint to the union of clip-enabled cells (DESIGN §3.1).
-    // All cell polygons go into ONE path (nonzero fill, normalized winding) —
-    // calling beginPath per cell would drop every but the last subpath.
-    ctx.save();
-    ctx.beginPath();
-    let any = false;
-    for (const c of cells) if (c.clipOverlying) { addPolyToPath(ctx, ensurePositiveWinding(shapePolygon(c.shape))); any = true; }
-    if (any) ctx.clip();
-    if (raster) ctx.drawImage(raster, 0, 0);
-    ctx.restore();
-  } else if (raster) {
-    ctx.drawImage(raster, 0, 0);
-  }
-
+  paintPage(ctx, {
+    pageW, pageH, raster, cells,
+    cellLayers: opts.cellLayers,
+    topObjects: opts.topObjects,
+    clipPaint: showCells,
+    borders: showCells,
+  });
   if (showCells) {
-    // Cell canvases (DESIGN §3.1): each cell shows a transformed window into
-    // its own drawing surface. Matrix maps cell-canvas px -> page px, matching
-    // the engine's canvasToPage(): q = s·R(θ)·(p - t). Clipped to the cell path.
-    for (const { cell, raster } of opts.cellLayers ?? []) {
-      const t = cell.transform;
-      const cos = Math.cos(t.rotation), sin = Math.sin(t.rotation);
-      const sc = t.scale;
-      ctx.save();
-      pathFromPoly(ctx, shapePolygon(cell.shape));
-      ctx.clip();
-      ctx.transform(
-        sc * cos, sc * sin, -sc * sin, sc * cos,
-        -(sc * cos) * t.x + (sc * sin) * t.y,
-        -(sc * sin) * t.x - (sc * cos) * t.y,
-      );
-      ctx.drawImage(raster, 0, 0);
-      ctx.restore();
-    }
-    for (const c of cells) {
-      drawCellBorder(ctx, c);
-      if (c.id === selectedCellId) drawSelection(ctx, c);
-    }
-    // designer vertex handles on top
-    if (opts.designVertex) {
-      const c = cells.find((x) => x.id === opts.designVertex!.cellId);
-      if (c && (c.shape.kind === "polygon" || c.shape.kind === "freehand")) {
-        ctx.save();
-        ctx.fillStyle = "#5b83b8";
-        ctx.strokeStyle = "#fff";
-        ctx.lineWidth = Math.max(1, 1.5 / view.scale);
-        const hs = 5 / view.scale;
-        for (const p of c.shape.points) {
-          ctx.beginPath(); ctx.rect(p.x - hs, p.y - hs, hs * 2, hs * 2); ctx.fill(); ctx.stroke();
-        }
-        ctx.restore();
-      }
-    }
-  }
-
-  // topmost lettering layer (balloons/text) — over cells, under nothing
-  if (opts.topObjects?.length) {
-    for (const o of opts.topObjects) {
-      if (o.kind === "balloon") drawBalloon(ctx, o, cells);
-      else drawTextObject(ctx, o, cells);
-    }
-    if (opts.letterMode && opts.selectedObjectId) {
-      const sel = opts.topObjects.find((o) => o.id === opts.selectedObjectId);
-      if (sel) drawObjectHandles(ctx, sel, view.scale);
-    }
+    paintPageChrome(ctx, {
+      cells, topObjects: opts.topObjects, viewScale: view.scale,
+      selectedCellId, designVertex: opts.designVertex,
+      selectedObjectId: opts.selectedObjectId, letterHandles: opts.letterMode === true,
+    });
   }
 
   // page outline
@@ -223,7 +272,7 @@ function letteringTransform(style: LetteringStyle): (s: string) => string {
  * until the block fits; align + outline + color per style.
  */
 function drawLetteringInBox(
-  ctx: CanvasRenderingContext2D, style: LetteringStyle, box: { x: number; y: number; w: number; h: number },
+  ctx: AnyCtx, style: LetteringStyle, box: { x: number; y: number; w: number; h: number },
 ): { lines: string[]; size: number } {
   const transform = letteringTransform(style);
   const baseSize = style.smallCaps ? style.fontSize * 0.82 : style.fontSize;
@@ -256,7 +305,7 @@ function drawLetteringInBox(
 }
 
 /** contain-in-cell: clip to the cell containing the object's center (§3.2). */
-function clipToCenterCell(ctx: CanvasRenderingContext2D, o: { x: number; y: number; w: number; h: number; containInCell: boolean }, cells: Cell[]): boolean {
+function clipToCenterCell(ctx: AnyCtx, o: { x: number; y: number; w: number; h: number; containInCell: boolean }, cells: Cell[]): boolean {
   if (!o.containInCell) return false;
   const c = cells.find((cell) => pointInShape({ x: o.x + o.w / 2, y: o.y + o.h / 2 }, cell.shape));
   if (!c) return false;
@@ -265,7 +314,7 @@ function clipToCenterCell(ctx: CanvasRenderingContext2D, o: { x: number; y: numb
   return true;
 }
 
-function drawBalloon(ctx: CanvasRenderingContext2D, b: BalloonObject, cells: Cell[]): void {
+function drawBalloon(ctx: AnyCtx, b: BalloonObject, cells: Cell[]): void {
   ctx.save();
   const clipped = clipToCenterCell(ctx, b, cells);
   // rotate about the box center; everything below draws in the unrotated frame
@@ -302,7 +351,7 @@ function drawBalloon(ctx: CanvasRenderingContext2D, b: BalloonObject, cells: Cel
   if (clipped) ctx.restore();
 }
 
-function drawTextObject(ctx: CanvasRenderingContext2D, o: TextObject, cells: Cell[]): void {
+function drawTextObject(ctx: AnyCtx, o: TextObject, cells: Cell[]): void {
   ctx.save();
   clipToCenterCell(ctx, o, cells);
   const cx = o.x + o.w / 2, cy = o.y + o.h / 2;

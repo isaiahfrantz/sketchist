@@ -6,6 +6,10 @@ import {
   type Cell, type StampMeta, type StampMask, type ToolSpec, type TopObject, type BalloonObject,
 } from "@gutterpen/engine";
 import { PAGE_W, PAGE_H, pageLabel, type BookEditor } from "../lib/editor";
+import {
+  exportPagePngBytes, exportBookCbzBytes, exportBookPdfBytes, downloadBytes, safeFileName,
+  type PdfQuality,
+} from "../lib/exporter";
 import { CanvasView } from "./CanvasView";
 import { TemplatePickerGrid } from "./Bookshelf";
 import { StampEditor, stampPngToMask } from "./StampEditor";
@@ -17,6 +21,9 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   const [showTemplates, setShowTemplates] = useState(false);
   const [showStampEditor, setShowStampEditor] = useState(false);
   const [showPacks, setShowPacks] = useState(false);
+  const [showExport, setShowExport] = useState(false);
+  const [exportDpi, setExportDpi] = useState(150);
+  const [exportQuality, setExportQuality] = useState<PdfQuality>("high");
   const [userStamps, setUserStamps] = useState<StampMeta[]>([]);
   const [userStampId, setUserStampId] = useState<string | null>(null);
   const [packsVersion, setPacksVersion] = useState(0);
@@ -56,6 +63,7 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
       } else if (e.key === "Escape") {
         if (showPacks) setShowPacks(false);
         else if (showStampEditor) setShowStampEditor(false);
+        else if (showExport) setShowExport(false);
         else if (s.kind === "cell") { void editor.openPage(s.pageId).then(bump); }
         else { editor.selectedCellId = null; bump(); }
       } else if (e.key.toLowerCase() === "c" && !e.ctrlKey && !e.metaKey) {
@@ -67,7 +75,27 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
     addEventListener("keydown", onKey);
     return () => removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editor, version, packsVersion, showPacks, showStampEditor]);
+  }, [editor, version, packsVersion, showPacks, showStampEditor, showExport]);
+
+  const runExport = async (fn: () => Promise<void>) => {
+    setStatus("exporting…");
+    try {
+      await fn();
+      setStatus("exported");
+    } catch (e) {
+      setStatus(`export failed: ${String((e as Error)?.message ?? e)}`);
+    }
+  };
+  const bookName = () => safeFileName(editor.book.meta.title);
+  const exportPng = () => runExport(async () => {
+    downloadBytes(await exportPagePngBytes(editor, editor.activePageId), `${bookName()}-page.png`, "image/png");
+  });
+  const exportCbz = () => runExport(async () => {
+    downloadBytes(await exportBookCbzBytes(editor), `${bookName()}.cbz`, "application/vnd.comicbook+zip");
+  });
+  const exportPdf = () => runExport(async () => {
+    downloadBytes(await exportBookPdfBytes(editor, { dpi: exportDpi, quality: exportQuality }), `${bookName()}.pdf`, "application/pdf");
+  });
 
   /** Resolve the mask for a stamp tool: user pick > pack asset > null (dot fallback). */
   const resolveStampMask = (spec: ToolSpec): StampMask | null => {
@@ -180,6 +208,7 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
           const name = prompt("Template name:", `${editor.book.meta.title} layout`);
           if (name) { await editor.saveAsUserTemplate(name); setStatus("template saved"); }
         }}>Save as template</button>
+        <button data-export onClick={() => setShowExport(true)}>Export…</button>
         <span id="status">{s.kind === "cell" ? "CELL CANVAS · " : ""}{status}</span>
       </div>
       <div id="main">
@@ -235,6 +264,35 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
                     e.target.value = "";
                   }} />
               </label>
+            </div>
+          </div>
+        </div>
+      )}
+      {showExport && (
+        <div className="modal-back" onClick={() => setShowExport(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h2>Export</h2>
+            <div className="row spread">
+              <span>Current page — PNG (working resolution)</span>
+              <button data-export-png onClick={() => void exportPng()}>PNG</button>
+            </div>
+            <div className="row spread">
+              <span>Whole book — CBZ (comic archive)</span>
+              <button data-export-cbz onClick={() => void exportCbz()}>CBZ</button>
+            </div>
+            <div className="row spread">
+              <span>Whole book — PDF</span>
+              <span className="row" style={{ marginTop: 0 }}>
+                <select data-export-dpi value={exportDpi} onChange={(e) => setExportDpi(Number(e.target.value))}>
+                  {[72, 150, 300].map((d) => <option key={d} value={d}>{d} dpi</option>)}
+                </select>
+                <select data-export-quality value={exportQuality} onChange={(e) => setExportQuality(e.target.value as PdfQuality)}>
+                  <option value="high">high</option>
+                  <option value="medium">medium</option>
+                  <option value="low">low</option>
+                </select>
+                <button data-export-pdf onClick={() => void exportPdf()}>PDF</button>
+              </span>
             </div>
           </div>
         </div>

@@ -16,4 +16,5 @@ export * from "./library.js";
 export * from "./tools/pack.js";
 export * from "./objects/types.js";
 export * from "./objects/geometry.js";
+export * from "./export/cbz.js";
 export * from "./page.js";

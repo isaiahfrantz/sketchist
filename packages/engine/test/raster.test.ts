@@ -272,3 +272,24 @@ describe("Page live drawing", () => {
     expect(page.history.depth).toBe(2);
   });
 });
+
+describe("PagePersistence.load — tile enumeration", () => {
+  it("skips meta keys with no tile file (list-based fast path)", async () => {
+    const store = new MemoryStore();
+    const codec = new RawTileCodec();
+    const grid = new TileGrid({ width: 512, height: 512 }, 256);
+    stampDab(grid, 100, 100, 10, { r: 0, g: 0, b: 0, a: 1 }, 1);
+    const persist = new PagePersistence(() => ({ docId: "d1", grid }), store, codec, { debounceMs: 10 });
+    persist.markDirty(grid.takeDirty());
+    await persist.saveNow();
+    // simulate a meta that lists keys with no files (the historical format quirk)
+    const metaRaw = await store.read("docs/d1/meta.json");
+    const meta = JSON.parse(new TextDecoder().decode(metaRaw!));
+    meta.tileKeys = [...meta.tileKeys, "9,9", "8,8"];
+    await store.write("docs/d1/meta.json", new TextEncoder().encode(JSON.stringify(meta)));
+    const loaded = await PagePersistence.load("d1", store, codec);
+    expect(loaded).not.toBeNull();
+    expect(loaded!.grid.getPixel(100, 100)![3]).toBeGreaterThan(0); // ink survived
+    expect(loaded!.grid.getPixel(400, 400)).toEqual([0, 0, 0, 0]); // untouched stays empty
+  });
+});

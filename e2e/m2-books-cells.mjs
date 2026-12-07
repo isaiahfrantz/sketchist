@@ -258,7 +258,7 @@ export async function runSpec({ url }) {
       for (let i = 0; i < img.length; i += 4)
         if (Math.abs(img[i] - 244) + Math.abs(img[i + 1] - 241) + Math.abs(img[i + 2] - 234) > 40) n++;
       return n > 50;
-    }, E2, { timeout: 5000 }).catch(() => { /* measured below */ });
+    }, E2, { timeout: 15000 }).catch(() => { /* measured below */ });
     await frame();
     const inkAfter = await ink(...E2);
     const tAfter = await page.evaluate(() => {

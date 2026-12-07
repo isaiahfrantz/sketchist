@@ -52,9 +52,15 @@ pan/zoom the cell's view into its canvas; Escape deselects / returns to the page
 Autosave (700 ms debounced, OPFS) restores automatically on reload — if a restore
 fails the app will **not** overwrite the stored doc.
 
+**Export** (topbar Export…): current page as PNG, whole book as CBZ (comic
+archive) or PDF (72/150/300 dpi presets, high/medium/low JPEG quality). Exports
+render through the same compositor as the screen (`paintPage`), and open
+surfaces are authoritative — unsaved ink is included.
+
 For E2E/debug the canvas exposes `window.__gpen = { editor, view, drawFrame,
-rasters, forceFullRedraw, screenToPage }`. Hidden tabs throttle rAF, so E2E must
-call `drawFrame()` explicitly after drawing before sampling canvas pixels, and
+rasters, exportPagePngBytes, exportBookCbzBytes, exportBookPdfBytes,
+forceFullRedraw, screenToPage }`. Hidden tabs throttle rAF, so E2E must call
+`drawFrame()` explicitly after drawing before sampling canvas pixels, and
 `await editor.saveAll()` before navigating/reloading.
 
 ## Using stylus-lab (device matrix tool)

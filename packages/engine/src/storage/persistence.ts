@@ -139,8 +139,19 @@ export class PagePersistence {
     if (!raw) return null;
     const meta = JSON.parse(new TextDecoder().decode(raw)) as PageMeta;
     const grid = new TileGrid({ width: meta.width, height: meta.height }, meta.tileSize);
+    // Enumerate existing tile files ONCE: meta lists every grid key but only
+    // written tiles exist, and sequential reads of ~60 missing files dominated
+    // load time (5.6s observed in E2E). Fall back to per-key reads if list()
+    // is unavailable.
+    const tilesPrefix = `docs/${docId}/tiles/`;
+    let existing: Set<string> | null = null;
+    try {
+      const files = await store.list(tilesPrefix);
+      existing = new Set(files.map((f) => f.slice(tilesPrefix.length).replace(/\.bin$/, "")));
+    } catch { existing = null; }
     for (const key of meta.tileKeys) {
-      const bytes = await store.read(`docs/${docId}/tiles/${key}.bin`);
+      if (existing && !existing.has(key)) continue;
+      const bytes = await store.read(`${tilesPrefix}${key}.bin`);
       if (!bytes) continue;
       const { data } = await codec.decode(bytes);
       const [tx, ty] = grid.tileIndex(key);

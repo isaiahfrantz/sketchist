@@ -20,6 +20,7 @@ import {
   drawFrame, hitTestCells, nearCellEdge, screenToPage,
   hitTestTopObjects, resizeBalloonCorner, rotateBalloonTo, type ViewTransform,
 } from "../lib/compositor";
+import { exportPagePngBytes, exportBookCbzBytes, exportBookPdfBytes } from "../lib/exporter";
 
 interface Props {
   editor: BookEditor;
@@ -567,6 +568,9 @@ export function CanvasView({ editor, requestRerender }: Props) {
     // expose for E2E (documented in dev quickstart)
     (window as any).__gpen = {
       editor, view, drawFrame: frame, rasters,
+      exportPagePngBytes: (pageId?: string) => exportPagePngBytes(editor, pageId ?? editor.activePageId),
+      exportBookCbzBytes: () => exportBookCbzBytes(editor),
+      exportBookPdfBytes: (dpi?: number) => exportBookPdfBytes(editor, { dpi }),
       forceFullRedraw: (docId: string) => fullyBlitted.delete(docId ?? editor.activeDocId),
       screenToPage: (sx: number, sy: number) => screenToPage(view, sx, sy),
     };
