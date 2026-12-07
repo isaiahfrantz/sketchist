@@ -84,6 +84,21 @@ The Full backup section zips everything (library, books, stamps, templates —
 credentials excluded) to a chosen system, as an email/share attachment, or as
 a download.
 
+## Device testing & clean builds
+
+```bash
+node scripts/probe-browsers.mjs        # stylus-lab capability probe per installed browser
+node scripts/smoke-headed.mjs          # headed smoke on a real window + screenshot
+GPEN_E2E_BROWSER=/usr/bin/brave-browser pnpm test:e2e   # full E2E on another browser
+
+podman build -t gutterpen-build .      # containerized toolchain (node:24-slim + corepack pnpm)
+podman run --rm gutterpen-build pnpm test                 # 150 unit tests, zero host deps
+```
+
+pnpm needs no global install: `corepack pnpm …` (or `corepack enable pnpm`) honors
+the repo's `packageManager` pin. Results land in `docs/testing/` (probes JSON,
+screenshots, device matrix). Vivaldi/Firefox quirks: see the matrix notes.
+
 ## Desktop app (Electron)
 
 ```bash

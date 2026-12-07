@@ -1,0 +1,17 @@
+{
+  "app": "gutterpen-stylus-lab",
+  "method": "cdp-evaluate",
+  "generatedAt": "2026-12-07T06:15:40.966Z",
+  "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+  "platform": "Linux x86_64",
+  "devicePixelRatio": 2,
+  "maxTouchPoints": 0,
+  "capabilities": {
+    "pointerEvents": true,
+    "coalesced": true,
+    "predicted": true,
+    "altAzTilt": true,
+    "rawUpdate": true,
+    "secureContext": true
+  }
+}

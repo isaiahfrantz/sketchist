@@ -1,0 +1,38 @@
+{
+  "app": "gutterpen-stylus-lab",
+  "generatedAt": "2026-12-07T06:10:49.726Z",
+  "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0",
+  "platform": "Linux x86_64",
+  "devicePixelRatio": 1,
+  "maxTouchPoints": 0,
+  "capabilities": {
+    "pointerEvents": true,
+    "coalesced": true,
+    "predicted": true,
+    "altAzTilt": true,
+    "rawUpdate": true,
+    "secureContext": true
+  },
+  "rawEventsObserved": 0,
+  "hardware": {
+    "device": "",
+    "penDriver": "",
+    "session": ""
+  },
+  "metrics": {
+    "strokes": 0,
+    "dispatchLagMs": {
+      "p50": null,
+      "p95": null
+    },
+    "inputToFrameMs": {
+      "p50": null,
+      "p95": null
+    },
+    "coalescedBatch": {
+      "p50": null,
+      "p95": null
+    }
+  },
+  "hints": []
+}

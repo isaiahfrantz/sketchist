@@ -4,7 +4,7 @@
 
 **Working agreement:** every session that changes project state updates this file in the same commit and bumps *Last updated*. Claims here must be falsifiable (commit hash, test count, command). Re-run the gates below before trusting or repeating a claim.
 
-**Last updated:** 2026-12-06 (PST) · HEAD carries M2–M5, M4 tail, vector undo, webtoon export, M7 desktop shell + SFTP · previous HEAD `1c20b2a` · no remote configured yet (user NAS git server planned — commits stay local until then).
+**Last updated:** 2026-12-06 (PST) / 12-07 (UTC) · HEAD carries M2–M5, M4 tail, vector undo, webtoon export, M7 desktop shell + SFTP, Linux web-test pass · previous HEAD `d6006c3` · no remote configured yet (user NAS git server planned).
 
 ## Gates (re-verify in <1 min)
 ```bash
@@ -75,11 +75,16 @@ pnpm dev:web       # GutterPen app (bookshelf + editor) at http://localhost:5174
   - `sftp.ts`: ssh2 behind an injectable `SftpConnector`; `sftpMkdirp` (absolute or relative, tolerates existing), `sftpTest` (connect + create dir), `sftpWrite` — 8 tests with a fake session, no network.
   - Storage: new **sftp** kind (desktop-only — setup page shows it when the bridge is present; host/port/user/pass form; dir default `gutterpen`; test creates the dir). Engine `StorageKind` extended.
   - 13 desktop tests (server 5 + sftp 8); electron/ssh2 build scripts allowed via `allowBuilds`; **GUI smoke pending a real desktop** (no display in the dev container) — `pnpm --filter desktop dev` there.
+- **Linux web-test pass** (2026-12-07 UTC) + **containerized build** —
+  - Full E2E suite (113 checks) green on **Edge 158** and **Brave 157** (`GPEN_E2E_BROWSER=...`); headed smoke on the real Wayland desktop: real mouse input + OPFS restore pixel-identical across reload + screenshot (`docs/testing/screenshots/`).
+  - **Vivaldi 8.3** (Chromium 156 core): probe ✓ via headed CDP (`scripts/probe-vivaldi-cdp.mjs`) — its pipe-launch under playwright AND native `--headless` both hang (harness quirk, app loads fine); full E2E blocked, manual smoke recommended. **Firefox 161 (snap)**: automation blocked by snap confinement (playwright can't launch either binary) — manual smoke recommended. Probes for all: `docs/testing/probes/linux-*.json`; device matrix filled (`docs/testing/device-matrix.md`).
+  - Tooling: `scripts/probe-browsers.mjs` (capability export per browser), `scripts/smoke-headed.mjs` (headed smoke + screenshot).
+  - **Containerized build proven**: `Dockerfile` (node:24-slim + corepack-resolved pnpm@12.15.0, electron binary download skipped) — `podman build` → image 484 MB → **150/150 unit tests + web build pass inside the image**; host OS gets no build libs/tools. pnpm itself needs no global install either: `corepack pnpm …` (or `corepack enable pnpm`) honors the repo pin.
 
 ## Remaining
 | # | Item | Milestone | Who/how |
 |---|---|---|---|
-| 1 | Run stylus-lab **and the M2 app** on real hardware: dev-machine browsers (Linux: record **X11 vs Wayland**), any Windows/Surface pen, later real iPad TestFlight | M0/M1 tail | user + agent; fill `docs/testing/device-matrix.md` from Export JSON |
+| 1 | ~~Linux web-version testing~~ ✅ done 2026-12-07 (see Done); **remaining**: real pen hardware (this box + user devices) + iPad/Android runs — fill matrix from stylus-lab Export JSON | M0/M1 tail | user + agent |
 | 2 | Commit ≥1 real-device stroke JSON as an input-replay fixture (`packages/engine/testdata/`) | M1 tail | after #1 |
 | 3 | Git remote + first green CI run | tail | user decides repo location |
 | ~~4~~ | ~~M2 books & cells~~ — ✅ done 2026-12-06 (Done section above + DESIGN.md decision log) | M2 | — |
@@ -113,3 +118,4 @@ M4 leftovers: SFX stylized-text presets (style-registry generators); clipboard a
 - 2026-12-06 (M4 tail) — gates re-run: **137 tests** (10 files; +8 lettering/region), 5/5 builds Done, tsc clean; **E2E 103/103 checks** across six specs (M2 23 + M3 22 + M4 18 + M4b 16 + M5 8 + storage 16). Real bug found by the M4b E2E: the autosave status hook clobbered action feedback ("cut"/"pasted") — split into `#msg` vs `#status`. Also fixed a spec-wide `waitForFunction(fn, {timeout})` options-position mistake (arg position) in the newer specs.
 - 2026-12-06 (vector undo) — gates re-run: **137 tests**, 5/5 builds Done, tsc clean; **E2E 111/111 checks** (M2 25 + M3 22 + M4 18 + M4b 22 + M5 8 + storage 16). New checks: freehand-cell undo/redo (m2), balloon-move undo/redo + raster-undo regression in draw mode (m4b) — all green first run.
 - 2026-12-06 (webtoon + M7 desktop) — gates re-run: **150 tests** (12 files; +13 desktop server/sftp), **6/6 builds** Done (apps/desktop added), tsc clean; **E2E 113/113 checks** (m5 now 10 with the webtoon strip checks). Desktop static server smoke-tested against the real `apps/web/dist`; `electron --version` verified (v45.6.1). GUI smoke of the Electron window itself pending a real desktop (no display here).
+- 2026-12-07 (UTC; Linux web-test pass) — E2E 113/113 on Edge 158 **and** Brave 157; headed Wayland smoke ✓ (real mouse input, OPFS restore pixel-identical, screenshot committed); Vivaldi probed via headed CDP (pipe-launch + native headless hang — harness quirk); Firefox snap unlaunchable under playwright (confinement) — both documented in the device matrix. Container: `podman build` (node:24-slim image, 484 MB) → 150/150 unit tests + web build pass **inside** the container. No code changes to the app itself this pass (test/tooling/docs only): Dockerfile, .dockerignore, scripts/, probes/, screenshot, matrix.
