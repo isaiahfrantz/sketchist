@@ -1,0 +1,187 @@
+/**
+ * Cell management E2E (§6.31): drawings-menu delete/duplicate/add-with-popup,
+ * touch one-finger cell move (the tablet regression), gap line rendering
+ * (gap=8 strokes the offset outline on the behind cell; gap=0 doesn't), and
+ * z-order reorder. Runs against the production build via run.mjs.
+ */
+import { chromium } from "playwright-core";
+import { existsSync } from "node:fs";
+
+const BROWSER_CANDIDATES = [
+  process.env.GPEN_E2E_BROWSER,
+  "/usr/bin/microsoft-edge",
+  "/usr/bin/brave-browser",
+  "/usr/bin/vivaldi-stable",
+  "/usr/bin/google-chrome",
+  "/usr/bin/chromium",
+].filter(Boolean);
+
+const failures = [];
+function check(name, ok, detail = "") {
+  if (ok) console.log(`  PASS  ${name}`);
+  else { failures.push(name); console.log(`  FAIL  ${name}${detail ? ` — ${detail}` : ""}`); }
+}
+
+export async function runSpec({ url }) {
+  failures.length = 0;
+  const exe = BROWSER_CANDIDATES.find((b) => existsSync(b));
+  if (!exe) throw new Error("no Chromium-family browser found (set GPEN_E2E_BROWSER)");
+  console.log(`Cells-manage E2E browser: ${exe}`);
+  const browser = await chromium.launch({ executablePath: exe, headless: true, args: ["--no-sandbox"] });
+  try {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const page = await ctx.newPage();
+    await page.goto(url);
+    await page.waitForSelector("#shelf h1");
+    await page.click(".newbook");
+    await page.fill(".modal input[type=text]", "Cells Manage");
+    await page.click('[data-template="single"]');
+    await page.click("[data-create]");
+    await page.waitForSelector("#editor");
+    await page.waitForFunction(() => !!window.__gpen);
+    await page.evaluate(() => window.__gpen.viewReset());
+    const cellCount = () => page.evaluate(() => window.__gpen.editor.cellsOf(window.__gpen.editor.activePageId).length);
+
+    // ---------- 1. management buttons + tooltips on the drawings rows ----------
+    const rowBtns = await page.evaluate(() => {
+      const pick = (sel) => {
+        const b = document.querySelector(sel);
+        return b ? { title: b.getAttribute("title"), label: b.getAttribute("aria-label") } : null;
+      };
+      return {
+        rows: document.querySelectorAll("#drawings .drawing-row").length,
+        add: pick("[data-add-cell]"),
+        del: pick("[data-cell-del]"),
+        dup: pick("[data-cell-dup]"),
+      };
+    });
+    check("drawings rows carry + on pages and −/dup on cells",
+      rowBtns.rows >= 2 && !!rowBtns.add && !!rowBtns.del && !!rowBtns.dup, JSON.stringify(rowBtns));
+    check("management buttons have tooltips (title) + accessible names",
+      !!rowBtns.add?.title && !!rowBtns.del?.title && !!rowBtns.dup?.title
+      && !!rowBtns.add?.label && !!rowBtns.del?.label && !!rowBtns.dup?.label,
+      JSON.stringify(rowBtns));
+
+    // ---------- 2. add-cell popup: stock shapes, custom dropdown, create link ----------
+    await page.click("[data-add-cell]");
+    await page.waitForSelector(".modal[aria-label='Add cell']");
+    const popup = await page.evaluate(() => ({
+      shapes: [...document.querySelectorAll("[data-add-shape]")].map((b) => b.getAttribute("data-add-shape")),
+      custom: !!document.querySelector("[data-add-custom]"),
+      goDisabled: document.querySelector("[data-add-custom-go]")?.disabled ?? true,
+      create: !!document.querySelector("[data-add-custom-new]"),
+    }));
+    check("popup offers stock shapes + custom dropdown + create-custom link",
+      popup.shapes.join(",") === "rect,ellipse,polygon" && popup.custom && popup.create
+      && popup.goDisabled, JSON.stringify(popup));
+    const n0 = await cellCount();
+    await page.click("[data-add-shape='rect']");
+    check("picking a stock shape adds + selects a cell",
+      (await cellCount()) === n0 + 1
+      && await page.evaluate(() => window.__gpen.editor.selectedCellId !== null));
+
+    // ---------- 3. duplicate + delete ----------
+    const n1 = await cellCount();
+    await page.click("#drawings .drawing-row:last-child [data-cell-dup]");
+    check("duplicate adds a cell", (await cellCount()) === n1 + 1);
+    await page.click("#drawings .drawing-row:last-child [data-cell-del]");
+    check("delete removes the last cell", (await cellCount()) === n1);
+
+    // ---------- 4. touch: one finger on a cell moves it (tablet regression) ----------
+    // a roomy single rect: the stock template cell spans the whole content box
+    // and would clamp instantly (page-bound), masking the move
+    await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      ed.setCells(ed.activePageId, [{
+        id: "cell-t",
+        shape: { kind: "rect", points: [{ x: 300, y: 300 }, { x: 700, y: 600 }] },
+        border: { style: "solid", width: 4, color: { r: 57, g: 65, b: 78 }, nibAngle: Math.PI / 4 },
+        transform: { x: 0, y: 0, scale: 1, rotation: 0 },
+        clipOverlying: true, canvasDocId: "cell-t-canvas",
+      }]);
+      ed.mode = "cells";
+    });
+    const before = await page.evaluate(() => window.__gpen.editor.cellsOf(window.__gpen.editor.activePageId)[0].shape.points[0].x);
+    await page.evaluate(() => {
+      const canvas = document.getElementById("view");
+      const rect = canvas.getBoundingClientRect();
+      // viewReset mapping: page -> canvas-local is 20 + 0.35*p; grab the cell centre
+      const sy = rect.top + 20 + 0.35 * 450;
+      const sx = rect.left + 20 + 0.35 * 500;
+      const ev = (type, x, last) => new PointerEvent(type, {
+        pointerId: 9, pointerType: "touch", isPrimary: true, button: 0,
+        buttons: last ? 0 : 1, pressure: last ? 0 : 0.5,
+        clientX: x, clientY: sy, bubbles: true, cancelable: true,
+      });
+      canvas.dispatchEvent(ev("pointerdown", sx, false));
+      canvas.dispatchEvent(ev("pointermove", sx + 35, false));
+      canvas.dispatchEvent(ev("pointerup", sx + 35, true));
+    });
+    const after = await page.evaluate(() => window.__gpen.editor.cellsOf(window.__gpen.editor.activePageId)[0].shape.points[0].x);
+    check("touch drag moves a cell (not a view pan)", Math.abs(after - before - 100) < 1,
+      `dx=${after - before}`);
+
+    // ---------- 5. gap line: offset outline stroked on the behind cell ----------
+    await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const pid = ed.activePageId;
+      const mk = (id, x, y, w, h) => ({
+        id,
+        shape: { kind: "rect", points: [{ x, y }, { x: x + w, y: y + h }] },
+        border: { style: "solid", width: 4, color: { r: 57, g: 65, b: 78 }, nibAngle: Math.PI / 4 },
+        transform: { x: 0, y: 0, scale: 1, rotation: 0 },
+        clipOverlying: true, canvasDocId: id + "-canvas",
+      });
+      ed.setCells(pid, [mk("cell-back", 400, 500, 800, 600), mk("cell-front", 700, 700, 800, 600)]);
+      ed.selectedCellId = null;
+    });
+    // dark-pixel count along the column 8px left of the front cell's left edge
+    const darkAt = (gap) => page.evaluate((g) => {
+      const ed = window.__gpen.editor;
+      ed.book.meta.cellGap = g;
+      return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => {
+        const canvas = document.getElementById("view");
+        const dpr = window.devicePixelRatio || 1;
+        const ctx = canvas.getContext("2d");
+        let n = 0;
+        for (let y = 800; y <= 1200; y += 20) {
+          const px = Math.round((20 + 0.35 * 692) * dpr);
+          const py = Math.round((20 + 0.35 * y) * dpr);
+          const d = ctx.getImageData(px, py, 1, 1).data;
+          // "not paper" — robust to the hairline's antialiased edges
+          if (Math.abs(d[0] - 244) + Math.abs(d[1] - 241) + Math.abs(d[2] - 234) > 40) n++;
+        }
+        resolve(n);
+      })));
+    }, gap);
+    const gap8 = await darkAt(8);
+    const gap0 = await darkAt(0);
+    check("gap=8 strokes the offset outline on the behind cell", gap8 >= 15, `dark=${gap8}`);
+    check("gap=0 leaves no offset line (shared-border case)", gap0 === 0, `dark=${gap0}`);
+
+    // ---------- 6. z-order reorder ----------
+    // select the front cell through a real canvas tap (1350,1200 is inside the
+    // front rect only), so the palette re-renders with the buttons enabled
+    await page.evaluate(() => {
+      const canvas = document.getElementById("view");
+      const rect = canvas.getBoundingClientRect();
+      const x = rect.left + 20 + 0.35 * 1350, y = rect.top + 20 + 0.35 * 1200;
+      const ev = (type, buttons) => new PointerEvent(type, {
+        pointerId: 11, pointerType: "mouse", isPrimary: true, button: 0, buttons,
+        pressure: 0, clientX: x, clientY: y, bubbles: true, cancelable: true,
+      });
+      canvas.dispatchEvent(ev("pointerdown", 1));
+      canvas.dispatchEvent(ev("pointerup", 0));
+    });
+    await page.click("[data-cell-back]");
+    const order = await page.evaluate(() =>
+      window.__gpen.editor.cellsOf(window.__gpen.editor.activePageId).map((c) => c.id));
+    check("send-to-back moves the cell to the back of the paint order",
+      order[0] === "cell-front" && order[1] === "cell-back", JSON.stringify(order));
+    await ctx.close();
+  } finally {
+    await browser.close();
+  }
+  if (failures.length) throw new Error(`${failures.length} check(s) failed: ${failures.join("; ")}`);
+  console.log("Cells-manage E2E: all checks passed");
+}

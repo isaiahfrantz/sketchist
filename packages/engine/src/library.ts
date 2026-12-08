@@ -1,7 +1,7 @@
 import type { PageStore } from "./storage/persistence.js";
 
 /** Library/book/page metadata persisted through any PageStore. DOM-free + testable. */
-export interface BookMeta { id: string; title: string; rtl: boolean; coverPageId: string | null; updatedAt: string; }
+export interface BookMeta { id: string; title: string; rtl: boolean; coverPageId: string | null; updatedAt: string; /** inter-cell gap in page px; 0 = shared border (§6.31) */ cellGap?: number; }
 
 export interface BookFile {
   meta: BookMeta;

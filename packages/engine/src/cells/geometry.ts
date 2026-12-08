@@ -117,6 +117,55 @@ export function withResizedBox(shape: CellShape, a: Pt, b: Pt): CellShape {
   return { ...shape, points: [a, b] };
 }
 
+// ---------- polygon offset (cell gap / intersection clipping, §6.31) ----------
+
+function signedArea(poly: Pt[]): number {
+  let a = 0;
+  for (let i = 0, n = poly.length; i < n; i++) {
+    const p = poly[i], q = poly[(i + 1) % n];
+    a += p.x * q.y - q.x * p.y;
+  }
+  return a / 2;
+}
+
+/** Outward unit normal of the edge with direction `e`, flipped for winding. */
+function outwardNormal(e: Pt, sgn: number): Pt {
+  const len = Math.hypot(e.x, e.y) || 1;
+  return { x: (e.y / len) * sgn, y: (-e.x / len) * sgn };
+}
+
+/**
+ * Round-join outward offset of a simple polygon by `d` (page units): every edge
+ * moves out by d and consecutive offsets are joined by a short arc about the
+ * vertex (radius d), so convex corners stay rounded and rect/ellipse polygons
+ * offset cleanly. Winding-independent (outward for both directions). Deep
+ * reflex notches can still self-intersect at large d — acceptable for the
+ * cell-gap use (clips and strokes degrade gracefully there).
+ */
+export function offsetPolygon(poly: Pt[], d: number): Pt[] {
+  const n = poly.length;
+  if (n < 3 || d === 0) return poly.map((p) => ({ x: p.x, y: p.y }));
+  const sgn = signedArea(poly) >= 0 ? 1 : -1;
+  const out: Pt[] = [];
+  for (let i = 0; i < n; i++) {
+    const p0 = poly[(i - 1 + n) % n], p1 = poly[i], p2 = poly[(i + 1) % n];
+    const n1 = outwardNormal({ x: p1.x - p0.x, y: p1.y - p0.y }, sgn);
+    const n2 = outwardNormal({ x: p2.x - p1.x, y: p2.y - p1.y }, sgn);
+    const a1 = Math.atan2(n1.y, n1.x);
+    const a2 = Math.atan2(n2.y, n2.x);
+    let da = a2 - a1;
+    while (da > Math.PI) da -= 2 * Math.PI;
+    while (da < -Math.PI) da += 2 * Math.PI;
+    // round join: sweep the short way from n1 to n2 about the vertex
+    const steps = Math.max(2, Math.ceil(Math.abs(da) / (Math.PI / 8)));
+    for (let s = 0; s <= steps; s++) {
+      const a = a1 + (da * s) / steps;
+      out.push({ x: p1.x + Math.cos(a) * d, y: p1.y + Math.sin(a) * d });
+    }
+  }
+  return out;
+}
+
 // ---------- page binding (cells stay inside the page margins) ----------
 
 /** Content margin as a fraction of min(pageW, pageH). 4% (64px on the stock

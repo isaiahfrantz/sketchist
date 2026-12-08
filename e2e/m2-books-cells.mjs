@@ -448,11 +448,11 @@ export async function runSpec({ url }) {
 
     // ---------- 9. drawings menu lists pages + cell canvases ----------
     const drawings = await page.evaluate(() =>
-      [...document.querySelectorAll("#drawings button")].map((b) => b.textContent));
+      [...document.querySelectorAll("#drawings button.open")].map((b) => b.textContent));
     check("drawings menu lists page + 3 cell canvases", drawings.length === 4, JSON.stringify(drawings));
     const cellEntry = drawings.findIndex((d) => d.includes("cell"));
     if (cellEntry >= 0) {
-      await page.evaluate((i) => document.querySelectorAll("#drawings button")[i].click(), cellEntry);
+      await page.evaluate((i) => document.querySelectorAll("#drawings button.open")[i].click(), cellEntry);
       await page.waitForFunction(() => window.__gpen.editor.surface.kind === "cell");
       check("drawings menu opens a cell canvas", true);
     } else check("drawings menu opens a cell canvas", false, "no cell entry");

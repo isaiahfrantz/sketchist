@@ -6,7 +6,7 @@
  */
 import {
   shapePolygon, shapeBounds, pointInShape, borderPolylines, polygonFlatPoints, pageToCanvas,
-  balloonPolygon, pointInBalloon, tailPolylines, wrapText, fitFontSize, objectCenter,
+  balloonPolygon, pointInBalloon, tailPolylines, wrapText, fitFontSize, objectCenter, offsetPolygon,
   type Cell, type TopObject, type BalloonObject, type TextObject, type LetteringStyle, type Pt,
 } from "@gutterpen/engine";
 
@@ -30,6 +30,14 @@ function addPolyToPath(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingC
   ctx.moveTo(f[0], f[1]);
   for (let i = 2; i < f.length; i += 2) ctx.lineTo(f[i], f[i + 1]);
   ctx.closePath();
+}
+
+/** Same, for a standalone Path2D (used for evenodd gap-exclusion clips). */
+function addPolyToPath2D(p: Path2D, poly: { x: number; y: number }[]) {
+  const f = polygonFlatPoints(poly);
+  p.moveTo(f[0], f[1]);
+  for (let i = 2; i < f.length; i += 2) p.lineTo(f[i], f[i + 1]);
+  p.closePath();
 }
 
 /** Normalize winding (screen coords: positive shoelace = clockwise) so the
@@ -75,6 +83,12 @@ export function paintPage(ctx: AnyCtx, opts: {
   clipPaint?: boolean;
   /** draw cell borders (page view + export); false hides them */
   borders?: boolean;
+  /** Inter-cell gap in page px (§6.31): cells behind are clipped by the
+   *  offset outline of every cell in front, and the offset outline is stroked
+   *  as the gap line. 0 = shared border line. */
+  cellGap?: number;
+  /** page px per device px for hairline strokes (gap line); default 1 */
+  hairline?: number;
 }): void {
   const { pageW, pageH, raster, cells } = opts;
 
@@ -100,24 +114,57 @@ export function paintPage(ctx: AnyCtx, opts: {
   // Cell canvases (DESIGN §3.1): each cell shows a transformed window into
   // its own drawing surface. Matrix maps cell-canvas px -> page px, matching
   // the engine's canvasToPage(): q = s·R(θ)·(p - t). Clipped to the cell path.
-  for (const { cell, raster } of opts.cellLayers ?? []) {
+  // §6.31: a cell is also clipped by the offset outline of every cell in
+  // front (z-order = array order), with the gap stroked as a line on the
+  // clipped cell; its border draws inside the same clip so back-cell borders
+  // don't bleed into the front cell's gap.
+  const gap = opts.cellGap ?? 0;
+  const layers = opts.cellLayers ?? [];
+  layers.forEach(({ cell, raster }, i) => {
+    const fronts = layers.slice(i + 1);
     const t = cell.transform;
     const cos = Math.cos(t.rotation), sin = Math.sin(t.rotation);
     const sc = t.scale;
     ctx.save();
+    for (const f of fronts) {
+      const hole = new Path2D();
+      hole.rect(-pageW, -pageH, pageW * 3, pageH * 3);
+      addPolyToPath2D(hole, offsetPolygon(shapePolygon(f.cell.shape), gap));
+      ctx.clip(hole, "evenodd");
+    }
     pathFromPoly(ctx, shapePolygon(cell.shape));
     ctx.clip();
+    ctx.save();
     ctx.transform(
       sc * cos, sc * sin, -sc * sin, sc * cos,
       -(sc * cos) * t.x + (sc * sin) * t.y,
       -(sc * sin) * t.x - (sc * cos) * t.y,
     );
     ctx.drawImage(raster, 0, 0);
+    ctx.restore(); // page space again, clips still active
+    if (opts.borders !== false) drawCellBorder(ctx, cell);
+    if (fronts.length) {
+      // gap line: stroke each front offset outline; the clip keeps the visible
+      // half on this (behind) cell, outside the exclusion hole
+      for (const f of fronts) {
+        ctx.save();
+        ctx.strokeStyle = f.cell.border.style === "none"
+          ? "#39414e"
+          : `rgb(${f.cell.border.color.r},${f.cell.border.color.g},${f.cell.border.color.b})`;
+        ctx.lineWidth = opts.hairline ?? 1;
+        ctx.lineJoin = "round";
+        pathFromPoly(ctx, offsetPolygon(shapePolygon(f.cell.shape), gap));
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
     ctx.restore();
-  }
-
+  });
+  // cells without a composited layer (e.g. exporter skips never-inked cells)
+  // still get their border, as before the gap feature
   if (opts.borders !== false) {
-    for (const c of cells) drawCellBorder(ctx, c);
+    const layered = new Set(layers.map((l) => l.cell.id));
+    for (const c of cells) if (!layered.has(c.id)) drawCellBorder(ctx, c);
   }
 
   // topmost lettering layer (balloons/text) — over cells, under nothing
@@ -185,6 +232,10 @@ export function drawFrame(opts: {
   selection?: { x: number; y: number; w: number; h: number } | null;
   /** cell-canvas view: the cell whose clip window to outline (grey dashes) */
   cellOutline?: { cell: Cell };
+  /** inter-cell gap in page px (§6.31); 0 = shared border */
+  cellGap?: number;
+  /** page px per device px for hairline strokes (gap line) */
+  hairline?: number;
 }): void {
   const { ctx, dpr, view, viewW, viewH, pageW, pageH, raster, cells, showCells, selectedCellId } = opts;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -197,6 +248,8 @@ export function drawFrame(opts: {
     topObjects: opts.topObjects,
     clipPaint: showCells,
     borders: showCells,
+    cellGap: opts.cellGap ?? 0,
+    hairline: opts.hairline,
   });
   if (showCells) {
     paintPageChrome(ctx, {

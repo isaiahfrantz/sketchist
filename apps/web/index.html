@@ -119,6 +119,15 @@
   .thumb .n { position:absolute; left:4px; bottom:2px; font-size:10px; color:#39414e; }
   #drawings { display:flex; flex-direction:column; gap:3px; }
   #drawings button { text-align:left; font-size:11px; padding:4px 7px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  /* §6.31: cell rows carry delete/duplicate, page rows carry add-cell */
+  .drawing-row { display:flex; gap:2px; align-items:stretch; }
+  .drawing-row .open { flex:1; min-width:0; }
+  #drawings button.mini { flex:none; width:22px; padding:0; font-size:13px; line-height:1; color:#aab3bf; }
+  #drawings button.mini:hover { color:#d7dce3; border-color:#5b83b8; }
+  /* §6.31: z-order + gap controls in the tool palette */
+  #tool-palette .zrow { display:flex; gap:4px; align-items:center; flex-wrap:wrap; }
+  #tool-palette .zrow label { display:flex; align-items:center; gap:4px; }
+  #tool-palette .zrow input[type=number] { width:56px; }
   #canvasWrap { flex:1; position:relative; min-width:0; overflow:hidden; }
   /* canvas is a replaced element: inset:0 alone uses the intrinsic (attribute)
      size — which resize() sets to clientSize×dpr, overflowing the wrap and
@@ -173,6 +182,7 @@
     #side { padding-left:max(8px, env(safe-area-inset-left)); }
     #side h3, #toolbar label, .tpl .name, .book .meta { font-size:12px; }
     #drawings button { min-height:44px; font-size:13px; padding:10px 12px; }
+    #drawings button.mini { width:34px; padding:0; font-size:16px; }
     #tools-accordion summary { min-height:44px; }
     input[type=text], input[type=number], select { font-size:16px; min-height:44px; }
     input[type=checkbox] { width:22px; height:22px; }

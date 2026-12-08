@@ -5,7 +5,7 @@ import {
   defaultBorder, identityTransform, makeCell, newCellId,
   pageContentBounds, clampPointToBox, clampShapeToBox, PAGE_MARGIN_FRAC,
   LibraryStore, MemoryStore, pageDocId,
-  buildRepeatCell, unitProfile, REPEAT_SAMPLES,
+  buildRepeatCell, unitProfile, REPEAT_SAMPLES, offsetPolygon,
   type Cell, type CellShape,
 } from "@gutterpen/engine";
 
@@ -275,5 +275,39 @@ describe("segment-stamp repeat cells", () => {
     expect(s.points.length).toBe(2 * 32 * REPEAT_SAMPLES); // repeats clamped to 32, w/h to 8
     const poly = buildRepeatCell({ kind: "polygon", segment: [{ x: 1, y: 1 }], repeats: 0, sides: 1, w: 100, h: 100 });
     expect(poly.points.length).toBe(3 * 1 * REPEAT_SAMPLES); // sides>=3, repeats>=1
+  });
+});
+
+describe("offsetPolygon (cell gap geometry, §6.31)", () => {
+  const sq = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 50 }, { x: 0, y: 50 }];
+  const bounds = (poly: { x: number; y: number }[]) => ({
+    x0: Math.min(...poly.map((p) => p.x)), x1: Math.max(...poly.map((p) => p.x)),
+    y0: Math.min(...poly.map((p) => p.y)), y1: Math.max(...poly.map((p) => p.y)),
+  });
+  it("grows a rect outward by d on every side", () => {
+    const b = bounds(offsetPolygon(sq, 10));
+    expect(b.x0).toBeCloseTo(-10, 6); expect(b.x1).toBeCloseTo(110, 6);
+    expect(b.y0).toBeCloseTo(-10, 6); expect(b.y1).toBeCloseTo(60, 6);
+  });
+  it("is winding-independent (same outward offset either direction)", () => {
+    const rev = [...sq].reverse();
+    const a = bounds(offsetPolygon(sq, 7));
+    const b = bounds(offsetPolygon(rev, 7));
+    expect(a).toEqual(b);
+  });
+  it("d = 0 returns a copy of the input", () => {
+    const o = offsetPolygon(sq, 0);
+    expect(o).toEqual(sq);
+    expect(o).not.toBe(sq);
+  });
+  it("keeps every vertex at distance ~d from the original corner (round join)", () => {
+    const o = offsetPolygon(sq, 12);
+    // the four arc fans around each corner must reach exactly 12 from the corner
+    const corners = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 50 }, { x: 0, y: 50 }];
+    for (const c of corners) {
+      const near = o.filter((p) => Math.hypot(p.x - c.x, p.y - c.y) < 12.5);
+      expect(near.length).toBeGreaterThanOrEqual(3);
+      for (const p of near) expect(Math.hypot(p.x - c.x, p.y - c.y)).toBeCloseTo(12, 6);
+    }
   });
 });

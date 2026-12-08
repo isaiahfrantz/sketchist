@@ -4,7 +4,9 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import {
   PagePersistence, registry, compilePack, exportGtoolkit, importGtoolkit, manifestFromSpecs,
   StampStore, makeBalloon, makeText, defaultLettering, LETTERING_PRESETS, readJson, writeJson,
+  makeCell, newCellId, buildRepeatCell, CellTemplateStore, shapeBounds,
   type Cell, type StampMeta, type StampMask, type ToolSpec, type TopObject, type BalloonObject,
+  type CellShape, type CellTemplate, type Pt,
 } from "@gutterpen/engine";
 import { clipboard, copySelection, pasteRasterAt, pasteObjects } from "../lib/clipboard";
 import { PAGE_W, PAGE_H, pageLabel, type BookEditor } from "../lib/editor";
@@ -44,8 +46,33 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   const [packsVersion, setPacksVersion] = useState(0);
   const [scOverrides, setScOverrides] = useState<ShortcutMap>({});
   const [sideOpen, setSideOpen] = useState(true);
+  const [addCellPage, setAddCellPage] = useState<string | null>(null); // §6.31 add-cell popup
   const assetMasks = useRef(new Map<string, StampMask>()); // imported pack stamp assets
   const bump = useCallback(() => setVersion((v) => v + 1), []);
+
+  // ---------- cell management ops (drawings menu, §6.31) ----------
+  const deleteCellAt = async (pageId: string, cellId: string) => {
+    const before = editor.snapshotScene(pageId);
+    editor.setCells(pageId, editor.cellsOf(pageId).filter((c) => c.id !== cellId));
+    if (editor.selectedCellId === cellId) editor.selectedCellId = null;
+    editor.commitVector(pageId, "cells", before,
+      { cells: editor.cellsOf(pageId), objects: editor.objectsOf(pageId) });
+    await editor.saveBook(); bump();
+  };
+  const duplicateCellAt = async (pageId: string, cellId: string) => {
+    const src = editor.cellsOf(pageId).find((c) => c.id === cellId);
+    if (!src) return;
+    const before = editor.snapshotScene(pageId);
+    const copy = makeCell(newCellId(), JSON.parse(JSON.stringify(src.shape)) as CellShape, {
+      transform: { ...src.transform, x: src.transform.x + 24, y: src.transform.y + 24 },
+    });
+    editor.setCells(pageId, [...editor.cellsOf(pageId), copy]);
+    editor.selectedCellId = copy.id;
+    editor.commitVector(pageId, "cells", before,
+      { cells: editor.cellsOf(pageId), objects: editor.objectsOf(pageId) });
+    await editor.saveBook(); bump();
+  };
+  /** z-order lives in module-scope reorderCell() below (shared with ToolPalette). */
 
   // tools come from the registry (core + imported packs); recompute on import
   const tools = registry.list();
@@ -410,6 +437,9 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
         <span id="status">{s.kind === "cell" ? "CELL CANVAS · " : ""}{status}</span>
       </div>
       <SidePanel editor={editor} version={version} bump={bump}
+        onDeleteCell={(pid, cid) => void deleteCellAt(pid, cid)}
+        onDuplicateCell={(pid, cid) => void duplicateCellAt(pid, cid)}
+        onAddCell={(pid) => setAddCellPage(pid)}
         palette={
           <ToolPalette editor={editor} tool={tool} pickTool={pickTool} bump={bump} cells={cells}
             tools={tools} userStamps={userStamps} userStampId={userStampId}
@@ -427,6 +457,12 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
         <RepeatCellBuilder editor={editor}
           onClose={() => setShowRepeatBuilder(false)}
           onCreated={bump} />
+      )}
+      {addCellPage && (
+        <AddCellModal editor={editor} pageId={addCellPage}
+          onClose={() => setAddCellPage(null)}
+          onCreated={bump}
+          onOpenBuilder={() => { setAddCellPage(null); setShowRepeatBuilder(true); }} />
       )}
       {showToolOptions && (() => {
         const base = registry.get(tool);
@@ -645,6 +681,22 @@ function ToolPalette({ editor, tool, pickTool, bump, cells, tools, userStamps, u
           <span className="sep" />
         </>
       )}
+      {s.kind === "page" && (
+        <span className="zrow">
+          <button data-cell-front title="Bring to front" aria-label="Bring selected cell to front"
+            disabled={!selected} onClick={() => { reorderCell(editor, 1); bump(); }}>⤒ Front</button>
+          <button data-cell-back title="Send to back" aria-label="Send selected cell to back"
+            disabled={!selected} onClick={() => { reorderCell(editor, -1); bump(); }}>⤓ Back</button>
+          <label>gap
+            <input type="number" data-cell-gap min={0} max={32}
+              value={editor.book.meta.cellGap ?? 0}
+              onChange={(e) => {
+                editor.book.meta.cellGap = Math.max(0, Math.min(32, Number(e.target.value) || 0));
+                void editor.saveBook(); bump();
+              }} />
+          </label>
+        </span>
+      )}
       {s.kind === "cell" && (
         <>
           <button className="active" onClick={async () => { await editor.openPage(s.pageId); bump(); }}>← Back to page</button>
@@ -753,6 +805,100 @@ function Toolbar({ doUndo, doRedo }: { doUndo(): void; doRedo(): void }) {
 
 const rgbHex = (c: { r: number; g: number; b: number }) =>
   "#" + [c.r, c.g, c.b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("");
+
+/** z-order op (§6.31): move the selected cell to front/back of the paint
+ *  order (array order = back-to-front). Vector-undoable. */
+function reorderCell(editor: BookEditor, dir: 1 | -1): void {
+  const pageId = editor.activePageId;
+  const id = editor.selectedCellId;
+  if (!id) return;
+  const cells = [...editor.cellsOf(pageId)];
+  const i = cells.findIndex((c) => c.id === id);
+  if (i < 0) return;
+  const before = editor.snapshotScene(pageId);
+  const [c] = cells.splice(i, 1);
+  cells.splice(dir === 1 ? cells.length : 0, 0, c);
+  editor.setCells(pageId, cells);
+  editor.commitVector(pageId, "cells", before,
+    { cells: editor.cellsOf(pageId), objects: editor.objectsOf(pageId) });
+  void editor.saveBook();
+}
+
+/** Stock cell shapes for the add-cell popup (§6.31), centred on (cx, cy). */
+function stockShape(kind: "rect" | "ellipse" | "polygon", cx: number, cy: number): CellShape {
+  if (kind === "rect" || kind === "ellipse") {
+    return { kind, points: [{ x: cx - 240, y: cy - 180 }, { x: cx + 240, y: cy + 180 }] };
+  }
+  const points: Pt[] = [];
+  for (let i = 0; i < 6; i++) {
+    const a = (Math.PI / 3) * i - Math.PI / 2;
+    points.push({ x: cx + Math.cos(a) * 200, y: cy + Math.sin(a) * 200 });
+  }
+  return { kind: "polygon", points };
+}
+
+/** Translate a shape so its bounding-box centre lands on (cx, cy). */
+function centerShape(shape: CellShape, cx: number, cy: number): CellShape {
+  const b = shapeBounds(shape);
+  const dx = cx - (b.x + b.w / 2), dy = cy - (b.y + b.h / 2);
+  return { ...shape, points: shape.points.map((p) => ({ x: p.x + dx, y: p.y + dy })) };
+}
+
+/** Add-cell popup (§6.31): stock shapes, saved custom templates, and a link
+ *  into the repeat-cell builder for new customs. */
+function AddCellModal({ editor, pageId, onClose, onCreated, onOpenBuilder }: {
+  editor: BookEditor; pageId: string;
+  onClose(): void; onCreated(): void; onOpenBuilder(): void;
+}) {
+  const [templates, setTemplates] = useState<CellTemplate[]>([]);
+  const [tplId, setTplId] = useState("");
+  useEffect(() => {
+    void new CellTemplateStore(editor.store).list().then(setTemplates);
+  }, [editor]);
+
+  const add = (shape: CellShape) => {
+    const before = editor.snapshotScene(pageId);
+    const n = editor.cellsOf(pageId).length;
+    const cell = makeCell(newCellId(), centerShape(shape, PAGE_W / 2 + (n % 5) * 24, PAGE_H / 2 + (n % 5) * 24));
+    editor.setCells(pageId, [...editor.cellsOf(pageId), cell]);
+    editor.selectedCellId = cell.id;
+    editor.commitVector(pageId, "cells", before,
+      { cells: editor.cellsOf(pageId), objects: editor.objectsOf(pageId) });
+    void editor.saveBook();
+    onCreated();
+    onClose();
+  };
+
+  return (
+    <div className="modal-back" onClick={onClose}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label="Add cell" onClick={(e) => e.stopPropagation()}>
+        <h2>Add cell</h2>
+        <div className="row" style={{ flexWrap: "wrap", marginTop: 0 }}>
+          <button data-add-shape="rect" onClick={() => add(stockShape("rect", PAGE_W / 2, PAGE_H / 2))}>▭ Rect</button>
+          <button data-add-shape="ellipse" onClick={() => add(stockShape("ellipse", PAGE_W / 2, PAGE_H / 2))}>◯ Ellipse</button>
+          <button data-add-shape="polygon" onClick={() => add(stockShape("polygon", PAGE_W / 2, PAGE_H / 2))}>⬡ Polygon</button>
+        </div>
+        <div className="row">
+          <label style={{ flex: 1 }}>custom cell
+            <select data-add-custom value={tplId} onChange={(e) => setTplId(e.target.value)} style={{ width: "100%" }}>
+              <option value="">(select a saved custom…)</option>
+              {templates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </select>
+          </label>
+          <button data-add-custom-go disabled={!tplId}
+            onClick={() => {
+              const t = templates.find((x) => x.id === tplId);
+              if (t) add(buildRepeatCell(t.spec));
+            }}>Add</button>
+        </div>
+        <div className="row spread">
+          <span className="sub">New custom shape? Build it in the repeat-cell builder.</span>
+          <button data-add-custom-new onClick={onOpenBuilder}>Create custom…</button>
+        </div>
+      </div>
+    </div>
+  );
+}
 const hexRgb = (h: string) => ({
   r: parseInt(h.slice(1, 3), 16), g: parseInt(h.slice(3, 5), 16), b: parseInt(h.slice(5, 7), 16),
 });
@@ -873,8 +1019,11 @@ function LetterControls({ editor, bump }: { editor: BookEditor; bump(): void }) 
   );
 }
 
-function SidePanel({ editor, version, bump, palette }: {
+function SidePanel({ editor, version, bump, palette, onDeleteCell, onDuplicateCell, onAddCell }: {
   editor: BookEditor; version: number; bump(): void; palette?: ReactNode;
+  onDeleteCell(pageId: string, cellId: string): void;
+  onDuplicateCell(pageId: string, cellId: string): void;
+  onAddCell(pageId: string): void;
 }) {
   const activePageId = editor.activePageId;
   return (
@@ -893,7 +1042,8 @@ function SidePanel({ editor, version, bump, palette }: {
             <button onClick={async () => { const id = await editor.addPage("blank"); await editor.openPage(id); bump(); }}>＋ Add page</button>
           </div>
         </div>
-        <DrawingsMenu editor={editor} version={version} bump={bump} />
+        <DrawingsMenu editor={editor} version={version} bump={bump}
+          onDeleteCell={onDeleteCell} onDuplicateCell={onDuplicateCell} onAddCell={onAddCell} />
       </div>
       {palette && (
         <details id="tools-accordion" open>
@@ -905,17 +1055,28 @@ function SidePanel({ editor, version, bump, palette }: {
   );
 }
 
-/** "Drawings menu" (DESIGN §3.3): every page + cell drawing, open any one. */
-function DrawingsMenu({ editor, version, bump }: { editor: BookEditor; version: number; bump(): void }) {
-  const items: { docId: string; label: string; open(): Promise<void> }[] = [];
+/** "Drawings menu" (DESIGN §3.3): every page + cell drawing, open any one.
+ *  §6.31 management: cell rows carry delete/duplicate, page rows carry
+ *  add-cell (opens the shape picker popup). */
+function DrawingsMenu({ editor, version, bump, onDeleteCell, onDuplicateCell, onAddCell }: {
+  editor: BookEditor; version: number; bump(): void;
+  onDeleteCell(pageId: string, cellId: string): void;
+  onDuplicateCell(pageId: string, cellId: string): void;
+  onAddCell(pageId: string): void;
+}) {
+  const items: {
+    docId: string; label: string; open(): Promise<void>;
+    kind: "page" | "cell"; pageId: string; cellId?: string;
+  }[] = [];
   for (const pid of editor.book.pageOrder) {
     const label = pageLabel(editor.book, pid);
-    items.push({ docId: `${editor.book.meta.id}--${pid}`, label, open: () => editor.openPage(pid) });
+    items.push({ docId: `${editor.book.meta.id}--${pid}`, label, open: () => editor.openPage(pid), kind: "page", pageId: pid });
     for (const c of editor.cellsOf(pid)) {
       items.push({
         docId: `${editor.book.meta.id}--${pid}--${c.id}`,
         label: `${label} · cell`,
         open: () => editor.openCellCanvas(pid, c.id),
+        kind: "cell", pageId: pid, cellId: c.id,
       });
     }
   }
@@ -925,9 +1086,26 @@ function DrawingsMenu({ editor, version, bump }: { editor: BookEditor; version: 
       <h3>Drawings</h3>
       <div id="drawings">
         {items.map((it) => (
-          <button key={it.docId} data-drawing={it.docId}
-            className={editor.activeDocId === it.docId ? "active" : ""}
-            onClick={async () => { await it.open(); bump(); }}>{it.label}</button>
+          <div key={it.docId} className="drawing-row">
+            <button data-drawing={it.docId}
+              className={"open" + (editor.activeDocId === it.docId ? " active" : "")}
+              onClick={async () => { await it.open(); bump(); }}>{it.label}</button>
+            {it.kind === "cell" && (
+              <>
+                <button className="mini" data-cell-del={it.cellId} title="Delete cell"
+                  aria-label={`Delete cell "${it.label}"`}
+                  onClick={() => onDeleteCell(it.pageId, it.cellId!)}>−</button>
+                <button className="mini" data-cell-dup={it.cellId} title="Duplicate cell"
+                  aria-label={`Duplicate cell "${it.label}"`}
+                  onClick={() => onDuplicateCell(it.pageId, it.cellId!)}>⧉</button>
+              </>
+            )}
+            {it.kind === "page" && (
+              <button className="mini" data-add-cell={it.pageId} title="Add cell…"
+                aria-label={`Add cell to "${it.label}"`}
+                onClick={() => onAddCell(it.pageId)}>＋</button>
+            )}
+          </div>
         ))}
       </div>
     </div>

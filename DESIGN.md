@@ -333,6 +333,49 @@ User request: "the app should be centered in the page with the controls wrapped 
   default with a tool button inside it; bottom bar has undo + view controls and
   **no** `[data-tool]` buttons; collapse hides the tools; re-open works).
 
+### 6.31 Cell management, touch designer gestures, gap & intersection (2026-12-08)
+
+- **User request**: manage cells from the sidebar (delete/duplicate per cell,
+  add via a shape picker on the parent page row); every cell selectable,
+  movable and resizable — "currently I can't move any of them"; a configurable
+  space between cells (down to zero, which then shares one border line); on
+  intersection, choose which cell is in front, clip the one behind, and draw a
+  line following the front cell's curve with the applicable space.
+- **Drawings-menu management**: cell rows carry `−` (delete) and `⧉`
+  (duplicate) mini buttons, page rows carry `＋` (add cell → popup); all with
+  `title` tooltips + aria-labels. Ops go through `commitVector` (undoable) and
+  persist with the book.
+- **Add-cell popup**: stock Rect / Ellipse / Polygon (regular hexagon), a
+  dropdown of saved custom templates (`CellTemplateStore` → `buildRepeatCell`),
+  and a "Create custom…" link into the repeat-cell builder. New cells land
+  page-centred with a cascade offset and are selected immediately.
+- **Touch designer gestures**: the touch branch of `onDown` sent *every* single
+  finger to pan/pinch, so cells could not be moved at all on touch devices (the
+  tablet regression behind "I can't move any of them"). The designer
+  interaction is now pointer-type agnostic: `beginCellsInteraction` (hit-test +
+  drag start), `applyCellDrag` (move/resize/vertex application) and
+  `finishCellDrag` (commit) are shared by the mouse/pen and touch paths — in
+  cells mode a finger on a cell selects + moves/resizes it, a finger on empty
+  space pans, and a second finger commits any in-flight drag and takes over
+  pinch/twist.
+- **Z-order + gap**: the tool palette (cells mode) gains ⤒ Front / ⤓ Back
+  (reorder the cells array = paint order; undoable) and a `gap` number input
+  (0–32 page px, persisted as `book.meta.cellGap`).
+- **Intersection rendering** (`paintPage`): every cell layer is clipped by the
+  complement of each in-front cell's `offsetPolygon(shape, gap)` (Path2D +
+  evenodd exclusion), so a behind cell's ink stops `gap` short of the front
+  cell's border; the offset outline is then stroked in the front border's
+  colour as a hairline (1 device px via the `hairline` opt) — the visible gap
+  line. At gap = 0 the stroke coincides with the front border: the shared-border
+  look. Borders draw inside each layer's clip so back-cell borders don't bleed
+  into the front cell's gap. Page raster keeps the plain union clip (documented
+  limitation: gap clipping applies to cell canvases, not page ink).
+- **Engine**: `offsetPolygon(poly, d)` — round-join outward offset,
+  winding-independent, four unit tests; `BookMeta.cellGap?`.
+- **Lock-in**: `e2e/cells-manage.mjs` (10 checks): row buttons + tooltips,
+  popup contents, add/duplicate/delete counts, touch move, gap=8 line vs
+  gap=0 none, send-to-back.
+
 ---
 
 ## 7. Testing & quality (kept current per AGENTS.md)
@@ -420,3 +463,4 @@ Recorded device traces from the iPad (M6) get committed as regression fixtures.
 - 2026-12-08 (storage: WebDAV CORS reality + desktop proxy; Drive without per-user API setup) — user report: WebDAV "works every day" in native clients but fails to connect in the app. Diagnosis: **browser fetch is CORS-bound** — PROPFIND/PUT with an `Authorization` header trigger a preflight that most WebDAV servers never answer (native clients ignore CORS), so the request dies as an opaque `Failed to fetch`. Fixes: (1) `WebDavClient` refactored onto a transport-injectable `davRequest`; fetch failures now throw an actionable message (`describeFetchFailure`: CORS preflight, mixed content, untrusted cert, unreachable) instead of the opaque one; (2) **Electron main-process proxy** `desktop:dav-fetch` (Node fetch, no CORS bound) wired in as the client transport on desktop — WebDAV works there against servers with zero CORS config; (3) storage page gains a CORS help panel (nginx/Apache/Nextcloud snippets) and the Add-storage modal now closes on Escape (the e2e already pressed Escape expecting it); (4) `e2e/storage.mjs` grows a no-CORS server variant locking the message (18 checks). Google Drive without an API: an **in-app browser wrapper around the Drive web page was rejected** — Google blocks embedding (X-Frame-Options/CSP), there is no in-app browser inside a web page, and automating the Drive UI violates ToS and is fragile. Instead: (a) optional **build-time bundled client ID** (`VITE_GDRIVE_CLIENT_ID`) — the author creates the OAuth client once, end users only click Connect (client IDs are not secrets for web/installed apps); (b) documented **API-key-free path**: Google Drive for Desktop / rclone / Syncthing + the existing local-folder storage — the provider's own client syncs the app's folder. See §5.1 + `docs/tutorials/storage.md`.
 - 2026-12-08 (LAN device testing + IndexedDB persistence fallback) — user wants to test the browser build on iPad/Android tablets over the same wifi. Two parts. (1) **`scripts/serve-lan.sh`** (`pnpm dev:lan` / `pnpm preview:lan`): serves apps/web on `0.0.0.0` with a predictable port (steps off busy ones), prints the localhost + LAN URLs to type into the device, firewall hint; `--preview` builds and serves the production bundle instead of the HMR dev server. (2) **The promised §5.1 IndexedDB fallback was missing**: `createStore()` went OPFS → MemoryStore, and a plain-http LAN origin is a non-secure context with no `navigator.storage` — so tablets would have run with *no persistence at all*. Implemented `IdbStore` (path-keyed object store, structured-cloned bytes) in the chain OPFS → IndexedDB → memory; `__gpenStoreInfo` exposes the winning backend and `__gpen.saveNow()` flushes saves for deterministic e2e. New `e2e/idb-fallback.mjs` (6 checks): control localhost origin gets OPFS; with `navigator.storage` killed the app reports `idb`, draws, and restores book + ink across reload. Known LAN-http limits (documented in the tutorial + device matrix): File System Access "real folder" storage unavailable, Google OAuth redirect origin must be authorized for the http origin, service workers/clipboard APIs inert.
 - 2026-12-08 (sidebar tool accordion + slim view bar) — user request: "move the tool buttons from the bottom to a collapsable accordion panel at the bottom of the left page/cell bar; only the undo/redo and fit stuff should be at the bottom of the drawing area." The old bottom `Toolbar` split in two: **`ToolPalette`** (mode buttons Draw/Cells/Repeat/Letter/Select, cell-view "Back to page", the tool buttons, stamp picker/＋Stamp…/Packs…/⚙ Tool options…, LetterControls, select/cell hint text, and the selected-cell border controls) now renders inside `<details id="tools-accordion" open>` pinned to the **bottom of the `#side` sidebar** — native `<details>` like the topbar overflow menu (keyboard-accessible, zero state machinery, open by default so every existing e2e selector/click keeps working); **`Toolbar`** slimmed to Undo/Redo + separator + ViewControls (Fit W/H, zoom ±, percent). `#side` became a flex column: scrollable `#side-list` (pages + drawings) above, accordion `flex:none; max-height:48%` with its own scroll below; coarse-pointer summary gets a 44px target. Locked by `e2e/layout.mjs` +4 (accordion placement/default-open, slim bar contents, collapse hides tools, re-open). See §6.30.
+- 2026-12-08 (cell management + touch designer gestures + gap/intersection) — user report: "unable to manage cells on the page … all cells should be selectable objects so they can be moved and resized, currently I can't move any of them" + configurable inter-cell space (0 = shared border) + intersection behaviour (choose front; behind clips; line follows the front curve with the gap). Root cause of "can't move": the touch branch of CanvasView's `onDown` returned early into pan/pinch for **every** touch pointer — the cell hit-test/drag path was mouse/pen-only, so on the tablets the user tests with, a finger on a cell panned the view instead of moving it. Fix: the designer interaction is now pointer-type agnostic (`beginCellsInteraction` / `applyCellDrag` / `finishCellDrag` shared by both paths; a second finger commits an in-flight drag before pinching). Management UI: drawings-menu rows carry −/⧉ (cells) and ＋ (page → shape-picker popup with stock shapes, custom-template dropdown, create-custom link); all undoable via `commitVector`. Gap/intersection: engine `offsetPolygon` (round-join outward offset, winding-independent) + `paintPage` per-layer evenodd exclusion clips against in-front cells offset by `book.meta.cellGap`, plus a hairline stroke of the offset outline as the gap line (gap 0 ⇒ shared border); z-order = cells array order with ⤒/⤓ palette buttons. Rollout caught a compositor crash mid-feature (`f.shape` on `{cell, raster}` layer wrappers instead of `f.cell.shape` — the rAF loop died to a blank canvas with no visible error; the pixel check plus a `pageerror` capture in `e2e/debug-gap.mjs` pinned it in minutes). Page raster keeps the union clip (gap clipping covers cell canvases only — logged limitation). See §6.31 + `e2e/cells-manage.mjs`.

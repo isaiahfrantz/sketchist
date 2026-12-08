@@ -195,6 +195,8 @@ export function CanvasView({ editor, requestRerender }: Props) {
         letterMode: showCells && editor.mode === "letter",
         selection: editor.mode === "select" ? editor.selectionRect : null,
         cellOutline: outlineCell ? { cell: outlineCell } : undefined,
+        cellGap: editor.book.meta.cellGap ?? 0,
+        hairline: 1 / view.scale,
       });
       raf = requestAnimationFrame(frame);
     }
@@ -326,6 +328,88 @@ export function CanvasView({ editor, requestRerender }: Props) {
       cellSaveTimer = setTimeout(() => { cellSaveTimer = null; void editor.saveBook(); }, 500);
     }
 
+    /** Commit (or discard) an in-flight cell drag; shared by pointerup and by
+     *  a second finger taking over the gesture. */
+    function finishCellDrag() {
+      const s = surface();
+      if (cellDrag) {
+        if (cellDrag.kind === "newfreehand") {
+          if (cellDrag.points.length >= 8) {
+            const cell = makeCell(newCellId(), { kind: "freehand", points: cellDrag.points });
+            const cells = [...editor.cellsOf(s.pageId), cell];
+            editor.selectedCellId = cell.id;
+            editor.setCells(s.pageId, cells);
+          } else {
+            editor.selectedCellId = null; // tap on empty = deselect
+          }
+          requestRerender();
+        } else {
+          void editor.saveBook(); // persist vector edits when a drag ends
+        }
+        if (vecBefore) {
+          editor.commitVector(vecBefore.pageId, "cells", vecBefore,
+            { cells: editor.cellsOf(vecBefore.pageId), objects: editor.objectsOf(vecBefore.pageId) });
+          vecBefore = null;
+        }
+        cellDrag = null;
+      }
+    }
+
+    /**
+     * Cells-mode designer interaction (rotate handle → vertex → move/resize →
+     * empty). Returns true when a cell gesture started. `emptyAction` decides
+     * the no-hit case: "freehand" draws a new cell (mouse/pen), "none" leaves
+     * the caller to pan (touch: a finger on empty space pans the view).
+     */
+    function beginCellsInteraction(e: PointerEvent, emptyAction: "freehand" | "none"): boolean {
+      const s = surface();
+      const p = pagePoint(e);
+      // rotate handle on the selected cell: drag turns the cell VIEW about its
+      // center (checked before the shape hit-test so it wins over move/resize)
+      const selForRotate = selectedCellForGesture();
+      if (selForRotate) {
+        const hp = cellRotateHandlePos(selForRotate, view.scale);
+        if (Math.hypot(hp.x - p.x, hp.y - p.y) <= 14 / view.scale) {
+          const b = shapeBounds(selForRotate.shape);
+          const cp = { x: b.x + b.w / 2, y: b.y + b.h / 2 };
+          cellRotate = {
+            cellId: selForRotate.id, cp,
+            angle0: Math.atan2(p.y - cp.y, p.x - cp.x),
+            orig: { ...selForRotate.transform },
+          };
+          return true;
+        }
+      }
+      vecBefore = { pageId: s.pageId, ...editor.snapshotScene(s.pageId) };
+      const cells = editor.cellsOf(s.pageId);
+      const hit = hitTestCells(cells, p, view.scale, editor.selectedCellId);
+      if (hit && hit.vertexIndex >= 0) {
+        cellDrag = { kind: "vertex", cellId: hit.cellId, index: hit.vertexIndex };
+        return true;
+      }
+      if (hit) {
+        const cell = cells.find((c) => c.id === hit.cellId)!;
+        editor.selectedCellId = cell.id;
+        if (nearCellEdge(cell, p, view.scale) && (cell.shape.kind === "rect" || cell.shape.kind === "ellipse")) {
+          // grab the corner OPPOSITE to the pointer as the fixed anchor
+          const b = shapeBounds(cell.shape);
+          const fx = p.x < b.x + b.w / 2 ? b.x + b.w : b.x;
+          const fy = p.y < b.y + b.h / 2 ? b.y + b.h : b.y;
+          cellDrag = { kind: "resize", cellId: cell.id, anchor: { x: fx, y: fy } };
+        } else {
+          cellDrag = { kind: "move", cellId: cell.id, start: p, orig: cell.shape };
+        }
+        requestRerender();
+        return true;
+      }
+      if (emptyAction === "freehand") {
+        // empty spot: start a new freehand cell (points clamped to the page)
+        cellDrag = { kind: "newfreehand", points: [clampPointToBox(p, contentBox)] };
+        requestRerender();
+      }
+      return false;
+    }
+
     const onDown = (e: PointerEvent) => {
       try { canvas.setPointerCapture(e.pointerId); } catch { /* synthetic */ }
       if (e.pointerType === "touch") {
@@ -333,6 +417,8 @@ export function CanvasView({ editor, requestRerender }: Props) {
         const sel = selectedCellForGesture();
         if (touches.size === 2) {
           if (drawPointer !== null) { surface().page.endStroke(); drawPointer = null; }
+          // a cell drag in flight yields to the two-finger gesture
+          finishCellDrag();
           const [a, b] = [...touches.values()];
           if (sel) {
             cellPinch = {
@@ -345,8 +431,12 @@ export function CanvasView({ editor, requestRerender }: Props) {
             pinch = { dist: Math.hypot(a.x - b.x, a.y - b.y), scale: view.scale, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 };
           }
         } else if (touches.size === 1) {
-          if (sel) cellPan = { cellId: sel.id, x: e.clientX, y: e.clientY, orig: { ...sel.transform }, ox0: view.ox, oy0: view.oy, s0: view.scale };
-          else panStart = { x: e.clientX, y: e.clientY, ox: view.ox, oy: view.oy };
+          // cells mode: a finger on a cell moves/resizes it (the designer
+          // gestures are pointer-type agnostic); on empty space the finger pans
+          const s = surface();
+          const handled = s.kind === "page" && editor.mode === "cells"
+            ? beginCellsInteraction(e, "none") : false;
+          if (!handled) panStart = { x: e.clientX, y: e.clientY, ox: view.ox, oy: view.oy };
         }
         return; // fingers never draw
       }
@@ -409,48 +499,7 @@ export function CanvasView({ editor, requestRerender }: Props) {
         return;
       }
       // cells designer mode
-      const p = pagePoint(e);
-      // rotate handle on the selected cell: drag turns the cell VIEW about its
-      // center (checked before the shape hit-test so it wins over move/resize)
-      const selForRotate = selectedCellForGesture();
-      if (selForRotate) {
-        const hp = cellRotateHandlePos(selForRotate, view.scale);
-        if (Math.hypot(hp.x - p.x, hp.y - p.y) <= 14 / view.scale) {
-          const b = shapeBounds(selForRotate.shape);
-          const cp = { x: b.x + b.w / 2, y: b.y + b.h / 2 };
-          cellRotate = {
-            cellId: selForRotate.id, cp,
-            angle0: Math.atan2(p.y - cp.y, p.x - cp.x),
-            orig: { ...selForRotate.transform },
-          };
-          return;
-        }
-      }
-      vecBefore = { pageId: s.pageId, ...editor.snapshotScene(s.pageId) };
-      const cells = editor.cellsOf(s.pageId);
-      const hit = hitTestCells(cells, p, view.scale, editor.selectedCellId);
-      if (hit && hit.vertexIndex >= 0) {
-        cellDrag = { kind: "vertex", cellId: hit.cellId, index: hit.vertexIndex };
-        return;
-      }
-      if (hit) {
-        const cell = cells.find((c) => c.id === hit.cellId)!;
-        editor.selectedCellId = cell.id;
-        if (nearCellEdge(cell, p, view.scale) && (cell.shape.kind === "rect" || cell.shape.kind === "ellipse")) {
-          // grab the corner OPPOSITE to the pointer as the fixed anchor
-          const b = shapeBounds(cell.shape);
-          const fx = p.x < b.x + b.w / 2 ? b.x + b.w : b.x;
-          const fy = p.y < b.y + b.h / 2 ? b.y + b.h : b.y;
-          cellDrag = { kind: "resize", cellId: cell.id, anchor: { x: fx, y: fy } };
-        } else {
-          cellDrag = { kind: "move", cellId: cell.id, start: p, orig: cell.shape };
-        }
-        requestRerender();
-        return;
-      }
-      // empty spot: start a new freehand cell (points clamped to the page)
-      cellDrag = { kind: "newfreehand", points: [clampPointToBox(p, contentBox)] };
-      requestRerender();
+      beginCellsInteraction(e, "freehand");
     };
 
     function applyCellPan(e: PointerEvent) {
@@ -487,6 +536,9 @@ export function CanvasView({ editor, requestRerender }: Props) {
       if (e.pointerType === "touch") {
         if (!touches.has(e.pointerId)) return;
         touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        // a cell drag in flight applies to touch moves too (the designer
+        // gestures are pointer-type agnostic)
+        if (touches.size === 1 && cellDrag) { applyCellDrag(e); return; }
         if (touches.size === 1 && cellPan) { applyCellPan(e); return; }
         if (touches.size === 1 && panStart) {
           view.ox = panStart.ox + (e.clientX - panStart.x);
@@ -560,6 +612,14 @@ export function CanvasView({ editor, requestRerender }: Props) {
         return;
       }
       if (!cellDrag) return;
+      applyCellDrag(e);
+    };
+
+    /** Apply an in-flight cell drag (move/resize/vertex/newfreehand). Shared
+     *  by the mouse/pen path and the touch path (§6.31: touch must move cells). */
+    function applyCellDrag(e: PointerEvent) {
+      const s = surface();
+      const p = pagePoint(e);
       const cells = editor.cellsOf(s.pageId);
       const dragCellId = cellDrag.kind !== "newfreehand" ? cellDrag.cellId : "";
       const idx = cells.findIndex((c) => c.id === dragCellId);
@@ -581,7 +641,7 @@ export function CanvasView({ editor, requestRerender }: Props) {
         const last = cellDrag.points[cellDrag.points.length - 1];
         if (Math.hypot(p.x - last.x, p.y - last.y) > 6 / view.scale) cellDrag.points.push(clampPointToBox(p, contentBox));
       }
-    };
+    }
 
     function applyPinch(_e: PointerEvent) {
       if (!pinch) return;
@@ -630,28 +690,7 @@ export function CanvasView({ editor, requestRerender }: Props) {
         if (sel && (sel.w < 4 || sel.h < 4)) editor.selectionRect = null; // tap clears
         requestRerender();
       }
-      if (cellDrag) {
-        const s = surface();
-        if (cellDrag.kind === "newfreehand") {
-          if (cellDrag.points.length >= 8) {
-            const cell = makeCell(newCellId(), { kind: "freehand", points: cellDrag.points });
-            const cells = [...editor.cellsOf(s.pageId), cell];
-            editor.selectedCellId = cell.id;
-            editor.setCells(s.pageId, cells);
-          } else {
-            editor.selectedCellId = null; // tap on empty = deselect
-          }
-          requestRerender();
-        } else {
-          void editor.saveBook(); // persist vector edits when a drag ends
-        }
-        if (vecBefore) {
-          editor.commitVector(vecBefore.pageId, "cells", vecBefore,
-            { cells: editor.cellsOf(vecBefore.pageId), objects: editor.objectsOf(vecBefore.pageId) });
-          vecBefore = null;
-        }
-        cellDrag = null;
-      }
+      finishCellDrag();
     };
 
     const onDblClick = async (e: MouseEvent) => {
