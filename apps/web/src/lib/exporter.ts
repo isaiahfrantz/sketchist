@@ -93,6 +93,8 @@ export interface PdfOptions {
   /** output resolution; physical page size stays constant (DESIGN §5.4 presets) */
   dpi?: number;
   quality?: PdfQuality;
+  /** per-finished-page progress for UI feedback during long exports (§6.35) */
+  onProgress?: (done: number, total: number) => void;
 }
 
 export async function exportBookPdfBytes(ed: BookEditor, opts: PdfOptions = {}): Promise<Uint8Array> {
@@ -101,11 +103,15 @@ export async function exportBookPdfBytes(ed: BookEditor, opts: PdfOptions = {}):
   const pdf = await PDFDocument.create();
   // physical size from the working raster at BASE_DPI (constant across dpi)
   const pageW = PAGE_W * PT_PER_PX, pageH = PAGE_H * PT_PER_PX;
+  const total = ed.book.pageOrder.length;
+  let done = 0;
   for (const pageId of ed.book.pageOrder) {
     const jpeg = await renderPageBytes(ed, pageId, scale, "image/jpeg", JPEG_QUALITY[opts.quality ?? "high"]);
     const img = await pdf.embedJpg(jpeg.slice().buffer as ArrayBuffer);
     const page = pdf.addPage([pageW, pageH]);
     page.drawImage(img, { x: 0, y: 0, width: pageW, height: pageH });
+    done++;
+    opts.onProgress?.(done, total);
   }
   pdf.setTitle(ed.book.meta.title);
   return pdf.save();

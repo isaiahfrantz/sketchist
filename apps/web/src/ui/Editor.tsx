@@ -36,6 +36,14 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   const [showStampEditor, setShowStampEditor] = useState(false);
   const [showPacks, setShowPacks] = useState(false);
   const [showExport, setShowExport] = useState(false);
+  // §6.35: export feedback — label of the in-flight export (null = idle) and
+  // per-page progress; buttons disable while exporting so repeated clicks
+  // cannot queue duplicate downloads
+  const [exporting, setExporting] = useState<string | null>(null);
+  const [exportProg, setExportProg] = useState<{ done: number; total: number } | null>(null);
+  // synchronous mirror of `exporting`: React state flushes after the tick, so
+  // an impatient double-click (same task) is only blocked by the ref
+  const exportingRef = useRef(false);
   const [showRepeatBuilder, setShowRepeatBuilder] = useState(false);
   const [exportDpi, setExportDpi] = useState(150);
   const [exportQuality, setExportQuality] = useState<PdfQuality>("high");
@@ -147,13 +155,23 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor, version, packsVersion, showPacks, showStampEditor, showExport]);
 
-  const runExport = async (fn: () => Promise<void>) => {
+  const runExport = async (label: string, fn: () => Promise<void>) => {
+    // re-entry guard: a second click while exporting is ignored, so repeated
+    // clicks can never queue duplicate downloads (user report 2026-12-08)
+    if (exportingRef.current) return;
+    exportingRef.current = true;
+    setExporting(label);
+    setExportProg(null);
     setMsg("exporting…");
     try {
       await fn();
       setMsg("exported");
     } catch (e) {
       setMsg(`export failed: ${String((e as Error)?.message ?? e)}`);
+    } finally {
+      exportingRef.current = false;
+      setExporting(null);
+      setExportProg(null);
     }
   };
   const bookName = () => safeFileName(editor.book.meta.title);
@@ -187,20 +205,25 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
     if (!t) throw new Error("storage system not found");
     await t.writeFile(name, bytes, mime);
   };
-  const exportPng = () => runExport(async () => {
+  const exportPng = () => runExport("PNG", async () => {
     await deliver(`${bookName()}-page.png`, await exportPagePngBytes(editor, editor.activePageId), "image/png");
   });
-  const exportCbz = () => runExport(async () => {
+  const exportCbz = () => runExport("CBZ", async () => {
     await deliver(`${bookName()}.cbz`, await exportBookCbzBytes(editor), "application/vnd.comicbook+zip");
   });
-  const exportPdf = () => runExport(async () => {
-    await deliver(`${bookName()}.pdf`, await exportBookPdfBytes(editor, { dpi: exportDpi, quality: exportQuality }), "application/pdf");
+  const exportPdf = () => runExport("PDF", async () => {
+    await deliver(`${bookName()}.pdf`,
+      await exportBookPdfBytes(editor, {
+        dpi: exportDpi, quality: exportQuality,
+        onProgress: (done, total) => setExportProg({ done, total }),
+      }),
+      "application/pdf");
   });
-  const exportWebtoon = () => runExport(async () => {
+  const exportWebtoon = () => runExport("webtoon PNG", async () => {
     await deliver(`${bookName()}-webtoon.png`, await exportBookWebtoonBytes(editor), "image/png");
   });
   /** desktop only: native Save-as… dialog for the book CBZ */
-  const saveToDisk = () => runExport(async () => {
+  const saveToDisk = () => runExport("save to disk", async () => {
     const d = window.gutterpenDesktop;
     if (!d) throw new Error("desktop only");
     const bytes = await exportBookCbzBytes(editor);
@@ -208,7 +231,7 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
     setMsg(path ? `saved to ${path}` : "save cancelled");
   });
   /** email/share the book as a zip (CBZ); falls back to download */
-  const shareBook = () => runExport(async () => {
+  const shareBook = () => runExport("share", async () => {
     const bytes = await exportBookCbzBytes(editor);
     const name = `${bookName()}.cbz`;
     const file = new File([bytes.slice() as BlobPart], name, { type: "application/vnd.comicbook+zip" });
@@ -522,9 +545,17 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
         </div>
       )}
       {showExport && (
-        <div className="modal-back" onClick={() => setShowExport(false)}>
-          <div className="modal" role="dialog" aria-modal="true" aria-label="Export" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-back" onClick={() => { if (!exporting) setShowExport(false); }}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label="Export"
+            data-exporting={exporting ? "1" : undefined}
+            onClick={(e) => e.stopPropagation()}>
             <h2>Export</h2>
+            {exporting && (
+              <div className="sub" data-export-progress style={{ marginTop: 0 }}>
+                Exporting {exporting}{exportProg ? ` — page ${exportProg.done}/${exportProg.total}…` : "…"}
+                {" "}buttons are disabled until it finishes.
+              </div>
+            )}
             <div className="row" style={{ marginTop: 0 }}>
               <label>to
                 <select data-export-dest value={exportDest} onChange={(e) => setExportDest(e.target.value)}>
@@ -540,24 +571,24 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
             </div>
             <div className="row spread">
               <span>Current page — PNG (working resolution)</span>
-              <button data-export-png onClick={() => void exportPng()}>PNG</button>
+              <button data-export-png disabled={!!exporting} onClick={() => void exportPng()}>PNG</button>
             </div>
             <div className="row spread">
               <span>Whole book — CBZ (comic archive)</span>
               <span className="row" style={{ marginTop: 0 }}>
-                <button data-export-share onClick={() => void shareBook()}>Email / share…</button>
-                <button data-export-cbz onClick={() => void exportCbz()}>CBZ</button>
+                <button data-export-share disabled={!!exporting} onClick={() => void shareBook()}>Email / share…</button>
+                <button data-export-cbz disabled={!!exporting} onClick={() => void exportCbz()}>CBZ</button>
               </span>
             </div>
             {isDesktop() && (
               <div className="row spread">
                 <span>Save the book to this computer… (native dialog)</span>
-                <button data-save-disk onClick={() => void saveToDisk()}>Save to disk…</button>
+                <button data-save-disk disabled={!!exporting} onClick={() => void saveToDisk()}>Save to disk…</button>
               </div>
             )}
             <div className="row spread">
               <span>Whole book — webtoon vertical strip (scroll-ready)</span>
-              <button data-export-webtoon onClick={() => void exportWebtoon()}>PNG</button>
+              <button data-export-webtoon disabled={!!exporting} onClick={() => void exportWebtoon()}>PNG</button>
             </div>
             <div className="row spread">
               <span>Whole book — PDF</span>
@@ -570,7 +601,7 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
                   <option value="medium">medium</option>
                   <option value="low">low</option>
                 </select>
-                <button data-export-pdf onClick={() => void exportPdf()}>PDF</button>
+                <button data-export-pdf disabled={!!exporting} onClick={() => void exportPdf()}>PDF</button>
               </span>
             </div>
           </div>

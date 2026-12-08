@@ -158,6 +158,29 @@ export async function runSpec({ url }) {
     await download.saveAs(saved);
     const uiFiles = unzip(new Uint8Array(readFileSync(saved)));
     check("UI-downloaded CBZ is a valid 2-page archive", Object.keys(uiFiles).length === 2, JSON.stringify(Object.keys(uiFiles)));
+    // ---------- 5. export feedback: progress + re-entry guard (§6.35) ----------
+    // 2 pages at 300 dpi is slow enough to observe the busy state
+    await page.selectOption("[data-export-dpi]", "300");
+    const downloads = [];
+    page.on("download", (d) => downloads.push(d));
+    // impatient double-click in ONE task (before React re-renders): the
+    // synchronous ref guard must swallow the second click
+    await page.evaluate(() => {
+      const b = document.querySelector("[data-export-pdf]");
+      b.click(); b.click();
+    });
+    await page.waitForSelector("[data-export-progress]", { timeout: 5000 });
+    check("PDF export shows in-dialog progress", true);
+    const busy = await page.evaluate(() => ({
+      disabled: document.querySelector("[data-export-pdf]")?.disabled === true,
+      exporting: document.querySelector("[data-exporting]")?.getAttribute("data-exporting") === "1",
+    }));
+    check("export buttons disable while exporting", busy.disabled && busy.exporting, JSON.stringify(busy));
+    await page.waitForFunction(() =>
+      document.querySelector("[data-export-pdf]")?.disabled === false, { timeout: 60000 });
+    check("buttons re-enable after the export finishes", true);
+    await page.waitForTimeout(500);
+    check("repeated clicks produce exactly one download", downloads.length === 1, `n=${downloads.length}`);
     await page.keyboard.press("Escape");
   } finally {
     await browser.close();

@@ -463,6 +463,25 @@ User request: "the app should be centered in the page with the controls wrapped 
   `data-stroke-count`, create enabled with two strokes, rotation selector
   offers 0/90/180/270) and the rect point-count check updated to 4·R·48.
 
+### 6.35 Export feedback + re-entry guard (2026-12-08)
+
+- **User report**: exporting to PDF gave no indication it was working, so the
+  button was clicked repeatedly and the browser warned about duplicate
+  downloads of the same file.
+- **In-dialog feedback**: `runExport(label, fn)` now tracks an in-flight
+  export; the Export modal shows a progress line ("Exporting PDF — page 3/12…
+  buttons are disabled until it finishes.") fed by a new
+  `PdfOptions.onProgress(done, total)` hook in the exporter, and **every
+  export button disables** while one is in flight (the backdrop also stops
+  closing the modal mid-export).
+- **Re-entry guard**: `runExport` returns immediately when an export is in
+  flight, checked through a **synchronous ref** (`exportingRef`) because React
+  state flushes after the tick — an impatient double-click in one task must
+  not start two exports.
+- **Lock-in**: `e2e/m5-export.mjs` +4 (progress line appears; buttons +
+  `data-exporting` busy state; buttons re-enable after completion; a
+  same-task double-click yields exactly one download).
+
 ---
 
 ## 7. Testing & quality (kept current per AGENTS.md)
@@ -554,3 +573,4 @@ Recorded device traces from the iPad (M6) get committed as regression fixtures.
 - 2026-12-08 (icon tool grid + slide-out tool-options panel) — user request: GIMP-style square picture buttons instead of worded tool buttons, plus a slide-out vertical right panel with the current tool's settings. `ToolIcon` renders per-tool SVG silhouettes (droplet fallback for pack tools) in a wrapping `.tool-grid` of square buttons (34px / 44px coarse) with title/aria-label/aria-pressed; the ⚙ modal became `ToolOptionsPanel`, docked to the drawing area's right edge and sliding via transform (canvas never reflows; ⚙ edge tab + ✕ toggle; closed state `inert` so its controls leave the tab order). Same persisted `tools/overrides.json` mechanism, now live-editing while drawing. m3 repointed from modal selectors to `data-open` transitions +3 checks. See §6.32.
 - 2026-12-08 (Custom cell rename + gap default 10 + builder size + pen lift) — four user asks in one pass. "Repeat cell builder" → **Custom cell** in every user-facing label (selectors unchanged). The inter-cell gap moves from a per-book `book.meta.cellGap` (default 0) to a **library-wide setting** (`settings/cells.json`, `DEFAULT_CELL_GAP = 10`) carried on `BookEditor` and read by the renderer + exporter; edited from the palette and a new **Cells** section on `#/settings` with **Reset to 10** — "remember the value you ask for and be resetable in the configuration page". Builder segment canvas 260×120 → 390×180 (1.5×, modal widened). Pen-lift bug: the segment canvas appended points on every pointermove once a stroke existed, so drawing never stopped on release — a `penDown` ref now gates moves (up/cancel clear it) and pressing again continues the segment. e2e: repeat-cell +1, cells-manage +4 (two races fixed along the way: OPFS createWritable truncates before writing so reads retry on empty buffers, and `__gpen` dies with the editor so the settings-page check aliases the store first). See §6.33.
 - 2026-12-08 (sketch strokes + wrapped tiling + rotation) — two follow-ups on the Custom cell builder. (1) "Normal sketch area not a line-point connector": the pen-lift fix from §6.33 made press-again *continue* the polyline, which drew a connector when the user lifted and restarted elsewhere — the builder now stores independent `strokes: Pt[][]` (press = new stroke, moves append to the last while pressed), renders all of them (latest = the active segment in full ink, earlier faint), and `spec.segment` is the latest stroke only, so a connector is structurally impossible; template load seeds one stroke. (2) "Vertical lines should be the segment rotated 90° … so wrapped, with an advanced rotation option": `buildRepeatCell`'s rect kind now tiles **all four edges** in edge-local coordinates traversed clockwise (verticals read as the segment rotated 90°, band wraps corner-to-corner), and `RepeatCellSpec.rot` (builder select 0/90/180/270 CW) rotates the built polygon about its centre. Interpretation note: the per-edge 90° steps are delivered by edge-local tiling (the edge frame rotates with the edge); `rot` is the user-selectable global spin. Unit tests cover four-edge counts, the ±half-tile bbox growth, and the 90° bbox swap; repeat-cell e2e +3 and the rect point-count check moved to 4·R·48. See §6.34.
+- 2026-12-08 (export feedback + re-entry guard) — user report: PDF export gave no visible indication it was running, so repeated clicks queued duplicate downloads and the browser warned. The Export modal now shows an in-dialog progress line ("Exporting PDF — page 3/12…") fed by a new `PdfOptions.onProgress` hook, disables every export button (and backdrop-close) while one is in flight, and `runExport` guards re-entry through a **synchronous ref** — React state flushes after the tick, so a same-task double-click would otherwise start two exports. m5 +4 checks (progress visible, busy state, re-enable, exactly one download from a double-click). See §6.35.
