@@ -542,6 +542,24 @@ User request: "the app should be centered in the page with the controls wrapped 
   pixel helpers gained an alpha gate — transparent canvas margin was being
   counted as ink and drowned the centroid signal.
 
+### 6.37b Magic-select touch fix + Delete/Escape parity (2026-12-08)
+
+- **Bug (user-reported: "magic select isnt doing anything")**: the touch
+  branch of `onDown` returned before the magic intercept — on a tablet a
+  finger tap with the wand just panned the view, so the tool appeared dead.
+  The intercept is now a `tryMagicSelect(e)` helper called from **both** the
+  one-finger touch path (before the cell-move/pan gestures claim the tap;
+  two-finger pinch/zoom still win) and the mouse/pen path.
+- **GIMP-parity additions**: Delete/Backspace erases everything inside the
+  perimeter (`eraseShapeSelection` — cut without the clipboard); Escape
+  clears the selection; Ctrl+C/X on an empty interior now says
+  "no ink inside the selection" instead of silently doing nothing.
+- **Spec-geometry note**: the m3 smudge re-seed stroke must CROSS the smudge
+  drag — re-seeding on the drag's own line re-blends ink in place and moves
+  no centroid (this is what briefly turned the smudge check red).
+- **Lock-in**: `e2e/m3-tools.mjs` +3 (Escape clears; finger tap with the wand
+  selects; Delete erases the interior).
+
 ---
 
 ## 7. Testing & quality (kept current per AGENTS.md)

@@ -411,6 +411,23 @@ export function CanvasView({ editor, requestRerender }: Props) {
       return false;
     }
 
+    /** Magic select tool (§6.37): a click/tap turns the topmost shape under
+     *  the pointer into the selection perimeter — it never paints. Returns
+     *  true when the magic tool handled the pointer (touch taps must reach
+     *  this before the finger-pans-the-view path, §6.37b). */
+    const tryMagicSelect = (e: PointerEvent): boolean => {
+      const s = surface();
+      if (s.kind !== "page" || s.page.tool.id !== "core.magic") return false;
+      const pm = pagePoint(e);
+      clipboard.setCursorHint(pm);
+      const hit = [...editor.cellsOf(s.pageId)].reverse()
+        .find((c) => pointInShape(pm, c.shape));
+      editor.selectionShape = hit ? hit.shape : null;
+      editor.selectionRect = null;
+      requestRerender();
+      return true;
+    };
+
     const onDown = (e: PointerEvent) => {
       try { canvas.setPointerCapture(e.pointerId); } catch { /* synthetic */ }
       if (e.pointerType === "touch") {
@@ -432,6 +449,9 @@ export function CanvasView({ editor, requestRerender }: Props) {
             pinch = { dist: Math.hypot(a.x - b.x, a.y - b.y), scale: view.scale, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 };
           }
         } else if (touches.size === 1) {
+          // the wand selects with a finger too (§6.37b) — before the
+          // cell-move/pan gestures below claim the tap
+          if (tryMagicSelect(e)) return;
           // cells mode: a finger on a cell moves/resizes it (the designer
           // gestures are pointer-type agnostic); on empty space the finger pans
           const s = surface();
@@ -452,17 +472,7 @@ export function CanvasView({ editor, requestRerender }: Props) {
 
       // magic select tool (§6.37): the click turns the topmost shape under the
       // pointer into the selection perimeter — it never paints
-      const sMagic = surface();
-      if (sMagic.kind === "page" && sMagic.page.tool.id === "core.magic") {
-        const pm = pagePoint(e);
-        clipboard.setCursorHint(pm);
-        const hit = [...editor.cellsOf(sMagic.pageId)].reverse()
-          .find((c) => pointInShape(pm, c.shape));
-        editor.selectionShape = hit ? hit.shape : null;
-        editor.selectionRect = null;
-        requestRerender();
-        return;
-      }
+      if (tryMagicSelect(e)) return;
 
       const s = surface();
       if (s.kind === "cell") {

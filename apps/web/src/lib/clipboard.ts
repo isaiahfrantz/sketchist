@@ -64,6 +64,15 @@ export function copyShapeSelection(editor: BookEditor, shape: CellShape, cut: bo
   return true;
 }
 
+/** Delete the pixels inside the magic-select perimeter (GIMP-parity Delete,
+ *  §6.37b). Always succeeds — an empty selection is a no-op on the grid. */
+export function eraseShapeSelection(editor: BookEditor, shape: CellShape): boolean {
+  const s = editor.surface;
+  eraseShape(s.page.grid, shapePolygon(shape));
+  editor.noteDirty(s.docId, s.page.grid.takeDirty());
+  return true;
+}
+
 /** Paste the raster clip centered on `at` (else the cursor hint, else the origin). */
 export function pasteRasterAt(
   editor: BookEditor, at?: { x: number; y: number } | null,

@@ -8,7 +8,7 @@ import {
   type Cell, type StampMeta, type StampMask, type ToolSpec, type TopObject, type BalloonObject,
   type CellShape, type CellTemplate, type Pt,
 } from "@gutterpen/engine";
-import { clipboard, copySelection, copyShapeSelection, pasteRasterAt, pasteObjects } from "../lib/clipboard";
+import { clipboard, copySelection, copyShapeSelection, eraseShapeSelection, pasteRasterAt, pasteObjects } from "../lib/clipboard";
 import { PAGE_W, PAGE_H, pageLabel, DEFAULT_CELL_GAP, CELLS_CONFIG, type BookEditor } from "../lib/editor";
 import {
   exportPagePngBytes, exportBookCbzBytes, exportBookPdfBytes, exportBookWebtoonBytes,
@@ -118,6 +118,7 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
         else if (showStampEditor) setShowStampEditor(false);
         else if (toolSettingsFor) setToolSettingsFor(null);
         else if (showExport) setShowExport(false);
+        else if (editor.selectionShape) { editor.selectionShape = null; bump(); }
         else if (s.kind === "cell") { void editor.openPage(s.pageId).then(bump); }
         else { editor.selectedCellId = null; bump(); }
         return;
@@ -135,7 +136,11 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
       else if (id === "edit.cut") copyCurrent(true);
       else if (id === "edit.paste") pasteCurrent();
       else if (id === "edit.delete") {
-        if (editor.mode === "cells" && editor.selectedCellId) removeSelected();
+        if (editor.selectionShape) {
+          eraseShapeSelection(editor, editor.selectionShape);
+          setMsg("erased selection"); bump();
+        }
+        else if (editor.mode === "cells" && editor.selectedCellId) removeSelected();
         else if (editor.mode === "letter" && editor.selectedObjectId) removeSelectedObject();
       } else if (id === "mode.cells") { editor.mode = editor.mode === "cells" ? "draw" : "cells"; bump(); }
       else if (id === "mode.letter") { editor.mode = editor.mode === "letter" ? "draw" : "letter"; bump(); }
@@ -403,6 +408,7 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
     // magic-select perimeter wins over the rect selection (§6.37)
     if (editor.selectionShape) {
       if (copyShapeSelection(editor, editor.selectionShape, cut)) setMsg(cut ? "cut" : "copied");
+      else setMsg("no ink inside the selection");
       return;
     }
     if (editor.mode === "select" && editor.selectionRect) {

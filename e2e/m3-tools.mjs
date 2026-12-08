@@ -317,6 +317,37 @@ export async function runSpec({ url }) {
     await page.waitForTimeout(200);
     check("magic copy + paste duplicates the ink", (await inkCount()) > ink0 + 50,
       `before=${ink0} after=${await inkCount()}`);
+    // Escape clears the magic selection (§6.37b)
+    await page.keyboard.press("Escape");
+    check("Escape clears the magic selection",
+      await page.evaluate(() => !window.__gpen.editor.selectionShape));
+    // finger tap with the wand selects too — the touch path used to skip it (§6.37b)
+    await page.evaluate(([x, y]) => {
+      const canvas = document.getElementById("view");
+      const rect = canvas.getBoundingClientRect();
+      const ev = (type) => new PointerEvent(type, {
+        pointerId: 9, pointerType: "touch", isPrimary: true, button: 0,
+        buttons: type === "pointerup" ? 0 : 1,
+        clientX: rect.left + x, clientY: rect.top + y, bubbles: true, cancelable: true,
+      });
+      canvas.dispatchEvent(ev("pointerdown"));
+      canvas.dispatchEvent(ev("pointerup"));
+    }, P(800, 1100));
+    check("finger tap with the wand selects",
+      await page.evaluate(() => !!window.__gpen.editor.selectionShape));
+    // Delete erases everything inside the perimeter (GIMP parity, §6.37b)
+    const beforeDel = await inkCount();
+    await page.keyboard.press("Delete");
+    await page.waitForTimeout(150);
+    const afterDel = await inkCount();
+    check("Delete erases the selection interior", afterDel < beforeDel - 50,
+      `before=${beforeDel} after=${afterDel}`);
+    // re-seed ink for the smudge check (Delete cleared the interior).
+    // Anti-diagonal so the smudge drag (main diagonal) CROSSES it — smudging
+    // along the same line as the ink just re-blends it and moves no centroid.
+    await page.keyboard.press("Escape");
+    await page.click('[data-tool="core.pen"]');
+    stroke(line(P(600, 1300), P(1000, 900)));
     // smudge drag through the ink shifts its centroid along the drag
     const centroidX = () => page.evaluate(() => {
       const c = document.getElementById("view");
