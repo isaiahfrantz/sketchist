@@ -25,17 +25,22 @@ export function RepeatCellBuilder({ editor, onClose, onCreated }: {
   onCreated(): void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [drawing, setDrawing] = useState<Pt[]>([]);
+  // §6.34: a normal sketch area — every stroke is independent; the segment
+  // used for the cell is the latest stroke (earlier strokes stay as faint
+  // history). No connector is ever drawn between strokes.
+  const [strokes, setStrokes] = useState<Pt[][]>([]);
+  const drawing = strokes.length ? strokes[strokes.length - 1] : [];
   const [kind, setKind] = useState<RepeatCellKind>("rect");
   const [repeats, setRepeats] = useState(3);
   const [sides, setSides] = useState(6);
   const [w, setW] = useState(600);
   const [h, setH] = useState(400);
+  const [rot, setRot] = useState(0);
   const [templates, setTemplates] = useState<CellTemplate[]>([]);
   const [tplName, setTplName] = useState("");
   const [msg, setMsg] = useState("");
 
-  const spec: RepeatCellSpec = { kind, segment: drawing, repeats, sides, w, h };
+  const spec: RepeatCellSpec = { kind, segment: drawing, repeats, sides, w, h, rot };
   const shape = drawing.length >= 2 ? buildRepeatCell(spec) : null;
 
   const refreshTemplates = useCallback(async () => {
@@ -58,20 +63,23 @@ export function RepeatCellBuilder({ editor, onClose, onCreated }: {
     ctx.clearRect(0, 0, CW, CH);
     ctx.fillStyle = "#f4f1ea";
     ctx.fillRect(0, 0, CW, CH);
-    if (drawing.length >= 2) {
-      ctx.strokeStyle = "#101216";
-      ctx.lineWidth = 2;
-      ctx.lineJoin = "round";
-      ctx.beginPath();
-      ctx.moveTo(drawing[0].x, drawing[0].y);
-      for (const p of drawing.slice(1)) ctx.lineTo(p.x, p.y);
-      ctx.stroke();
-    } else {
+    if (!strokes.length) {
       ctx.fillStyle = "#7d8694";
       ctx.font = "12px monospace";
       ctx.fillText("draw a line/curve here…", 12, CH / 2);
     }
-  }, [drawing]);
+    ctx.lineWidth = 2;
+    ctx.lineJoin = "round";
+    strokes.forEach((st, si) => {
+      if (st.length < 2) return;
+      // latest stroke = the segment (full ink); earlier strokes stay faint
+      ctx.strokeStyle = si === strokes.length - 1 ? "#101216" : "rgba(16,18,22,.35)";
+      ctx.beginPath();
+      ctx.moveTo(st[0].x, st[0].y);
+      for (const p of st.slice(1)) ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+    });
+  }, [strokes]);
   useEffect(drawCanvas, [drawCanvas]);
 
   const segPoint = (e: React.PointerEvent): Pt => {
@@ -152,7 +160,7 @@ export function RepeatCellBuilder({ editor, onClose, onCreated }: {
     setRepeats(t.spec.repeats);
     setSides(t.spec.sides ?? 6);
     setW(t.spec.w); setH(t.spec.h);
-    setDrawing(t.spec.segment ?? []);
+    setStrokes(t.spec.segment && t.spec.segment.length ? [t.spec.segment] : []);
     setMsg(`loaded: ${t.name}`);
   };
 
@@ -169,24 +177,29 @@ export function RepeatCellBuilder({ editor, onClose, onCreated }: {
         <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
           <div>
             <div style={{ color: "#7d8694", fontSize: 11, marginBottom: 4 }}>1 · Draw the segment</div>
-            <canvas ref={canvasRef} data-segment-canvas
+            <canvas ref={canvasRef} data-segment-canvas data-stroke-count={strokes.length}
               style={{ width: CW, height: CH, borderRadius: 6, cursor: "crosshair", touchAction: "none", display: "block" }}
               onPointerDown={(e) => {
                 (e.target as HTMLCanvasElement).setPointerCapture(e.pointerId);
                 penDown.current = true;
-                // lift-and-press-again continues the segment; Clear starts over
-                if (!drawing.length) setDrawing([segPoint(e)]);
+                // a new press starts a new stroke — no connector between them
+                setStrokes((s) => [...s, [segPoint(e)]]);
               }}
               onPointerMove={(e) => {
-                if (!penDown.current || !drawing.length) return;
-                const p = segPoint(e);
-                const last = drawing[drawing.length - 1];
-                if (Math.hypot(p.x - last.x, p.y - last.y) > 2) setDrawing([...drawing, p]);
+                if (!penDown.current) return;
+                setStrokes((s) => {
+                  if (!s.length) return s;
+                  const cur = s[s.length - 1];
+                  const p = segPoint(e);
+                  const last = cur[cur.length - 1];
+                  if (Math.hypot(p.x - last.x, p.y - last.y) <= 2) return s;
+                  return [...s.slice(0, -1), [...cur, p]];
+                });
               }}
               onPointerUp={() => { penDown.current = false; }}
               onPointerCancel={() => { penDown.current = false; }}
             />
-            <button data-segment-clear style={{ marginTop: 6 }} onClick={() => setDrawing([])}>Clear segment</button>
+            <button data-segment-clear style={{ marginTop: 6 }} onClick={() => setStrokes([])}>Clear segment</button>
           </div>
           <div>
             <div style={{ color: "#7d8694", fontSize: 11, marginBottom: 4 }}>2 · Preview</div>
@@ -206,6 +219,14 @@ export function RepeatCellBuilder({ editor, onClose, onCreated }: {
                 onChange={(e) => setSides(Math.max(3, Math.min(24, Number(e.target.value) || 3)))} />
             </label>
           )}
+          <label title="Advanced: rotate the built cell clockwise">rotation
+            <select data-seg-rot value={rot} onChange={(e) => setRot(Number(e.target.value))}>
+              <option value={0}>0°</option>
+              <option value={90}>90° CW</option>
+              <option value={180}>180°</option>
+              <option value={270}>270° CW</option>
+            </select>
+          </label>
         </div>
         <div className="row" style={{ flexWrap: "wrap" }}>
           <label>repeat ×

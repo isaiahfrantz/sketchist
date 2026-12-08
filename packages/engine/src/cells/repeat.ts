@@ -27,6 +27,8 @@ export interface RepeatCellSpec {
   /** target cell size in page px */
   w: number;
   h: number;
+  /** advanced: rotate the built cell clockwise by this many degrees (§6.34) */
+  rot?: number;
 }
 
 /** Profile samples per repeat tile. */
@@ -83,19 +85,51 @@ export function buildRepeatCell(spec: RepeatCellSpec): CellShape {
   const n = profile.length;
   const R = clampInt(spec.repeats, 1, 32);
   const w = Math.max(8, spec.w), h = Math.max(8, spec.h);
+  const shape = buildShape(spec, profile, n, R, w, h);
+  const rot = Number.isFinite(spec.rot ?? 0) ? Math.round((spec.rot ?? 0) / 90) * 90 : 0;
+  if (!rot) return shape;
+  // advanced option: rotate the built cell clockwise (screen coords, y down)
+  let cx = 0, cy = 0;
+  for (const p of shape.points) { cx += p.x; cy += p.y; }
+  cx /= shape.points.length; cy /= shape.points.length;
+  const a = (rot * Math.PI) / 180, cos = Math.cos(a), sin = Math.sin(a);
+  return {
+    kind: "freehand",
+    points: shape.points.map((p) => {
+      const dx = p.x - cx, dy = p.y - cy;
+      return { x: cx + dx * cos - dy * sin, y: cy + dx * sin + dy * cos };
+    }),
+  };
+}
+
+/**
+ * Tile the segment profile around the shape. Every edge carries the profile
+ * in edge-local coordinates (run along the edge, bump along the inward
+ * normal), so the vertical sides read as the segment rotated 90° and the band
+ * wraps corner-to-corner in clockwise traversal order (§6.34).
+ */
+function buildShape(spec: RepeatCellSpec, profile: Pt[], n: number, R: number, w: number, h: number): CellShape {
   switch (spec.kind) {
     case "rect": {
-      const tileW = w / R;
-      const top: Pt[] = [];
-      for (let r = 0; r < R; r++) {
-        for (const p of profile) {
-          top.push({ x: (r + p.x) * tileW, y: p.y * tileW });
+      const tileW = w / R, tileH = h / R;
+      // clockwise: top L→R (n down/in), right T→B (n left/in),
+      // bottom R→L (n up/in), left B→T (n right/in)
+      const edge = (ax: number, ay: number, ux: number, uy: number, nx: number, ny: number, tile: number) => {
+        const pts: Pt[] = [];
+        for (let r = 0; r < R; r++) {
+          for (const p of profile) {
+            const along = (r + p.x) * tile;
+            const off = p.y * tile;
+            pts.push({ x: ax + ux * along + nx * off, y: ay + uy * along + ny * off });
+          }
         }
-      }
-      // bottom edge: mirrored profile, right -> left, baseline y = h
-      const bottom: Pt[] = [];
-      for (let i = top.length - 1; i >= 0; i--) bottom.push({ x: top[i].x, y: h - top[i].y });
-      return { kind: "freehand", points: [...top, ...bottom] };
+        return pts;
+      };
+      const top = edge(0, 0, 1, 0, 0, 1, tileW);
+      const right = edge(w, 0, 0, 1, -1, 0, tileH);
+      const bottom = edge(w, h, -1, 0, 0, -1, tileW);
+      const left = edge(0, h, 0, -1, 1, 0, tileH);
+      return { kind: "freehand", points: [...top, ...right, ...bottom, ...left] };
     }
     case "ellipse": {
       const K = Math.max(96, R * 24);

@@ -435,6 +435,34 @@ User request: "the app should be centered in the page with the controls wrapped 
   settings/cells.json; config page shows the stored value; config reset
   returns 10).
 
+### 6.34 Sketch-area strokes + wrapped segment tiling + rotation option (2026-12-08)
+
+- **User requests**: (1) the segment drawer must be a *normal sketch area* —
+  lifting the pen and starting elsewhere must not connect a line between the
+  strokes; (2) when constructing a cell the vertical lines should be the
+  segment rotated 90°, wrapping clockwise (right → top → left → …), with the
+  rotation selectable as an advanced option.
+- **Sketch strokes**: the builder keeps `strokes: Pt[][]`; every press starts
+  an independent stroke and moves only append to the *last* stroke while the
+  button/pen is down, so no connector can ever appear between strokes. All
+  strokes render (latest in full ink = the active segment; earlier strokes
+  faint as history); `spec.segment` is the latest stroke; Clear wipes all;
+  loading a custom template seeds a single stroke from its spec.
+- **Wrapped tiling**: `buildRepeatCell`'s rect kind previously tiled only the
+  top edge (mirrored bottom, straight verticals). Now **all four edges** tile
+  the profile in edge-local coordinates (run along the edge, bump along the
+  inward normal), traversed clockwise — so the vertical sides read as the
+  segment rotated 90° and the band wraps corner-to-corner. Deviations span ±
+  half a tile, so the built box grows by one tile per axis (documented in the
+  unit tests; page-bound clamping still keeps cells inside the page).
+- **Rotation option**: `RepeatCellSpec.rot` (advanced select on the builder:
+  0 / 90° / 180° / 270° clockwise) rotates the built polygon about its centre
+  after tiling; default 0 keeps current behaviour.
+- **Lock-in**: engine unit tests (four-edge tiling count + bbox; rot swaps the
+  bbox at 90°); `e2e/repeat-cell.mjs` +3 (second stroke independent via
+  `data-stroke-count`, create enabled with two strokes, rotation selector
+  offers 0/90/180/270) and the rect point-count check updated to 4·R·48.
+
 ---
 
 ## 7. Testing & quality (kept current per AGENTS.md)
@@ -525,3 +553,4 @@ Recorded device traces from the iPad (M6) get committed as regression fixtures.
 - 2026-12-08 (cell management + touch designer gestures + gap/intersection) — user report: "unable to manage cells on the page … all cells should be selectable objects so they can be moved and resized, currently I can't move any of them" + configurable inter-cell space (0 = shared border) + intersection behaviour (choose front; behind clips; line follows the front curve with the gap). Root cause of "can't move": the touch branch of CanvasView's `onDown` returned early into pan/pinch for **every** touch pointer — the cell hit-test/drag path was mouse/pen-only, so on the tablets the user tests with, a finger on a cell panned the view instead of moving it. Fix: the designer interaction is now pointer-type agnostic (`beginCellsInteraction` / `applyCellDrag` / `finishCellDrag` shared by both paths; a second finger commits an in-flight drag before pinching). Management UI: drawings-menu rows carry −/⧉ (cells) and ＋ (page → shape-picker popup with stock shapes, custom-template dropdown, create-custom link); all undoable via `commitVector`. Gap/intersection: engine `offsetPolygon` (round-join outward offset, winding-independent) + `paintPage` per-layer evenodd exclusion clips against in-front cells offset by `book.meta.cellGap`, plus a hairline stroke of the offset outline as the gap line (gap 0 ⇒ shared border); z-order = cells array order with ⤒/⤓ palette buttons. Rollout caught a compositor crash mid-feature (`f.shape` on `{cell, raster}` layer wrappers instead of `f.cell.shape` — the rAF loop died to a blank canvas with no visible error; the pixel check plus a `pageerror` capture in `e2e/debug-gap.mjs` pinned it in minutes). Page raster keeps the union clip (gap clipping covers cell canvases only — logged limitation). See §6.31 + `e2e/cells-manage.mjs`.
 - 2026-12-08 (icon tool grid + slide-out tool-options panel) — user request: GIMP-style square picture buttons instead of worded tool buttons, plus a slide-out vertical right panel with the current tool's settings. `ToolIcon` renders per-tool SVG silhouettes (droplet fallback for pack tools) in a wrapping `.tool-grid` of square buttons (34px / 44px coarse) with title/aria-label/aria-pressed; the ⚙ modal became `ToolOptionsPanel`, docked to the drawing area's right edge and sliding via transform (canvas never reflows; ⚙ edge tab + ✕ toggle; closed state `inert` so its controls leave the tab order). Same persisted `tools/overrides.json` mechanism, now live-editing while drawing. m3 repointed from modal selectors to `data-open` transitions +3 checks. See §6.32.
 - 2026-12-08 (Custom cell rename + gap default 10 + builder size + pen lift) — four user asks in one pass. "Repeat cell builder" → **Custom cell** in every user-facing label (selectors unchanged). The inter-cell gap moves from a per-book `book.meta.cellGap` (default 0) to a **library-wide setting** (`settings/cells.json`, `DEFAULT_CELL_GAP = 10`) carried on `BookEditor` and read by the renderer + exporter; edited from the palette and a new **Cells** section on `#/settings` with **Reset to 10** — "remember the value you ask for and be resetable in the configuration page". Builder segment canvas 260×120 → 390×180 (1.5×, modal widened). Pen-lift bug: the segment canvas appended points on every pointermove once a stroke existed, so drawing never stopped on release — a `penDown` ref now gates moves (up/cancel clear it) and pressing again continues the segment. e2e: repeat-cell +1, cells-manage +4 (two races fixed along the way: OPFS createWritable truncates before writing so reads retry on empty buffers, and `__gpen` dies with the editor so the settings-page check aliases the store first). See §6.33.
+- 2026-12-08 (sketch strokes + wrapped tiling + rotation) — two follow-ups on the Custom cell builder. (1) "Normal sketch area not a line-point connector": the pen-lift fix from §6.33 made press-again *continue* the polyline, which drew a connector when the user lifted and restarted elsewhere — the builder now stores independent `strokes: Pt[][]` (press = new stroke, moves append to the last while pressed), renders all of them (latest = the active segment in full ink, earlier faint), and `spec.segment` is the latest stroke only, so a connector is structurally impossible; template load seeds one stroke. (2) "Vertical lines should be the segment rotated 90° … so wrapped, with an advanced rotation option": `buildRepeatCell`'s rect kind now tiles **all four edges** in edge-local coordinates traversed clockwise (verticals read as the segment rotated 90°, band wraps corner-to-corner), and `RepeatCellSpec.rot` (builder select 0/90/180/270 CW) rotates the built polygon about its centre. Interpretation note: the per-edge 90° steps are delivered by edge-local tiling (the edge frame rotates with the edge); `rot` is the user-selectable global spin. Unit tests cover four-edge counts, the ±half-tile bbox growth, and the 90° bbox swap; repeat-cell e2e +3 and the rect point-count check moved to 4·R·48. See §6.34.

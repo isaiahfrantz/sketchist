@@ -69,6 +69,21 @@ export async function runSpec({ url }) {
     await drawSeg();
     check("segment drawn enables create", await page.isEnabled("[data-create-cell]"));
 
+    // §6.34: sketch area — a second stroke elsewhere starts fresh (no connector);
+    // the latest stroke is the segment, earlier strokes stay as faint history
+    await page.mouse.move(segBox.x + 30, segBox.y + 90);
+    await page.mouse.down();
+    await page.mouse.move(segBox.x + 90, segBox.y + 120);
+    await page.mouse.move(segBox.x + 150, segBox.y + 95);
+    await page.mouse.up();
+    check("second stroke is independent (stroke count 2)",
+      (await page.getAttribute("[data-segment-canvas]", "data-stroke-count")) === "2");
+    check("create still enabled with two strokes", await page.isEnabled("[data-create-cell]"));
+    const rotOpts = await page.$$eval("[data-seg-rot] option", (os) => os.map((o) => o.value));
+    check("advanced rotation selector offers 0/90/180/270",
+      rotOpts.join(",") === "0,90,180,270" && (await page.inputValue("[data-seg-rot]")) === "0",
+      rotOpts.join(","));
+
     // ---------- 2. rect × repeats -> textured long sides, page-bound ----------
     await page.fill("[data-repeats]", "5");
     await page.fill("[data-w]", "800");
@@ -87,9 +102,9 @@ export async function runSpec({ url }) {
         x1: Math.max(...xs), y1: Math.max(...ys),
       };
     });
-    // 5 tiles × 48 samples top + mirrored bottom
-    check("rect cell created with 5× tiles (points = 2·5·48)",
-      created.count === before + 1 && created.kind === "freehand" && created.n === 2 * 5 * 48,
+    // 5 tiles × 48 samples on all four edges (§6.34: sides carry the rotated segment)
+    check("rect cell created with 5× tiles (points = 4·5·48)",
+      created.count === before + 1 && created.kind === "freehand" && created.n === 4 * 5 * 48,
       JSON.stringify(created));
     // page-bound: inside the 4% content box (64..1536 × 64..2136)
     check("created cell is page-bound (inside the content margins)",

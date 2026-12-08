@@ -239,15 +239,18 @@ describe("segment-stamp repeat cells", () => {
     const p = unitProfile([{ x: 0, y: 5 }, { x: 100, y: 5 }, { x: 200, y: 5 }]);
     for (const q of p) expect(q.y).toBe(0);
   });
-  it("rect: repeats tiles the profile across w (top) + mirrored bottom", () => {
+  it("rect: repeats tiles the profile around all four edges (§6.34)", () => {
     const s = buildRepeatCell({ kind: "rect", segment: seg(), repeats: 4, w: 400, h: 300 });
     expect(s.kind).toBe("freehand");
-    // 4 tiles x 48 samples top + same bottom
-    expect(s.points.length).toBe(2 * 4 * REPEAT_SAMPLES);
+    // 4 tiles x 48 samples on each of the four edges
+    expect(s.points.length).toBe(4 * 4 * REPEAT_SAMPLES);
     const b = shapeBounds(s);
-    expect(b.w).toBeLessThanOrEqual(400 + 1); // deviations stay within a tile
+    // side deviations span ±half a tile, so the box grows by a full tile per axis
+    expect(b.w).toBeLessThanOrEqual(400 + 300 / 4 + 1);
+    expect(b.h).toBeLessThanOrEqual(300 + 400 / 4 + 1);
     // x spans the full width across tiles
-    expect(Math.min(...s.points.map((p) => p.x))).toBeCloseTo(0, 6);
+    expect(Math.min(...s.points.map((p) => p.x))).toBeLessThanOrEqual(0);
+    expect(Math.max(...s.points.map((p) => p.x))).toBeGreaterThanOrEqual(400);
   });
   it("rect with repeats=1 and a flat segment is a plain rect-ish outline", () => {
     const s = buildRepeatCell({ kind: "rect", segment: [{ x: 0, y: 0 }, { x: 50, y: 0 }], repeats: 1, w: 200, h: 100 });
@@ -272,9 +275,28 @@ describe("segment-stamp repeat cells", () => {
   });
   it("out-of-range repeats/sides are clamped, garbage segments degrade to flat", () => {
     const s = buildRepeatCell({ kind: "rect", segment: [], repeats: 99, w: -5, h: 0 });
-    expect(s.points.length).toBe(2 * 32 * REPEAT_SAMPLES); // repeats clamped to 32, w/h to 8
+    expect(s.points.length).toBe(4 * 32 * REPEAT_SAMPLES); // repeats clamped to 32, w/h to 8; 4 edges
     const poly = buildRepeatCell({ kind: "polygon", segment: [{ x: 1, y: 1 }], repeats: 0, sides: 1, w: 100, h: 100 });
     expect(poly.points.length).toBe(3 * 1 * REPEAT_SAMPLES); // sides>=3, repeats>=1
+  });
+  it("rect tiles all four edges — verticals carry the segment (§6.34)", () => {
+    const s = buildRepeatCell({ kind: "rect", segment: seg(), repeats: 2, w: 200, h: 100 });
+    expect(s.points.length).toBe(4 * 2 * REPEAT_SAMPLES);
+    const b = shapeBounds(s);
+    // the band hugs the w×h box (side deviations span ±half a tile)
+    expect(b.w).toBeLessThanOrEqual(200 + 100 / 2 + 1);
+    expect(b.h).toBeLessThanOrEqual(100 + 200 / 2 + 1);
+    // vertical sides carry points: x reaches both edges, y both edges
+    expect(Math.max(...s.points.map((p) => p.x))).toBeGreaterThanOrEqual(199);
+    expect(Math.max(...s.points.map((p) => p.y))).toBeGreaterThanOrEqual(99);
+  });
+  it("rot spins the built cell clockwise — bbox swaps at 90°", () => {
+    const a = buildRepeatCell({ kind: "rect", segment: seg(), repeats: 2, w: 200, h: 100 });
+    const b = buildRepeatCell({ kind: "rect", segment: seg(), repeats: 2, w: 200, h: 100, rot: 90 });
+    const ba = shapeBounds(a), bb = shapeBounds(b);
+    expect(ba.w).toBeCloseTo(bb.h, 6);
+    expect(ba.h).toBeCloseTo(bb.w, 6);
+    expect(b.points.length).toBe(a.points.length);
   });
 });
 
