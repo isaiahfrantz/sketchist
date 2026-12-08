@@ -97,12 +97,44 @@ node scripts/smoke-headed.mjs          # headed smoke on a real window + screens
 GPEN_E2E_BROWSER=/usr/bin/brave-browser pnpm test:e2e   # full E2E on another browser
 
 podman build -t gutterpen-build .      # containerized toolchain (node:24-slim + corepack pnpm)
-podman run --rm gutterpen-build pnpm test                 # 150 unit tests, zero host deps
+podman run --rm gutterpen-build pnpm test                 # full unit suite, zero host deps
 ```
 
 pnpm needs no global install: `corepack pnpm …` (or `corepack enable pnpm`) honors
 the repo's `packageManager` pin. Results land in `docs/testing/` (probes JSON,
 screenshots, device matrix). Vivaldi/Firefox quirks: see the matrix notes.
+
+## Testing on tablets / other devices over LAN
+
+To try the browser build on an iPad or Android tablet on the same wifi:
+
+```bash
+pnpm dev:lan          # dev server with HMR on 0.0.0.0:5173 (steps off busy ports)
+pnpm preview:lan      # or: production build + vite preview on 0.0.0.0:4173
+scripts/serve-lan.sh --port 8080    # same thing, explicit port
+```
+
+The script prints both URLs — type the `http://<machine-ip>:<port>/` one into
+the device's browser. If the device can't connect, allow the port through the
+firewall (`sudo ufw allow 5173/tcp`) and check the devices share the same wifi
+(subnets/guest isolation block mDNS and LAN traffic).
+
+What works differently on a plain-http LAN origin (not a secure context):
+
+- **Persistence**: OPFS is unavailable, so the app falls back to **IndexedDB**
+  (`__gpenStoreInfo.id === "idb"`; locked in by `e2e/idb-fallback.mjs`). Books,
+  pages and ink still survive reloads — just slower and per-origin.
+- **"Real folder" storage** (File System Access API) is unavailable — use OPFS/
+  IndexedDB or the desktop app for folder access.
+- **Google Drive connect**: the OAuth redirect origin must be authorized for
+  this `http://<ip>:<port>` origin in Google Cloud Console (or skip Drive and
+  use the Drive-for-Desktop + local-folder route on the desktop app).
+- **Stylus raw events**: `pointerrawupdate` needs https or localhost, so LAN
+  http sessions fall back to coalesced/regular pointer events (pen input
+  itself — pressure/tilt — still works).
+
+Everything else (drawing, cells, export, shortcuts, rotation) behaves the same
+as on localhost.
 
 ## Desktop app (Electron)
 

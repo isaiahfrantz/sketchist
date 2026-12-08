@@ -720,6 +720,8 @@ export function CanvasView({ editor, requestRerender }: Props) {
     // expose for E2E (documented in dev quickstart)
     (window as any).__gpen = {
       editor, view, drawFrame: frame, rasters, viewReset,
+      /** flush persistence now (debounced saves otherwise) — e2e determinism */
+      saveNow: () => editor.saveAll(),
       exportPagePngBytes: (pageId?: string) => exportPagePngBytes(editor, pageId ?? editor.activePageId),
       exportBookCbzBytes: () => exportBookCbzBytes(editor),
       exportBookPdfBytes: (dpi?: number) => exportBookPdfBytes(editor, { dpi }),

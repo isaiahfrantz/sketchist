@@ -83,5 +83,7 @@ const isGdrivePopup = (() => {
 if (!isGdrivePopup) {
   initRotation();
   const store = await createStore();
+  // e2e hook: which persistence backend won (opfs | idb | memory)
+  (window as { __gpenStoreInfo?: { id: string } }).__gpenStoreInfo = { id: store.id };
   createRoot(document.getElementById("root")!).render(<App store={store} />);
 }

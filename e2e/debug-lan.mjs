@@ -1,0 +1,10 @@
+import { chromium } from "playwright-core";
+const browser = await chromium.launch({ executablePath: "/usr/bin/microsoft-edge", headless: true, args: ["--no-sandbox"] });
+const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
+const errors = [];
+page.on("pageerror", (e) => errors.push(String(e)));
+await page.goto("http://192.168.1.141:5174/");
+await page.waitForSelector("#shelf h1", { timeout: 15000 });
+const info = await page.evaluate(() => ({ id: window.__gpenStoreInfo?.id, secure: window.isSecureContext }));
+console.log(JSON.stringify({ info, errors }));
+await browser.close();

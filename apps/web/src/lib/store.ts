@@ -52,6 +52,66 @@ export class OpfsStore implements PageStore {
   }
 }
 
+/**
+ * IndexedDB-backed PageStore — the §5.1 fallback for origins where OPFS is
+ * unavailable: non-secure contexts (plain http on a LAN IP, e.g. testing the
+ * web build from a tablet) expose no `navigator.storage`. Keyed by full path.
+ */
+export class IdbStore implements PageStore {
+  readonly id = "idb";
+  private constructor(private db: IDBDatabase) {}
+  static async create(): Promise<IdbStore | null> {
+    try {
+      if (typeof indexedDB === "undefined") return null;
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const rq = indexedDB.open("gutterpen-pages", 1);
+        rq.onupgradeneeded = () => { rq.result.createObjectStore("pages"); };
+        rq.onsuccess = () => resolve(rq.result);
+        rq.onerror = () => reject(rq.error);
+      });
+      return new IdbStore(db);
+    } catch { return null; }
+  }
+  private store(mode: IDBTransactionMode) {
+    return this.db.transaction("pages", mode).objectStore("pages");
+  }
+  async write(path: string, bytes: Uint8Array) {
+    await new Promise<void>((resolve, reject) => {
+      const rq = this.store("readwrite").put(bytes.slice(), path);
+      rq.onsuccess = () => resolve();
+      rq.onerror = () => reject(rq.error);
+    });
+  }
+  async read(path: string) {
+    return new Promise<Uint8Array | null>((resolve, reject) => {
+      const rq = this.store("readonly").get(path);
+      rq.onsuccess = () => resolve((rq.result as Uint8Array | undefined) ?? null);
+      rq.onerror = () => reject(rq.error);
+    });
+  }
+  async remove(path: string) {
+    await new Promise<void>((resolve, reject) => {
+      const rq = this.store("readwrite").delete(path);
+      rq.onsuccess = () => resolve();
+      rq.onerror = () => reject(rq.error);
+    });
+  }
+  async list(dir: string) {
+    const prefix = dir.replace(/^\/+|\/+$/g, "");
+    return new Promise<string[]>((resolve, reject) => {
+      const out: string[] = [];
+      const rq = this.store("readonly").getAllKeys();
+      rq.onsuccess = () => {
+        for (const k of rq.result as string[]) {
+          if (!prefix || k === prefix || k.startsWith(`${prefix}/`)) out.push(k);
+        }
+        resolve(out);
+      };
+      rq.onerror = () => reject(rq.error);
+    });
+  }
+}
+
 export class PngCodec implements TileCodec {
   async encode(data: Uint8ClampedArray, width: number, height: number) {
     const c = new OffscreenCanvas(width, height);
@@ -72,5 +132,6 @@ export class PngCodec implements TileCodec {
 }
 
 export async function createStore(): Promise<PageStore> {
-  return (await OpfsStore.create()) ?? new MemoryStore();
+  // OPFS (secure contexts) → IndexedDB (any origin, incl. plain-http LAN) → memory.
+  return (await OpfsStore.create()) ?? (await IdbStore.create()) ?? new MemoryStore();
 }
