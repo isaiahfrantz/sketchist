@@ -20,6 +20,7 @@ import { PAGE_W, PAGE_H, type BookEditor } from "../lib/editor";
 import { view, setViewportSize, fitWidth, subscribeView, notifyView, viewReset } from "../lib/view";
 import { subscribeRotation } from "../lib/orientation";
 import { clipboard } from "../lib/clipboard";
+import { toolCursorCss } from "./toolCursors";
 import {
   drawFrame, hitTestCells, nearCellEdge, screenToPage, cellRotateHandlePos,
   hitTestTopObjects, resizeBalloonCorner, rotateBalloonTo,
@@ -30,11 +31,16 @@ interface Props {
   editor: BookEditor;
   version: number;             // bump → re-attach scene state
   requestRerender(): void;     // chrome refresh after model edits
+  notify?: (msg: string) => void; // status-line feedback (§6.37c)
 }
 
-export function CanvasView({ editor, requestRerender }: Props) {
+export function CanvasView({ editor, requestRerender, notify }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  // notify arrives as a fresh closure each render; the pointer effect lives
+  // for the editor's lifetime, so read it through a ref (§6.37c)
+  const notifyRef = useRef(notify);
+  notifyRef.current = notify;
   // inline lettering editor (M4): double-click a balloon/text to edit content
   const [textEdit, setTextEdit] = useState<{ id: string; value: string; left: number; top: number; width: number } | null>(null);
 
@@ -134,9 +140,15 @@ export function CanvasView({ editor, requestRerender }: Props) {
     function surface() { return editor.surface; }
 
     let lastActiveDoc = "";
+    let lastCursorTool: string | null = null;
     function frame() {
       if (!running) return;
       const s = surface();
+      // tool-icon cursor (§6.37c): swap only when the active tool changes
+      if (s.page.tool.id !== lastCursorTool) {
+        lastCursorTool = s.page.tool.id;
+        canvas.style.cursor = toolCursorCss(lastCursorTool);
+      }
       // Surface switch: rebuild the active raster from its authoritative grid
       // (cheap, only on switch) and drop caches for pages that no longer exist.
       if (s.docId !== lastActiveDoc) {
@@ -195,6 +207,7 @@ export function CanvasView({ editor, requestRerender }: Props) {
         letterMode: showCells && editor.mode === "letter",
         selection: editor.mode === "select" ? editor.selectionRect : null,
         selectionShape: editor.selectionShape,
+        ants: performance.now(),
         cellOutline: outlineCell ? { cell: outlineCell } : undefined,
         cellGap: editor.cellGap,
         hairline: 1 / view.scale,
@@ -414,17 +427,29 @@ export function CanvasView({ editor, requestRerender }: Props) {
     /** Magic select tool (§6.37): a click/tap turns the topmost shape under
      *  the pointer into the selection perimeter — it never paints. Returns
      *  true when the magic tool handled the pointer (touch taps must reach
-     *  this before the finger-pans-the-view path, §6.37b). */
+     *  this before the finger-pans-the-view path, §6.37b). Inside a cell
+     *  canvas the wand selects the cell being edited (§6.37c). */
     const tryMagicSelect = (e: PointerEvent): boolean => {
       const s = surface();
-      if (s.kind !== "page" || s.page.tool.id !== "core.magic") return false;
+      if (s.page.tool.id !== "core.magic") return false;
       const pm = pagePoint(e);
       clipboard.setCursorHint(pm);
+      if (s.kind === "cell") {
+        const cell = editor.cellsOf(s.pageId).find((c) => c.id === s.cellId);
+        editor.selectionShape = cell ? cell.shape : null;
+        editor.selectionRect = null;
+        requestRerender();
+        notifyRef.current?.(cell ? "panel selected" : "no panel here");
+        return true;
+      }
       const hit = [...editor.cellsOf(s.pageId)].reverse()
         .find((c) => pointInShape(pm, c.shape));
       editor.selectionShape = hit ? hit.shape : null;
       editor.selectionRect = null;
       requestRerender();
+      notifyRef.current?.(hit
+        ? "shape selected — copy, cut or Delete it"
+        : "no shape under the pointer");
       return true;
     };
 

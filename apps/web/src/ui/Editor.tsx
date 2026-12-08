@@ -494,7 +494,7 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
             onLongPressTool={(id) => setToolSettingsFor(id)} />
         } />
       <div id="main">
-        <CanvasView editor={editor} version={version} requestRerender={bump} />
+        <CanvasView editor={editor} version={version} requestRerender={bump} notify={(m) => setMsg(m)} />
         <ToolOptionsPanel tool={tool} toolOverrides={toolOverrides}
           open={showToolOptions} onToggle={() => setShowToolOptions((o) => !o)}
           saveOverrides={saveOverrides} />

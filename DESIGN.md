@@ -560,6 +560,34 @@ User request: "the app should be centered in the page with the controls wrapped 
 - **Lock-in**: `e2e/m3-tools.mjs` +3 (Escape clears; finger tap with the wand
   selects; Delete erases the interior).
 
+### 6.37c Magic-select visibility, touchpad diagnosis, tool-icon cursors (2026-12-08)
+
+- **User report**: laptop **touchpad** (which the browser should treat as a
+  mouse) still selected nothing with the wand; plus "is it possible to use the
+  tool icon as the mouse cursor?"
+- **Diagnosis**: the headless mouse path verifiably works (selection state +
+  outline screenshot-checked), so the gap is input-type + diagnosability: some
+  Linux touchpad/driver configurations deliver taps as `pointerType: "touch"`
+  (BTN_TOUCH), which the pre-§6.37b build panned on instead of selecting.
+  After §6.37b both pointer types select; to make any future failure
+  self-explanatory:
+  - **status-line feedback** — new `notify` prop on CanvasView: every magic
+    click reports "shape selected — copy, cut or Delete it" / "no shape under
+    the pointer" / "panel selected".
+  - **marching ants** — the perimeter outline now animates (`lineDashOffset`
+    from a `performance.now()` timestamp) over a white halo, so a live
+    selection is unmistakable.
+  - **wand inside a cell canvas** selects the cell being edited (the tool sync
+    effect re-applies the wand to the new surface on `version` bump).
+- **Tool-icon cursors**: new `apps/web/src/ui/toolCursors.ts` renders each
+  tool's glyph as a 24×24 **SVG data-URI cursor** (white halo pass + dark ink
+  pass, per-tool hotspot at the contact point — wand tip, pen nib, …).
+  CanvasView swaps `canvas.style.cursor` whenever the active tool changes.
+  SVG cursors render in Chromium + Firefox; Safari falls through to
+  `crosshair` (the CSS fallback chain).
+- **Lock-in**: `e2e/m3-tools.mjs` +2 (status-line feedback; cursor is an
+  `data:image/svg` URI).
+
 ---
 
 ## 7. Testing & quality (kept current per AGENTS.md)
@@ -654,3 +682,4 @@ Recorded device traces from the iPad (M6) get committed as regression fixtures.
 - 2026-12-08 (export feedback + re-entry guard) — user report: PDF export gave no visible indication it was running, so repeated clicks queued duplicate downloads and the browser warned. The Export modal now shows an in-dialog progress line ("Exporting PDF — page 3/12…") fed by a new `PdfOptions.onProgress` hook, disables every export button (and backdrop-close) while one is in flight, and `runExport` guards re-entry through a **synchronous ref** — React state flushes after the tick, so a same-task double-click would otherwise start two exports. m5 +4 checks (progress visible, busy state, re-enable, exactly one download from a double-click). See §6.35.
 - 2026-12-08 (long-press tool settings popup) — user wants a second way into per-tool settings: long-press a tool button (450ms, <10px movement) opens a roomy popup with that tool's size/colour/spacing/smoothing + renderer-specific control + reset, editing the same persisted overrides as the slide-out panel; clicking off (backdrop), Escape, ✕ or Done closes it while the controls inside stay usable. A quick tap still selects; a fired long-press suppresses the follow-up select click, and `contextmenu` is prevented so OS long-press menus can't steal the gesture. The gesture exposed a silent defect — `onLongPressTool` was added to ToolPalette's prop *type* but not its destructured params, and apps/web's build (vite-only) never typechecked, so it shipped as `ReferenceError` until the e2e caught it. Fixed by destructuring the prop, and **apps/web's build now runs `tsc --noEmit` first** (root `typecheck` always assumed this), which also surfaced and fixed union-narrowing errors left by the §6.31 drag refactor (const capture in `applyCellDrag`). m3 +4 checks. See §6.36.
 - 2026-12-08 (magic select + smudge; GIMP palette mapping) — user wants GIMP-parity: a magic select that grabs a shape's perimeter for copy/paste of complex shapes, and "mirror the tool pallet of gimp… missing the smudge tool". Magic select ships as tool `core.magic` (wand icon): CanvasView intercepts its pointerdowns before any paint path and turns the topmost cell shape under the pointer into `editor.selectionShape` (dashed blue perimeter; miss clears; rect drag replaces); Ctrl+C/X route through new `copyShapeSelection` backed by engine `extractShape`/`eraseShape` (tight straight-alpha clip inside the polygon / erase-inside for cut); Ctrl+V unchanged. Smudge ships as tool `core.smudge` with a new stateless `"smudge"` dab renderer (copies the disk behind each dab along the stroke direction, source-over blend — live and redo identical); RENDERERS whitelist + smoke test updated (smudge needs existing ink) and a unit test asserts the ink centroid shifts with the drag. DESIGN §6.37 also records the GIMP→GutterPen palette mapping and the unmapped roadmap list (lasso, path, dodge/burn, blur, sponge, clone, picker, measure, crop, transform, align). Two measurement bugs fixed on the way: the m3 whole-canvas pixel scans counted transparent margin as ink (alpha gate added) and the smoke test needed a base coat for smudge. See §6.37.
+- 2026-12-08 (magic-select visibility + tool cursors) — user on a laptop touchpad reports magic select "isnt doing anything"; headless repro with real mouse events works (selection state + outline screenshot-verified), so the residual gap is input-type + diagnosability: some Linux touchpad/driver configs deliver taps as pointerType "touch" (BTN_TOUCH), which the pre-6.37b build panned on instead of selecting. Shipped: (1) status-line feedback via a new CanvasView `notify` prop so every magic click reports what happened; (2) marching-ants perimeter (animated lineDashOffset over a white halo) so a live selection is unmistakable, and the wand now selects the cell being edited from inside a cell canvas; (3) tool-icon mouse cursors — new `toolCursors.ts` renders each tool glyph as a 24x24 SVG data-URI cursor (white halo + dark ink, per-tool hotspot at the contact point), swapped on the canvas when the tool changes; SVG cursors are Chromium/Firefox-only so the CSS falls back to `crosshair` for Safari. m3 +2. See 6.37c.

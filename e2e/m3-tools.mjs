@@ -310,6 +310,14 @@ export async function runSpec({ url }) {
     await page.mouse.click(P(800, 1100)[0], P(800, 1100)[1]);
     check("magic click selects the shape perimeter",
       await page.evaluate(() => !!window.__gpen.editor.selectionShape));
+    // status-line feedback + tool-icon cursor (§6.37c)
+    const msgText = await page.textContent("#msg");
+    check("magic select reports feedback on the status line",
+      /shape selected/.test(msgText ?? ""), `msg=${msgText}`);
+    const cursorCss = await page.evaluate(
+      () => getComputedStyle(document.getElementById("view")).cursor);
+    check("the tool icon is the mouse cursor",
+      cursorCss.includes("data:image/svg"), cursorCss.slice(0, 60));
     // copy it, move the cursor elsewhere, paste → ink duplicated
     await page.keyboard.press("Control+c");
     await page.mouse.move(P(1200, 1600)[0], P(1200, 1600)[1]);

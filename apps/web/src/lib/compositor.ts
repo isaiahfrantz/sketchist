@@ -232,6 +232,8 @@ export function drawFrame(opts: {
   selection?: { x: number; y: number; w: number; h: number } | null;
   /** magic-select perimeter outline (§6.37) */
   selectionShape?: CellShape | null;
+  /** ms timestamp driving the magic-select marching ants (§6.37c) */
+  ants?: number;
   /** cell-canvas view: the cell whose clip window to outline (grey dashes) */
   cellOutline?: { cell: Cell };
   /** inter-cell gap in page px (§6.31); 0 = shared border */
@@ -271,13 +273,18 @@ export function drawFrame(opts: {
     ctx.strokeRect(s.x, s.y, s.w, s.h);
     ctx.restore();
   }
-  // magic-select perimeter (§6.37): dashed outline of the selected shape
+  // magic-select perimeter (§6.37): marching-ants outline of the selected
+  // shape — white halo + animated blue dashes so it is unmistakable (§6.37c)
   if (opts.selectionShape) {
     ctx.save();
-    ctx.strokeStyle = "#3a86ff";
-    ctx.lineWidth = Math.max(1, 1.5 / view.scale);
     ctx.setLineDash([6 / view.scale, 4 / view.scale]);
+    ctx.lineDashOffset = -(((opts.ants ?? 0) / 50) % (10 / view.scale));
     pathFromPoly(ctx, shapePolygon(opts.selectionShape));
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+    ctx.lineWidth = Math.max(2.5, 4 / view.scale);
+    ctx.stroke();
+    ctx.strokeStyle = "#3a86ff";
+    ctx.lineWidth = Math.max(1.2, 1.8 / view.scale);
     ctx.stroke();
     ctx.restore();
   }
