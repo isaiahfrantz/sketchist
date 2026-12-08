@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { LibraryStore, TEMPLATES, shapeBounds, type BookMeta, type PageStore } from "@gutterpen/engine";
 import { PAGE_W, PAGE_H, createBookWithFirstPage } from "../lib/editor";
+import { RotateToggle } from "./RotateToggle";
 
 export function Bookshelf({ store, tick, onOpen }: {
   store: PageStore;
@@ -27,6 +28,7 @@ export function Bookshelf({ store, tick, onOpen }: {
       <h1>GutterPen</h1>
       <div className="sub">comic drawing — offline-first · local library
         <button style={{ marginLeft: 10 }} data-storage-link onClick={() => { location.hash = "/storage"; }}>Storage…</button>
+        <span style={{ marginLeft: 6 }}><RotateToggle /></span>
       </div>
       <div className="books">
         {books.map((b) => (

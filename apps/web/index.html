@@ -10,6 +10,19 @@
   html, body { margin:0; height:100%; background:#101216; color:#d7dce3;
     font:13px/1.4 ui-monospace, Menlo, monospace; overflow:hidden; }
   #root { height:100%; }
+  /* ---------- whole-app rotation (DESIGN §6.27) ----------
+     #root.rotated turns the landscape-native layout 90° so it fills a portrait
+     screen (the device is then turned to landscape to read). width/height swap
+     to the viewport's other axis; translate centres, rotate turns about the
+     centre. The transformed root also becomes the containing block for
+     position:fixed descendants (.modal-back), so modals rotate with the app. */
+  #root.rotated {
+    position:fixed; top:50%; left:50%;
+    width:100vh; height:100vw;
+    width:100dvh; height:100dvw;
+    transform:translate(-50%,-50%) rotate(90deg);
+  }
+  .rotate-toggle { flex:none; white-space:nowrap; }
   button { background:#242a34; color:#d7dce3; border:1px solid #39414e; border-radius:6px;
     padding:6px 10px; cursor:pointer; font:inherit; touch-action:manipulation; }
   button:hover { background:#2c333f; }

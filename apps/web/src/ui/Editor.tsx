@@ -14,6 +14,7 @@ import {
 } from "../lib/exporter";
 import { listTargets, isDesktop, type StorageTarget } from "../lib/storages";
 import { CanvasView } from "./CanvasView";
+import { RotateToggle } from "./RotateToggle";
 import { TemplatePickerGrid } from "./Bookshelf";
 import { StampEditor, stampPngToMask } from "./StampEditor";
 import { RepeatCellBuilder } from "./RepeatCellBuilder";
@@ -377,6 +378,7 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
             ))}
           </div>
         </details>
+        <RotateToggle />
         <button data-export onClick={() => setShowExport(true)}>Export…</button>
         <span id="msg" data-msg>{msg}</span>
         <span id="status">{s.kind === "cell" ? "CELL CANVAS · " : ""}{status}</span>

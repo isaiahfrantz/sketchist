@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { parseDriveTokenFromHash, type PageStore } from "@gutterpen/engine";
 import { createStore, PngCodec } from "./lib/store";
+import { initRotation } from "./lib/orientation";
 import { BookEditor } from "./lib/editor";
 import { Bookshelf } from "./ui/Bookshelf";
 import { Editor } from "./ui/Editor";
@@ -76,6 +77,7 @@ const isGdrivePopup = (() => {
 })();
 
 if (!isGdrivePopup) {
+  initRotation();
   const store = await createStore();
   createRoot(document.getElementById("root")!).render(<App store={store} />);
 }
