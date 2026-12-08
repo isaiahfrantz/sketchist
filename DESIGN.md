@@ -398,7 +398,10 @@ User request: "the app should be centered in the page with the controls wrapped 
   (grain, flatness, density, tolerance) and reset — the same persisted
   per-tool overrides (`tools/overrides.json`), now live-editing while you
   draw instead of behind a dialog. Closed state is `inert` so its controls
-  leave the tab order.
+  leave the tab order, and `#main { overflow:hidden }` clips the slid-off
+  panel so collapsed it is fully **invisible** (user follow-up: it used to
+  keep painting past the drawing area's right edge, unclickable but visible)
+  — the ⚙ edge tab remains as the expand control.
 - **Lock-in**: `e2e/m3-tools.mjs` +3 (square icon buttons with no words;
   edge tab slides the panel open; close slides back) and the override
   section repointed from modal selectors to `data-open` transitions.

@@ -239,6 +239,22 @@ export async function runSpec({ url }) {
     await page.waitForFunction(() =>
       document.querySelector("[data-tool-options-panel]")?.getAttribute("data-open") === "false");
     check("close button slides it back", true);
+    // collapsed = invisible: the drawing area clips it (no painting past its
+    // right edge while closed), and the expand tab is still there
+    await page.waitForTimeout(300); // let the slide-out transition settle
+    const leak = await page.evaluate(() => {
+      const main = document.getElementById("main");
+      const p = document.querySelector("[data-tool-options-panel]");
+      const tab = document.querySelector("[data-tool-tab]");
+      const mr = main.getBoundingClientRect(), pr = p.getBoundingClientRect();
+      return {
+        overflow: getComputedStyle(main).overflowX,
+        outside: pr.left >= mr.right - 1,
+        tabVisible: !!tab && !tab.hidden,
+      };
+    });
+    check("collapsed panel is clipped out of view, tab remains",
+      leak.overflow === "hidden" && leak.outside && leak.tabVisible, JSON.stringify(leak));
 
     // ---------- 8. tool options: size/color overrides (persisted, resettable) ----------
     await pickTool("core.pen");
