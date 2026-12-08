@@ -8,4 +8,5 @@ contextBridge.exposeInMainWorld("gutterpenDesktop", {
     ipcRenderer.invoke("desktop:sftp-write", cfg, name, bytes),
   saveFile: (defaultName: string, bytes: Uint8Array, mime: string) =>
     ipcRenderer.invoke("desktop:save-file", defaultName, bytes, mime),
+  davFetch: (req: unknown) => ipcRenderer.invoke("desktop:dav-fetch", req),
 });

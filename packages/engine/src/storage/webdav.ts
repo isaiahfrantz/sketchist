@@ -10,6 +10,14 @@ export interface WebDavOptions {
   baseUrl: string;
   username?: string;
   password?: string;
+  /**
+   * Optional transport override (desktop main-process proxy: browser fetch is
+   * CORS-bound, Node/main fetch is not). Receives the fully-built URL and the
+   * request; returns status + raw bytes.
+   */
+  transport?: (url: string, req: {
+    method: string; headers: Record<string, string>; body?: Uint8Array;
+  }) => Promise<{ status: number; bytes: Uint8Array }>;
 }
 
 export class WebDavError extends Error {}
@@ -34,12 +42,43 @@ function authHeader(opts: WebDavOptions): Record<string, string> {
   return { Authorization: `Basic ${base64(`${opts.username}:${opts.password ?? ""}`)}` };
 }
 
-async function davFetch(opts: WebDavOptions, path: string, init: RequestInit): Promise<Response> {
-  const res = await fetch(davUrl(opts.baseUrl, path), {
-    ...init,
-    headers: { ...authHeader(opts), ...(init.headers as Record<string, string> | undefined) },
-  });
-  return res;
+function toBytes(body: Uint8Array | string | undefined): Uint8Array | undefined {
+  if (body === undefined) return undefined;
+  return typeof body === "string" ? new TextEncoder().encode(body) : body;
+}
+
+/**
+ * Actionable message for a failed fetch. In a browser the overwhelmingly common
+ * cause is the WebDAV server refusing the CORS preflight (PROPFIND/PUT +
+ * Authorization are not simple requests), so the message says exactly that and
+ * points at the fix instead of the opaque "Failed to fetch".
+ */
+export function describeFetchFailure(baseUrl: string, e: unknown): string {
+  const msg = (e as Error)?.message ?? String(e);
+  const browser = typeof window !== "undefined";
+  const hints = browser
+    ? " — in a browser this is usually the server refusing cross-origin access (CORS): WebDAV must answer the OPTIONS preflight with Access-Control-Allow-Origin plus Allow-Methods (PROPFIND, PUT, MKCOL, DELETE, OPTIONS) and Allow-Headers (Authorization, Depth, Content-Type). Server snippets: Storage → WebDAV. Other causes: server unreachable, http:// from an https page (mixed content), untrusted TLS certificate."
+    : " — check the server URL, that the server is reachable, and that its TLS certificate is trusted.";
+  return `cannot reach ${baseUrl} (${msg})${hints}`;
+}
+
+async function davRequest(opts: WebDavOptions, path: string, init: {
+  method: string; headers?: Record<string, string>; body?: Uint8Array | string;
+}): Promise<{ status: number; bytes: Uint8Array }> {
+  const url = davUrl(opts.baseUrl, path);
+  const headers = { ...authHeader(opts), ...(init.headers ?? {}) };
+  const body = toBytes(init.body);
+  if (opts.transport) {
+    const r = await opts.transport(url, { method: init.method, headers, body });
+    return { status: r.status, bytes: r.bytes };
+  }
+  let res: Response;
+  try {
+    res = await fetch(url, { method: init.method, headers, body: body as BodyInit | undefined });
+  } catch (e) {
+    throw new WebDavError(describeFetchFailure(opts.baseUrl, e));
+  }
+  return { status: res.status, bytes: new Uint8Array(await res.arrayBuffer()) };
 }
 
 /** Minimal XML helpers (no DOM parser — these responses are machine-generated). */
@@ -64,21 +103,16 @@ export class WebDavClient {
 
   /** Test connectivity: PROPFIND the base. Throws WebDavError with a readable cause. */
   async test(): Promise<string> {
-    let res: Response;
-    try {
-      res = await davFetch(this.opts, "", {
-        method: "PROPFIND",
-        headers: { Depth: "0", "Content-Type": "application/xml" },
-        body: '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:displayname/></d:prop></d:propfind>',
-      });
-    } catch (e) {
-      throw new WebDavError(`cannot reach server: ${(e as Error).message}`);
-    }
-    if (res.status === 401 || res.status === 403)
-      throw new WebDavError(`authentication failed (HTTP ${res.status})`);
-    if (!res.ok && res.status !== 207)
-      throw new WebDavError(`unexpected HTTP ${res.status}`);
-    const xml = await res.text();
+    const { status, bytes } = await davRequest(this.opts, "", {
+      method: "PROPFIND",
+      headers: { Depth: "0", "Content-Type": "application/xml" },
+      body: '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:displayname/></d:prop></d:propfind>',
+    });
+    if (status === 401 || status === 403)
+      throw new WebDavError(`authentication failed (HTTP ${status})`);
+    if (status !== 207 && (status < 200 || status >= 300))
+      throw new WebDavError(`unexpected HTTP ${status}`);
+    const xml = new TextDecoder().decode(bytes);
     const m = /<[^>]*displayname[^>]*>([^<]*)</i.exec(xml);
     return m ? xmlDecode(m[1]) || "WebDAV server" : "WebDAV server";
   }
@@ -89,46 +123,46 @@ export class WebDavClient {
     let cur = "";
     for (const part of parts) {
       cur = cur ? `${cur}/${part}` : part;
-      const res = await davFetch(this.opts, cur + "/", { method: "MKCOL" });
+      const { status } = await davRequest(this.opts, cur + "/", { method: "MKCOL" });
       // 201 created; 405 = method not allowed => already exists (fine)
-      if (!res.ok && res.status !== 405 && res.status !== 201)
-        throw new WebDavError(`MKCOL ${cur} failed: HTTP ${res.status}`);
+      if (status !== 201 && status !== 405 && (status < 200 || status >= 300))
+        throw new WebDavError(`MKCOL ${cur} failed: HTTP ${status}`);
     }
   }
 
   async write(path: string, bytes: Uint8Array): Promise<void> {
-    const res = await davFetch(this.opts, path, {
+    const { status } = await davRequest(this.opts, path, {
       method: "PUT",
       headers: { "Content-Type": "application/octet-stream" },
-      body: bytes.slice().buffer as ArrayBuffer,
+      body: bytes,
     });
-    if (!res.ok && res.status !== 201 && res.status !== 204)
-      throw new WebDavError(`PUT ${path} failed: HTTP ${res.status}`);
+    if (status !== 201 && status !== 204 && (status < 200 || status >= 300))
+      throw new WebDavError(`PUT ${path} failed: HTTP ${status}`);
   }
 
   async read(path: string): Promise<Uint8Array | null> {
-    const res = await davFetch(this.opts, path, { method: "GET" });
-    if (res.status === 404) return null;
-    if (!res.ok) throw new WebDavError(`GET ${path} failed: HTTP ${res.status}`);
-    return new Uint8Array(await res.arrayBuffer());
+    const { status, bytes } = await davRequest(this.opts, path, { method: "GET" });
+    if (status === 404) return null;
+    if (status < 200 || status >= 300) throw new WebDavError(`GET ${path} failed: HTTP ${status}`);
+    return bytes;
   }
 
   async remove(path: string): Promise<void> {
-    const res = await davFetch(this.opts, path, { method: "DELETE" });
-    if (!res.ok && res.status !== 204 && res.status !== 404)
-      throw new WebDavError(`DELETE ${path} failed: HTTP ${res.status}`);
+    const { status } = await davRequest(this.opts, path, { method: "DELETE" });
+    if (status !== 204 && status !== 404 && (status < 200 || status >= 300))
+      throw new WebDavError(`DELETE ${path} failed: HTTP ${status}`);
   }
 
   /** List entries under `prefix` (depth 1). Returns full hrefs (decoded). */
   async list(prefix: string): Promise<string[]> {
-    const res = await davFetch(this.opts, prefix, {
+    const { status, bytes } = await davRequest(this.opts, prefix, {
       method: "PROPFIND",
       headers: { Depth: "1", "Content-Type": "application/xml" },
       body: '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>',
     });
-    if (!res.ok && res.status !== 207)
-      throw new WebDavError(`PROPFIND ${prefix} failed: HTTP ${res.status}`);
-    const xml = await res.text();
+    if (status !== 207 && (status < 200 || status >= 300))
+      throw new WebDavError(`PROPFIND ${prefix} failed: HTTP ${status}`);
+    const xml = new TextDecoder().decode(bytes);
     const out: string[] = [];
     // per-response split; collections conventionally end with "/"
     const responses = xml.split(/<[^>]*response[\s>]/i).slice(1);

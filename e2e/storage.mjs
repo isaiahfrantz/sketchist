@@ -3,7 +3,8 @@
  * kinds, local default), WebDAV add -> test connection -> target dir created
  * (asserted server-side), book CBZ export INTO the WebDAV system (asserted
  * server-side), email/share fallback download, full backup zip, GDrive
- * config gating, iCloud hidden off-iOS.
+ * config gating, iCloud hidden off-iOS, no-CORS WebDAV server fails with an
+ * actionable CORS explanation (browser fetch is CORS-bound; desktop proxies).
  */
 import { chromium } from "playwright-core";
 import { existsSync } from "node:fs";
@@ -29,17 +30,18 @@ function check(name, ok, detail = "") {
   else { failures.push(name); console.log(`  FAIL  ${name}${detail ? ` — ${detail}` : ""}`); }
 }
 
-// ---------- minimal CORS WebDAV server (in-memory) ----------
-function startDav() {
+// ---------- minimal WebDAV server (in-memory); noCors simulates a server
+// that never answers the CORS preflight (the common real-world case) ----------
+function startDav(noCors = false) {
   const files = new Map();
   const dirs = new Set([""]);
   const server = http.createServer((req, res) => {
-    const cors = {
+    const cors = noCors ? {} : {
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Methods": "PROPFIND, MKCOL, PUT, GET, DELETE, OPTIONS",
       "Access-Control-Allow-Headers": "Authorization, Content-Type, Depth",
     };
-    if (req.method === "OPTIONS") { res.writeHead(204, cors).end(); return; }
+    if (req.method === "OPTIONS") { res.writeHead(noCors ? 405 : 204, cors).end(); return; }
     const path = decodeURIComponent(new URL(req.url ?? "/", "http://x").pathname)
       .replace(/^\/+/, "").replace(/\/+$/, "");
     const parentOf = (p) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
@@ -142,6 +144,18 @@ export async function runSpec({ url }) {
     await page.click("[data-save-storage]");
     await page.waitForSelector("[data-storage-id]");
     check("WebDAV system saved to the list", true);
+
+    // ---------- 2b. no-CORS server → actionable CORS explanation ----------
+    const davNo = await startDav(true);
+    await page.click("[data-add-storage]");
+    await page.click("[data-kind='webdav']");
+    await page.fill("[data-dav-url]", `http://127.0.0.1:${davNo.port}/`);
+    await page.click("[data-test-connection]");
+    await page.waitForFunction(() =>
+      (document.querySelector("[data-test-msg]")?.textContent ?? "").includes("CORS"), { timeout: 8000 });
+    check("no-CORS server fails with actionable CORS message", true);
+    await page.keyboard.press("Escape");
+    davNo.close();
 
     // ---------- 3. GDrive config gating ----------
     await page.click("[data-add-storage]");

@@ -37,6 +37,20 @@ export function isDesktop(): boolean {
   return !!(window as { gutterpenDesktop?: unknown }).gutterpenDesktop;
 }
 
+/**
+ * Optional build-time bundled Google OAuth client ID (`VITE_GDRIVE_CLIENT_ID`).
+ * The app author creates the OAuth client once; end users then only click
+ * Connect — no per-user client-ID setup. Client IDs are not secrets for
+ * web/installed apps (they are identified by authorized origin / app id).
+ */
+export const bundledDriveClientId: string =
+  (((import.meta as { env?: Record<string, string | undefined> }).env?.VITE_GDRIVE_CLIENT_ID) ?? "").trim();
+
+/** Effective Drive client ID for a config: user-provided wins, else bundled. */
+export function driveClientId(cfg: { config?: { clientId?: string } } | StorageConfig): string {
+  return ((cfg.config?.clientId ?? "").trim()) || bundledDriveClientId;
+}
+
 /** Platform-appropriate storage kinds for the setup page (local always first). */
 export function availableKinds(): StorageConfig["kind"][] {
   const { isIOS } = platformInfo();
@@ -157,10 +171,18 @@ export function makeTarget(cfg: StorageConfig, appStore: PageStore): StorageTarg
       };
     }
     case "webdav": {
+      const davBridge = () => (window as { gutterpenDesktop?: GutterpenDesktopBridge }).gutterpenDesktop;
+      const b = davBridge();
       const client = new WebDavClient({
         baseUrl: cfg.config.baseUrl ?? "",
         username: cfg.config.username || undefined,
         password: cfg.config.password || undefined,
+        // Desktop: main-process fetch — bypasses the renderer's CORS bound so
+        // WebDAV works against servers with no CORS configuration at all.
+        transport: isDesktop() && b ? async (url, req) => {
+          const r = await b.davFetch({ url, method: req.method, headers: req.headers, body: req.body });
+          return { status: r.status, bytes: r.body };
+        } : undefined,
       });
       const dir = cfg.dir || "gutterpen";
       return {
@@ -177,13 +199,14 @@ export function makeTarget(cfg: StorageConfig, appStore: PageStore): StorageTarg
     }
     case "gdrive": {
       const token = getDriveToken(cfg.id);
+      const cid = driveClientId(cfg);
       return {
         cfg, label: cfg.name || "Google Drive",
-        ready: !!cfg.config.clientId && !!token,
-        readyNote: !cfg.config.clientId ? "needs a Google OAuth client ID"
+        ready: !!cid && !!token,
+        readyNote: !cid ? "needs a Google OAuth client ID"
           : !token ? "not connected — use Connect" : undefined,
         async test() {
-          if (!cfg.config.clientId) throw new Error("configure a Google OAuth client ID first");
+          if (!cid) throw new Error("configure a Google OAuth client ID first");
           const t = getDriveToken(cfg.id);
           if (!t) throw new Error("not connected — click Connect Google account");
           const client = new GoogleDriveClient(t);

@@ -13,6 +13,10 @@ export interface GutterpenDesktopBridge {
   sftpTest(cfg: GutterpenSftpConfig): Promise<string>;
   sftpWrite(cfg: GutterpenSftpConfig, name: string, bytes: Uint8Array): Promise<string>;
   saveFile(defaultName: string, bytes: Uint8Array, mime: string): Promise<string | null>;
+  /** Main-process fetch proxy (no CORS bound) for WebDAV on desktop. */
+  davFetch(req: {
+    url: string; method: string; headers: Record<string, string>; body?: Uint8Array;
+  }): Promise<{ status: number; body: Uint8Array }>;
 }
 
 declare global {

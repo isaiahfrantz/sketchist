@@ -12,7 +12,7 @@ import {
 } from "@gutterpen/engine";
 import {
   availableKinds, listTargets, makeTarget, platformInfo, pickLocalFolder,
-  saveDriveToken, openDriveConnect, backupBytes,
+  saveDriveToken, openDriveConnect, backupBytes, driveClientId, bundledDriveClientId,
   type StorageTarget,
 } from "../lib/storages";
 import { downloadBytes, safeFileName } from "../lib/exporter";
@@ -134,8 +134,8 @@ export function StoragePage({ store, onBack }: { store: PageStore; onBack(): voi
             </div>
             <div className="row" style={{ marginTop: 6 }}>
               <button data-test-storage={cfg.id} onClick={() => t && void testTarget(t)}>Test connection</button>
-              {cfg.kind === "gdrive" && cfg.config.clientId && (
-                <button onClick={() => openDriveConnect(cfg.id, cfg.config.clientId)}>Connect Google account</button>
+              {cfg.kind === "gdrive" && driveClientId(cfg) && (
+                <button onClick={() => openDriveConnect(cfg.id, driveClientId(cfg))}>Connect Google account</button>
               )}
             </div>
           </div>
@@ -191,6 +191,13 @@ function AddStorageModal({ kinds, cfg, supportsFolderPicker, isIOS, onCancel, on
   const setCfg = (key: string, value: string) =>
     setDraft((d) => ({ ...d, config: { ...d.config, [key]: value } }));
 
+  // Escape closes the modal (consistent with the app's other dialogs)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onCancel(); };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
+  }, [onCancel]);
+
   const testConnection = async () => {
     setTesting(true);
     setTestMsg("");
@@ -220,7 +227,7 @@ function AddStorageModal({ kinds, cfg, supportsFolderPicker, isIOS, onCancel, on
     ? (draft.config.mode !== "folder" || !!draft.config.folderName)
     : !!draft.name.trim()
       && (kind !== "webdav" || !!draft.config.baseUrl)
-      && (kind !== "gdrive" || !!draft.config.clientId)
+      && (kind !== "gdrive" || !!((draft.config.clientId ?? "").trim() || bundledDriveClientId))
       && (kind !== "sftp" || (!!draft.config.host && !!draft.config.username));
 
   return (
@@ -263,9 +270,39 @@ function AddStorageModal({ kinds, cfg, supportsFolderPicker, isIOS, onCancel, on
                   onChange={(e) => setCfg("password", e.target.value)} />
               </label>
             </div>
+            <details style={{ marginTop: 6 }}>
+              <summary style={{ cursor: "pointer", color: "#7d8694" }}>
+                Connection fails in the browser? Server CORS help
+              </summary>
+              <div className="sub" style={{ marginTop: 4 }}>
+                A web page may only talk to your WebDAV server if the server answers the
+                browser's CORS preflight (PROPFIND/PUT + Authorization are not "simple"
+                requests). Native WebDAV clients ignore CORS — that's why the server can
+                work everywhere else but here. The desktop app proxies through its main
+                process and needs no server changes. For browser use, allow this site's
+                origin, e.g. nginx:
+                <pre style={{ whiteSpace: "pre-wrap", background: "#14171c", padding: 6, borderRadius: 4 }}>
+{`add_header Access-Control-Allow-Origin  "$http_origin" always;
+add_header Access-Control-Allow-Methods "GET,PUT,PROPFIND,PROPPATCH,MKCOL,COPY,MOVE,DELETE,OPTIONS" always;
+add_header Access-Control-Allow-Headers "Authorization,Depth,Content-Type,Destination,Overwrite" always;
+if ($request_method = OPTIONS) { return 204; }`}
+                </pre>
+                Apache: <code>Header always set Access-Control-Allow-Origin "$1"</code> with
+                a SetEnvIf, or <code>mod_headers</code> equivalents. Nextcloud: set
+                <code> cors.allowed-domains</code> in config.php to your GutterPen origin.
+                Also check: the page is https and the server is https (mixed content is
+                blocked), and the server's TLS certificate is trusted (self-signed NAS
+                certs must be installed in the OS/browser trust store first).
+              </div>
+            </details>
           </>
         )}
-        {kind === "gdrive" && (
+        {kind === "gdrive" && (bundledDriveClientId ? (
+          <div className="sub" style={{ marginTop: 4 }}>
+            A Google OAuth client ID is bundled with this build — save, then click
+            "Connect Google account". No per-user setup needed.
+          </div>
+        ) : (
           <div className="row">
             <label style={{ flex: 1 }}>OAuth client ID
               <input type="text" data-gdrive-client value={draft.config.clientId ?? ""} style={{ width: "100%" }}
@@ -273,12 +310,15 @@ function AddStorageModal({ kinds, cfg, supportsFolderPicker, isIOS, onCancel, on
                 placeholder="xxxx.apps.googleusercontent.com" />
             </label>
           </div>
-        )}
+        ))}
         {kind === "gdrive" && (
           <div className="sub" style={{ marginTop: 4 }}>
             Create an OAuth client (Web application) in Google Cloud Console, authorize
             this site's origin, then connect after saving. Scope: drive.file — GutterPen
             only sees files it creates.{isIOS ? " On iOS, a configured Google Drive can also be suggested automatically (M6)." : ""}
+            {" "}No API key at all? Install Google Drive for Desktop (or rclone/Syncthing) and
+            add a <b>Local folder</b> storage pointing at your Drive folder instead —
+            Google's own sync client then keeps the app's folder in the cloud.
           </div>
         )}
         {kind === "sftp" && (
@@ -320,6 +360,13 @@ function AddStorageModal({ kinds, cfg, supportsFolderPicker, isIOS, onCancel, on
             {draft.config.mode === "folder" && draft.config.folderName && (
               <span className="sub">✓ {draft.config.folderName}</span>
             )}
+          </div>
+        )}
+        {kind === "local" && (
+          <div className="sub" style={{ marginTop: 4 }}>
+            Cloud sync without any API key: install Google Drive for Desktop (or
+            rclone / Syncthing / Dropbox), then choose <b>real folder</b> above and pick
+            the provider's folder — the provider's own sync client keeps it in the cloud.
           </div>
         )}
         {kind !== "local" && (
