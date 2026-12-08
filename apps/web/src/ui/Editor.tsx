@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   PagePersistence, registry, compilePack, exportGtoolkit, importGtoolkit, manifestFromSpecs,
-  StampStore, makeBalloon, makeText, defaultLettering, LETTERING_PRESETS,
+  StampStore, makeBalloon, makeText, defaultLettering, LETTERING_PRESETS, readJson, writeJson,
   type Cell, type StampMeta, type StampMask, type ToolSpec, type TopObject, type BalloonObject,
 } from "@gutterpen/engine";
 import { clipboard, copySelection, pasteRasterAt, pasteObjects } from "../lib/clipboard";
@@ -183,8 +183,39 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   };
   const stampMasks = useRef(new Map<string, StampMask>()); // user stamp id -> decoded mask
 
+  // ---------- per-tool appearance overrides (size/color/spacing/smoothing) ----------
+  // Persisted library-wide under tools/overrides.json; applied as a spec clone
+  // so the registry/pack originals stay untouched.
+  const [toolOverrides, setToolOverrides] = useState<Record<string, Partial<ToolSpec>>>({});
+  const [showToolOptions, setShowToolOptions] = useState(false);
+  useEffect(() => {
+    void readJson<Record<string, Partial<ToolSpec>>>(editor.store, "tools/overrides.json")
+      .then((o) => setToolOverrides(o ?? {}));
+  }, [editor]);
+  const saveOverrides = (next: Record<string, Partial<ToolSpec>>) => {
+    setToolOverrides(next);
+    void writeJson(editor.store, "tools/overrides.json", next);
+  };
+  const applyOverrides = (spec: ToolSpec): ToolSpec => {
+    const o = toolOverrides[spec.id];
+    return o ? { ...spec, ...o } : spec;
+  };
+
+  // Keep the ACTIVE page in sync with tool state: which tool, its overrides,
+  // and the stamp mask. Saving a stamp sets userStampId without a picker
+  // `change` event, and opening another surface creates a fresh Page — both
+  // previously left the stamp tool stamping fallback dots (fixed 2026-12-08).
+  useEffect(() => {
+    const spec = registry.get(tool);
+    if (!spec) return;
+    editor.surface.page.useTool(applyOverrides(spec));
+    editor.surface.page.setStampMask(
+      spec.renderer === "stamp" && userStampId ? stampMasks.current.get(userStampId) ?? null : null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editor, tool, userStampId, userStamps, version, toolOverrides]);
+
   function pickTool(id: string) {
-    const spec = registry.require(id);
+    const spec = applyOverrides(registry.require(id));
     editor.surface.page.useTool(spec);
     editor.surface.page.setStampMask(spec.renderer === "stamp" ? resolveStampMask(spec) : null);
     setTool(id);
@@ -360,12 +391,68 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
         onNewStamp={() => setShowStampEditor(true)}
         onOpenPacks={() => setShowPacks(true)}
         onOpenRepeat={() => setShowRepeatBuilder(true)}
+        onOpenToolOptions={() => setShowToolOptions(true)}
         doUndo={doUndo} doRedo={doRedo} />
       {showRepeatBuilder && (
         <RepeatCellBuilder editor={editor}
           onClose={() => setShowRepeatBuilder(false)}
           onCreated={bump} />
       )}
+      {showToolOptions && (() => {
+        const base = registry.get(tool);
+        if (!base) return null;
+        const eff = applyOverrides(base);
+        const patch = (p: Partial<ToolSpec>) =>
+          saveOverrides({ ...toolOverrides, [base.id]: { ...toolOverrides[base.id], ...p } });
+        return (
+          <div className="modal-back" onClick={() => setShowToolOptions(false)}>
+            <div className="modal" role="dialog" aria-modal="true" aria-label={`Options for ${base.name}`}
+              onClick={(e) => e.stopPropagation()}>
+              <h2>Tool options — {base.name}</h2>
+              <div className="row spread">
+                <label>size <input type="range" data-tool-size min={1} max={80} value={eff.baseSize}
+                  onChange={(e) => patch({ baseSize: Number(e.target.value) })} /> {eff.baseSize}px</label>
+                <label>color
+                  <input type="color" data-tool-color value={rgbHex(eff.color)}
+                    onChange={(e) => patch({ color: hexRgb(e.target.value) })} />
+                </label>
+              </div>
+              <div className="row spread">
+                <label>spacing <input type="range" data-tool-spacing min={1} max={100} value={Math.round(eff.spacing * 100)}
+                  onChange={(e) => patch({ spacing: Number(e.target.value) / 100 })} /> {eff.spacing.toFixed(2)}</label>
+                <label>smoothing <input type="range" data-tool-smoothing min={0} max={90} value={Math.round((eff.smoothing ?? 0) * 100)}
+                  onChange={(e) => patch({ smoothing: Number(e.target.value) / 100 })} /> {(eff.smoothing ?? 0).toFixed(2)}</label>
+              </div>
+              <div className="row spread">
+                {base.renderer === "textured" && (
+                  <label>grain <input type="range" data-tool-grain min={0} max={100} value={Math.round((eff.textureJitter ?? 0) * 100)}
+                    onChange={(e) => patch({ textureJitter: Number(e.target.value) / 100 })} /> {(eff.textureJitter ?? 0).toFixed(2)}</label>
+                )}
+                {base.renderer === "ribbon" && (
+                  <label>flatness <input type="range" data-tool-flatness min={10} max={50} value={Math.round((eff.ribbon?.ratio ?? 2.5) * 10)}
+                    onChange={(e) => patch({ ribbon: { ratio: Number(e.target.value) / 10 } })} /> {(eff.ribbon?.ratio ?? 2.5).toFixed(1)}×</label>
+                )}
+                {base.renderer === "spray" && (
+                  <label>density <input type="range" data-tool-density min={4} max={60} value={eff.spray?.density ?? 24}
+                    onChange={(e) => patch({ spray: { flow: eff.spray?.flow ?? 0.3, density: Number(e.target.value) } })} /> {eff.spray?.density ?? 24}</label>
+                )}
+                {base.renderer === "fill" && (
+                  <label>tolerance <input type="range" data-tool-tolerance min={0} max={128} value={eff.fillTolerance ?? 32}
+                    onChange={(e) => patch({ fillTolerance: Number(e.target.value) })} /> {eff.fillTolerance ?? 32}</label>
+                )}
+              </div>
+              <div className="row spread" style={{ marginTop: 12 }}>
+                <button data-tool-reset onClick={() => {
+                  const next = { ...toolOverrides };
+                  delete next[base.id];
+                  saveOverrides(next);
+                }}>Reset to defaults</button>
+                <button className="active" onClick={() => setShowToolOptions(false)}>Done</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
       {showTemplates && (
         <div className="modal-back" onClick={() => setShowTemplates(false)}>
           <div className="modal" role="dialog" aria-modal="true" aria-label="Apply template to this page" onClick={(e) => e.stopPropagation()}>
@@ -473,11 +560,11 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   );
 }
 
-function Toolbar({ editor, tool, pickTool, bump, cells, tools, userStamps, userStampId, onPickUserStamp, onNewStamp, onOpenPacks, onOpenRepeat, doUndo, doRedo }: {
+function Toolbar({ editor, tool, pickTool, bump, cells, tools, userStamps, userStampId, onPickUserStamp, onNewStamp, onOpenPacks, onOpenRepeat, onOpenToolOptions, doUndo, doRedo }: {
   editor: BookEditor; tool: string; pickTool(id: string): void; bump(): void; cells: Cell[];
   tools: ToolSpec[]; userStamps: StampMeta[]; userStampId: string | null;
   onPickUserStamp(id: string | null): void; onNewStamp(): void; onOpenPacks(): void;
-  onOpenRepeat(): void;
+  onOpenRepeat(): void; onOpenToolOptions(): void;
   doUndo(): void; doRedo(): void;
 }) {
   const s = editor.surface;
@@ -536,6 +623,7 @@ function Toolbar({ editor, tool, pickTool, bump, cells, tools, userStamps, userS
           )}
           <span className="sep" />
           <button onClick={onOpenPacks} data-packs>Packs…</button>
+          <button onClick={onOpenToolOptions} data-tool-options title="Size, color and shape of the current tool">⚙ Tool options…</button>
         </>
       ) : editor.mode === "letter" ? (
         <LetterControls editor={editor} bump={bump} />

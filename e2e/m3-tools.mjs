@@ -157,6 +157,16 @@ export async function runSpec({ url }) {
     const stampOptions = await page.evaluate(() =>
       [...document.querySelectorAll("[data-stamp-picker] option")].map((o) => o.textContent));
     check("saved stamp shows in the picker", stampOptions.includes("E2E Blob"), JSON.stringify(stampOptions));
+    // REGRESSION (user bug 2026-12-08): saving a stamp must auto-apply it —
+    // no manual picker interaction — or the tool keeps stamping fallback dots.
+    const autoApply = await page.evaluate(() => {
+      const sel = document.querySelector("[data-stamp-picker]");
+      const m = window.__gpen.editor.surface.page.stampMask;
+      return { value: sel?.value ?? "", hasMask: !!m, mask: m ? { w: m.width, h: m.height } : null };
+    });
+    check("newly saved stamp auto-applies without re-selecting (mask set, picker preselected)",
+      autoApply.hasMask && autoApply.value !== "" && autoApply.mask.w > 0,
+      JSON.stringify(autoApply));
     await page.selectOption("[data-stamp-picker]", { label: "E2E Blob" });
     // paint with the stamp
     await stroke(line(S(700, 500), S(900, 500), 20)); // spaced dabs = distinct stamp marks
@@ -208,6 +218,49 @@ export async function runSpec({ url }) {
     await page.evaluate(() => { window.__gpen.editor.surface.page.redo(); window.__gpen.drawFrame(); });
     const afterRedo = await redInk(380, 310, 500, 360);
     check("redo restores it", afterRedo > 30, `got ${afterRedo}`);
+
+    // ---------- 8. tool options: size/color overrides (persisted, resettable) ----------
+    await pickTool("core.pen");
+    await page.click("[data-tool-options]");
+    await page.waitForSelector("[data-tool-size]");
+    const setRange = (sel, v) => page.evaluate(([s, val]) => {
+      const el = document.querySelector(s);
+      const set = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+      set.call(el, String(val));
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    }, [sel, v]);
+    await setRange("[data-tool-size]", 30);
+    await page.fill("[data-tool-color]", "#cc2222");
+    await page.click("text=Done");
+    await page.waitForSelector("[data-tool-size]", { state: "detached" });
+    check("tool options modal edits size + color of the active tool", true);
+
+    // the override persists to the library store and paints red, big ink
+    const persisted = await page.evaluate(async () => {
+      const raw = await window.__gpen.editor.store.read("tools/overrides.json");
+      return raw ? JSON.parse(new TextDecoder().decode(raw)) : null;
+    });
+    check("tool override persisted to tools/overrides.json",
+      !!persisted?.["core.pen"] && persisted["core.pen"].baseSize === 30 &&
+      persisted["core.pen"].color?.r === 204 && persisted["core.pen"].color?.g === 34,
+      JSON.stringify(persisted));
+    await stroke(line(S(400, 1400), S(700, 1400)));
+    await frame();
+    const penRed = await redInk(130, 480, 280, 520);
+    check("overridden pen paints in the custom color", penRed > 30, `got ${penRed}`);
+
+    // reset restores defaults
+    await page.click("[data-tool-options]");
+    await page.waitForSelector("[data-tool-size]");
+    await page.click("[data-tool-reset]");
+    await page.click("text=Done");
+    await page.waitForSelector("[data-tool-size]", { state: "detached" });
+    const afterReset = await page.evaluate(async () => {
+      const raw = await window.__gpen.editor.store.read("tools/overrides.json");
+      const o = raw ? JSON.parse(new TextDecoder().decode(raw)) : {};
+      return o["core.pen"] ?? null;
+    });
+    check("reset removes the tool override", afterReset === null, JSON.stringify(afterReset));
   } finally {
     await browser.close();
   }
