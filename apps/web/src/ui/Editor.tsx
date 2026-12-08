@@ -8,7 +8,7 @@ import {
   type Cell, type StampMeta, type StampMask, type ToolSpec, type TopObject, type BalloonObject,
   type CellShape, type CellTemplate, type Pt,
 } from "@gutterpen/engine";
-import { clipboard, copySelection, pasteRasterAt, pasteObjects } from "../lib/clipboard";
+import { clipboard, copySelection, copyShapeSelection, pasteRasterAt, pasteObjects } from "../lib/clipboard";
 import { PAGE_W, PAGE_H, pageLabel, DEFAULT_CELL_GAP, CELLS_CONFIG, type BookEditor } from "../lib/editor";
 import {
   exportPagePngBytes, exportBookCbzBytes, exportBookPdfBytes, exportBookWebtoonBytes,
@@ -400,6 +400,11 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
 
   // ---------- clipboard (DESIGN §3.3): raster selection + vector objects ----------
   function copyCurrent(cut: boolean) {
+    // magic-select perimeter wins over the rect selection (§6.37)
+    if (editor.selectionShape) {
+      if (copyShapeSelection(editor, editor.selectionShape, cut)) setMsg(cut ? "cut" : "copied");
+      return;
+    }
     if (editor.mode === "select" && editor.selectionRect) {
       if (copySelection(editor, editor.selectionRect, cut)) setMsg(cut ? "cut" : "copied");
       return;
@@ -691,6 +696,16 @@ function ToolIcon({ spec }: { spec: ToolSpec }) {
     case "core.stamp":
       return svg(<><circle {...st} cx="12" cy="7" r="3" />
         <path {...st} d="M12 10v5" /><rect {...st} x="6" y="16" width="12" height="4" rx="1" /></>);
+    case "core.smudge":
+      // fingertip swirl — pixels pushed along the stroke (§6.37)
+      return svg(<><path {...st} d="M7 13a5 5 0 0 1 10 0c0 4-3 5-3 7" />
+        <path {...st} d="M10.5 13a1.5 1.5 0 0 1 3 0c0 2-1 2.5-1 4" />
+        <path {...st} d="M12 13v0.01" /></>);
+    case "core.magic":
+      // wand + sparkle: click a shape to select its perimeter (§6.37)
+      return svg(<><path {...st} d="M5 19L14 10" />
+        <path fill="currentColor" stroke="none"
+          d="M17 3l1.2 2.8L21 7l-2.8 1.2L17 11l-1.2-2.8L13 7l2.8-1.2z" /></>);
     default:
       return svg(<path {...st} d="M12 3c3 4.5 6 7.5 6 11a6 6 0 0 1-12 0c0-3.5 3-6.5 6-11z" />);
   }

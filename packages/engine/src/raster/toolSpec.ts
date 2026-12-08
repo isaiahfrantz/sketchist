@@ -5,7 +5,7 @@ import type { StylusSample } from "../input/types.js";
  * the engine has exactly four dab renderers. Shipped tools are data, not code —
  * third-party packs use the same schema.
  */
-export type DabRenderer = "solid" | "textured" | "eraser" | "fill" | "spray" | "ribbon" | "stamp";
+export type DabRenderer = "solid" | "textured" | "eraser" | "fill" | "spray" | "ribbon" | "stamp" | "smudge";
 
 export interface DynamicsMapping {
   /** value = min + (max-min)*input */
@@ -117,6 +117,20 @@ export const CORE_PACK: ToolSpec[] = [
     id: "core.stamp", name: "Stamp", pack: "core", renderer: "stamp",
     color: { r: 30, g: 30, b: 34 }, baseSize: 14, spacing: 0.9,
     dynamics: dyn(0.6, 1, 0.7, 1), smoothing: 0.1, stamp: {},
+  },
+  {
+    // GIMP's smudge: pushes existing pixels along the stroke (§6.37)
+    id: "core.smudge", name: "Smudge", pack: "core", renderer: "smudge",
+    color: { r: 30, g: 30, b: 34 }, baseSize: 18, spacing: 0.12,
+    dynamics: dyn(0.2, 1, 0.2, 1), smoothing: 0.3,
+  },
+  {
+    // Magic select (GIMP fuzzy select / wand): not a paint tool — CanvasView
+    // intercepts its pointerdowns and turns the clicked shape's perimeter into
+    // the selection; the renderer never runs (§6.37)
+    id: "core.magic", name: "Magic Select", pack: "core", renderer: "solid",
+    color: { r: 30, g: 30, b: 34 }, baseSize: 8, spacing: 1,
+    dynamics: dyn(0, 1, 0, 1), smoothing: 0,
   },
 ];
 

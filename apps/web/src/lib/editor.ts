@@ -8,7 +8,7 @@ import {
   LibraryStore, TemplateStore, pageDocId, cellDocId, readJson, writeJson,
   CORE_PACK, type BookFile, type PageVector, type PageStore, type TileCodec, type UserTemplate,
 } from "@gutterpen/engine";
-import type { Cell } from "@gutterpen/engine";
+import type { Cell, CellShape } from "@gutterpen/engine";
 import type { TopObject } from "@gutterpen/engine";
 
 export const PAGE_W = 1600, PAGE_H = 2200, TILE = 256;
@@ -55,6 +55,8 @@ export class BookEditor {
   selectedObjectId: string | null = null;
   /** rect selection in select mode (clipboard ops; page coords) */
   selectionRect: { x: number; y: number; w: number; h: number } | null = null;
+  /** magic-select perimeter (page coords); copy/cut target (§6.37) */
+  selectionShape: CellShape | null = null;
   saveStatus = "idle";
 
   // ---------- vector undo (DESIGN §3.4): snapshot commands for cell/letter

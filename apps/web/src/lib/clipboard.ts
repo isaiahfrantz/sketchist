@@ -5,7 +5,8 @@
  */
 import {
   extractRect, blitRaster, eraseRect, newObjectId,
-  type TopObject,
+  extractShape, eraseShape, shapePolygon,
+  type TopObject, type CellShape,
 } from "@gutterpen/engine";
 import type { BookEditor } from "./editor";
 
@@ -41,6 +42,23 @@ export function copySelection(
   clipboard.set({ kind: "raster", ...clip, fromX: sel.x, fromY: sel.y });
   if (cut) {
     eraseRect(s.page.grid, sel.x, sel.y, sel.w, sel.h);
+    editor.noteDirty(s.docId, s.page.grid.takeDirty());
+  }
+  return true;
+}
+
+/** Copy (cut=false) or cut (cut=true) the magic-select shape perimeter (§6.37). */
+export function copyShapeSelection(editor: BookEditor, shape: CellShape, cut: boolean): boolean {
+  const s = editor.surface;
+  const poly = shapePolygon(shape);
+  const clip = extractShape(s.page.grid, poly);
+  if (!clip.width || !clip.height) return false;
+  clipboard.set({
+    kind: "raster", width: clip.width, height: clip.height,
+    data: clip.data, fromX: clip.ox, fromY: clip.oy,
+  });
+  if (cut) {
+    eraseShape(s.page.grid, poly);
     editor.noteDirty(s.docId, s.page.grid.takeDirty());
   }
   return true;

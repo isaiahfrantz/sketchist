@@ -1,5 +1,5 @@
 import type { TileGrid } from "./tileGrid.js";
-import { stampDab, sprayDab, ribbonDab, stampImageDab, floodFill, Rgba, type StampMask } from "./dab.js";
+import { stampDab, sprayDab, ribbonDab, stampImageDab, smudgeDab, floodFill, Rgba, type StampMask } from "./dab.js";
 import { spacingFor, sizeFor, opacityFor, type ToolSpec } from "./toolSpec.js";
 import type { StylusSample } from "../input/types.js";
 
@@ -107,6 +107,14 @@ export function stampDabFor(
       if (stampMask) stampImageDab(grid, d.x, d.y, d.radius, stampMask, d.opacity, mode);
       else stampDab(grid, d.x, d.y, d.radius, color, d.opacity, mode);
       break;
+    case "smudge": {
+      // push pixels from behind the dab along the stroke direction (§6.37)
+      const a = d.angle ?? 0;
+      smudgeDab(grid,
+        d.x - Math.cos(a) * d.radius * 1.2, d.y - Math.sin(a) * d.radius * 1.2,
+        d.x, d.y, d.radius, d.opacity * 0.9);
+      break;
+    }
     default:
       stampDab(grid, d.x, d.y, d.radius, color, d.opacity, mode, jitter, seed);
   }

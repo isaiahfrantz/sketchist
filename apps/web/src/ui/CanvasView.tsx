@@ -194,6 +194,7 @@ export function CanvasView({ editor, requestRerender }: Props) {
         selectedObjectId: editor.selectedObjectId,
         letterMode: showCells && editor.mode === "letter",
         selection: editor.mode === "select" ? editor.selectionRect : null,
+        selectionShape: editor.selectionShape,
         cellOutline: outlineCell ? { cell: outlineCell } : undefined,
         cellGap: editor.cellGap,
         hairline: 1 / view.scale,
@@ -449,6 +450,20 @@ export function CanvasView({ editor, requestRerender }: Props) {
       const wantPan = spaceDown || e.button === 1 || (e.button === 0 && e.altKey);
       if (wantPan) { panStart = { x: e.clientX, y: e.clientY, ox: view.ox, oy: view.oy }; return; }
 
+      // magic select tool (§6.37): the click turns the topmost shape under the
+      // pointer into the selection perimeter — it never paints
+      const sMagic = surface();
+      if (sMagic.kind === "page" && sMagic.page.tool.id === "core.magic") {
+        const pm = pagePoint(e);
+        clipboard.setCursorHint(pm);
+        const hit = [...editor.cellsOf(sMagic.pageId)].reverse()
+          .find((c) => pointInShape(pm, c.shape));
+        editor.selectionShape = hit ? hit.shape : null;
+        editor.selectionRect = null;
+        requestRerender();
+        return;
+      }
+
       const s = surface();
       if (s.kind === "cell") {
         // drawing inside the cell canvas
@@ -473,6 +488,7 @@ export function CanvasView({ editor, requestRerender }: Props) {
       if (editor.mode === "select") {
         const p = pagePoint(e);
         selDrag = { start: p };
+        editor.selectionShape = null; // rect drag replaces a magic selection
         editor.selectionRect = { x: p.x, y: p.y, w: 0, h: 0 };
         requestRerender();
         return;

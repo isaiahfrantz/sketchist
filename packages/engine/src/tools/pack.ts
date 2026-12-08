@@ -43,7 +43,7 @@ export interface ToolPackManifest {
 }
 
 const RENDERERS: readonly DabRenderer[] =
-  ["solid", "textured", "eraser", "fill", "spray", "ribbon", "stamp"];
+  ["solid", "textured", "eraser", "fill", "spray", "ribbon", "stamp", "smudge"];
 
 function num(v: unknown, fallback: number, min: number, max: number, what: string): number {
   if (v === undefined) return fallback;

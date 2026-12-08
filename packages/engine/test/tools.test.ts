@@ -140,10 +140,30 @@ describe("renderStrokeDabs dispatch (M3 renderers through the stroke pipeline)",
     for (const t of CORE_PACK) {
       if (t.renderer === "fill" || t.renderer === "eraser") continue; // covered separately
       const grid = new TileGrid({ width: 200, height: 200 }, 64);
+      // smudge pushes EXISTING ink — an empty grid has nothing to move
+      if (t.renderer === "smudge") stampDab(grid, 120, 100, 24, { r: 0, g: 0, b: 0, a: 1 }, 1);
       const mask: StampMask = { width: 4, height: 4, data: new Uint8ClampedArray(4 * 4 * 4).fill(200) };
       renderStrokeDabs(grid, t, strokeSamples(40, 100, 160, 100), mask);
       expect(alphaCount(grid, 200, 200, 0, 0, 200, 200), t.id).toBeGreaterThan(0);
     }
+  });
+  it("smudge pushes ink along the stroke (centroid shifts with the drag)", () => {
+    const grid = new TileGrid({ width: 300, height: 200 }, 64);
+    stampDab(grid, 100, 100, 20, { r: 0, g: 0, b: 0, a: 1 }, 1); // dense blob on the left
+    const centroidX = () => {
+      let n = 0, sx = 0;
+      for (let y = 0; y < grid.size.height; y++) {
+        for (let x = 0; x < grid.size.width; x++) {
+          const p = grid.getPixel(x, y);
+          if (p && p[3] > 40) { n++; sx += x; }
+        }
+      }
+      return n ? sx / n : 0;
+    };
+    const before = centroidX();
+    // drag rightwards through the blob
+    renderStrokeDabs(grid, getCoreTool("core.smudge"), strokeSamples(80, 100, 160, 100, 60));
+    expect(centroidX()).toBeGreaterThan(before + 3);
   });
   it("eraser removes ink from a painted area (destination-out)", () => {
     const grid = new TileGrid({ width: 200, height: 200 }, 64);

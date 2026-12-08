@@ -1,4 +1,6 @@
 import type { TileGrid } from "./tileGrid.js";
+import { pointInPolygon } from "../cells/geometry.js";
+import type { Pt } from "../cells/types.js";
 
 export interface Rgba { r: number; g: number; b: number; a: number; } // a 0..1
 
@@ -289,6 +291,92 @@ export function eraseRect(grid: TileGrid, x: number, y: number, w: number, h: nu
   for (let py = 0; py < h; py++) {
     for (let px = 0; px < w; px++) {
       deposit(grid, x0 + px, y0 + py, 0, 0, 0, 1, "eraser");
+    }
+  }
+}
+
+// ---------- magic-select shape ops + smudge (§6.37) ----------
+
+/** Tight bounds of a polygon, clamped to the grid. */
+function polyBounds(grid: TileGrid, poly: Pt[]) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const p of poly) {
+    x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y);
+    x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y);
+  }
+  x0 = Math.max(0, Math.floor(x0)); y0 = Math.max(0, Math.floor(y0));
+  x1 = Math.min(grid.size.width, Math.ceil(x1)); y1 = Math.min(grid.size.height, Math.ceil(y1));
+  return { x0, y0, x1, y1 };
+}
+
+/**
+ * Extract the pixels INSIDE a shape as a tight straight-alpha clip with the
+ * clip's page origin (ox, oy) — the magic-select copy path (§6.37).
+ */
+export function extractShape(
+  grid: TileGrid, poly: Pt[],
+): { data: Uint8ClampedArray; width: number; height: number; ox: number; oy: number } {
+  const b = polyBounds(grid, poly);
+  const rw = Math.max(0, b.x1 - b.x0), rh = Math.max(0, b.y1 - b.y0);
+  const raw = new Uint8ClampedArray(rw * rh * 4);
+  let tx0 = rw, ty0 = rh, tx1 = -1, ty1 = -1;
+  for (let py = 0; py < rh; py++) {
+    for (let px = 0; px < rw; px++) {
+      const p = grid.getPixel(b.x0 + px, b.y0 + py);
+      const inside = pointInPolygon({ x: b.x0 + px + 0.5, y: b.y0 + py + 0.5 }, poly);
+      if (p && inside) {
+        raw.set(p, (py * rw + px) * 4);
+        if (px < tx0) tx0 = px; if (px > tx1) tx1 = px;
+        if (py < ty0) ty0 = py; if (py > ty1) ty1 = py;
+      }
+    }
+  }
+  const tw = tx1 >= tx0 ? tx1 - tx0 + 1 : 0, th = ty1 >= ty0 ? ty1 - ty0 + 1 : 0;
+  const data = new Uint8ClampedArray(tw * th * 4);
+  for (let py = 0; py < th; py++) {
+    for (let px = 0; px < tw; px++) {
+      data.set(raw.subarray(((py + ty0) * rw + px + tx0) * 4, ((py + ty0) * rw + px + tx0) * 4 + 4), (py * tw + px) * 4);
+    }
+  }
+  return { data, width: tw, height: th, ox: b.x0 + tx0, oy: b.y0 + ty0 };
+}
+
+/** Fully erase the pixels inside a shape (magic-select cut). */
+export function eraseShape(grid: TileGrid, poly: Pt[]): void {
+  const b = polyBounds(grid, poly);
+  for (let py = b.y0; py < b.y1; py++) {
+    for (let px = b.x0; px < b.x1; px++) {
+      if (pointInPolygon({ x: px + 0.5, y: py + 0.5 }, poly)) {
+        deposit(grid, px, py, 0, 0, 0, 1, "eraser");
+      }
+    }
+  }
+}
+
+/**
+ * Smudge: copy the disk around `fx,fy` and blend it at `tx,ty` — pixels get
+ * pushed along the stroke like GIMP's smudge tool. Stateless (the dab's angle
+ * supplies the push direction) so live drawing and redo render identically.
+ */
+export function smudgeDab(
+  grid: TileGrid, fx: number, fy: number, tx: number, ty: number,
+  radius: number, opacity: number,
+): void {
+  const r = Math.max(1, Math.ceil(radius));
+  const n = 2 * r + 1;
+  const src = new Uint8ClampedArray(n * n * 4);
+  for (let dy = -r; dy <= r; dy++) {
+    for (let dx = -r; dx <= r; dx++) {
+      const p = grid.getPixel(Math.floor(fx) + dx, Math.floor(fy) + dy);
+      if (p) src.set(p, ((dy + r) * n + dx + r) * 4);
+    }
+  }
+  for (let dy = -r; dy <= r; dy++) {
+    for (let dx = -r; dx <= r; dx++) {
+      const i = ((dy + r) * n + dx + r) * 4;
+      const a = (src[i + 3] / 255) * opacity;
+      if (a <= 0.01) continue;
+      deposit(grid, Math.floor(tx) + dx, Math.floor(ty) + dy, src[i], src[i + 1], src[i + 2], a, "paint");
     }
   }
 }

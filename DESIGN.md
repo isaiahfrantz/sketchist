@@ -509,6 +509,39 @@ User request: "the app should be centered in the page with the controls wrapped 
   long-press opens that tool's popup; it does not switch the active
   tool; clicking off closes it).
 
+### 6.37 Magic select + smudge; GIMP palette mapping (2026-12-08)
+
+- **User requests**: a GIMP-like magic select that grabs a shape's perimeter so
+  complex shapes can be copied and pasted; and "mirror the tool pallet of
+  gimp — I think that we are missing the smudge tool".
+- **Magic select** (`core.magic`, wand icon): a tool, not a mode. CanvasView
+  intercepts its pointerdowns (before any paint path): the topmost cell shape
+  under the pointer becomes `editor.selectionShape`, drawn as a dashed blue
+  perimeter; a miss clears it; rect drags replace it. Ctrl+C/Ctrl+X route
+  through the new `copyShapeSelection` (engine `extractShape` / `eraseShape`:
+  tight straight-alpha clip of the pixels inside the polygon, or erase-inside
+  for cut); Ctrl+V pastes as usual. The renderer never runs — the spec ships
+  with a harmless solid renderer so registry/pack plumbing stays uniform.
+- **Smudge** (`core.smudge`, fingertip-swirl icon): new `"smudge"` dab
+  renderer — each dab copies the disk behind it (along the stroke direction)
+  and source-over blends it at the dab, pushing pixels like GIMP's smudge.
+  Stateless (direction comes from the dab angle) so live drawing and redo
+  render identically; `RENDERERS` + smoke test updated (smudge needs existing
+  ink to push) plus a unit test asserting the ink centroid shifts with the
+  drag.
+- **GIMP palette mapping** (current state): brush family = pen/pencil/brush/
+  pastel/chalk/flatbrush/airbrush/stamp; eraser = Eraser; bucket = Fill
+  Bucket; smudge = Smudge (new); fuzzy select / wand = Magic Select (new);
+  rectangle select = select-mode rect drag; text = Letter mode; move =
+  select/cells-mode drags; zoom/pan = view controls + gestures. **Not yet
+  mapped (roadmap)**: free/lasso select, path tool, dodge/burn, blur/sharpen,
+  sponge, clone, colour picker, measure, crop, transform, align.
+- **Lock-in**: engine unit test (smudge centroid shift); `e2e/m3-tools.mjs` +4
+  (both tools in the grid; magic click sets the perimeter selection; magic
+  copy+paste duplicates ink; smudge drag shifts the ink centroid). The m3
+  pixel helpers gained an alpha gate — transparent canvas margin was being
+  counted as ink and drowned the centroid signal.
+
 ---
 
 ## 7. Testing & quality (kept current per AGENTS.md)
@@ -602,3 +635,4 @@ Recorded device traces from the iPad (M6) get committed as regression fixtures.
 - 2026-12-08 (sketch strokes + wrapped tiling + rotation) — two follow-ups on the Custom cell builder. (1) "Normal sketch area not a line-point connector": the pen-lift fix from §6.33 made press-again *continue* the polyline, which drew a connector when the user lifted and restarted elsewhere — the builder now stores independent `strokes: Pt[][]` (press = new stroke, moves append to the last while pressed), renders all of them (latest = the active segment in full ink, earlier faint), and `spec.segment` is the latest stroke only, so a connector is structurally impossible; template load seeds one stroke. (2) "Vertical lines should be the segment rotated 90° … so wrapped, with an advanced rotation option": `buildRepeatCell`'s rect kind now tiles **all four edges** in edge-local coordinates traversed clockwise (verticals read as the segment rotated 90°, band wraps corner-to-corner), and `RepeatCellSpec.rot` (builder select 0/90/180/270 CW) rotates the built polygon about its centre. Interpretation note: the per-edge 90° steps are delivered by edge-local tiling (the edge frame rotates with the edge); `rot` is the user-selectable global spin. Unit tests cover four-edge counts, the ±half-tile bbox growth, and the 90° bbox swap; repeat-cell e2e +3 and the rect point-count check moved to 4·R·48. See §6.34.
 - 2026-12-08 (export feedback + re-entry guard) — user report: PDF export gave no visible indication it was running, so repeated clicks queued duplicate downloads and the browser warned. The Export modal now shows an in-dialog progress line ("Exporting PDF — page 3/12…") fed by a new `PdfOptions.onProgress` hook, disables every export button (and backdrop-close) while one is in flight, and `runExport` guards re-entry through a **synchronous ref** — React state flushes after the tick, so a same-task double-click would otherwise start two exports. m5 +4 checks (progress visible, busy state, re-enable, exactly one download from a double-click). See §6.35.
 - 2026-12-08 (long-press tool settings popup) — user wants a second way into per-tool settings: long-press a tool button (450ms, <10px movement) opens a roomy popup with that tool's size/colour/spacing/smoothing + renderer-specific control + reset, editing the same persisted overrides as the slide-out panel; clicking off (backdrop), Escape, ✕ or Done closes it while the controls inside stay usable. A quick tap still selects; a fired long-press suppresses the follow-up select click, and `contextmenu` is prevented so OS long-press menus can't steal the gesture. The gesture exposed a silent defect — `onLongPressTool` was added to ToolPalette's prop *type* but not its destructured params, and apps/web's build (vite-only) never typechecked, so it shipped as `ReferenceError` until the e2e caught it. Fixed by destructuring the prop, and **apps/web's build now runs `tsc --noEmit` first** (root `typecheck` always assumed this), which also surfaced and fixed union-narrowing errors left by the §6.31 drag refactor (const capture in `applyCellDrag`). m3 +4 checks. See §6.36.
+- 2026-12-08 (magic select + smudge; GIMP palette mapping) — user wants GIMP-parity: a magic select that grabs a shape's perimeter for copy/paste of complex shapes, and "mirror the tool pallet of gimp… missing the smudge tool". Magic select ships as tool `core.magic` (wand icon): CanvasView intercepts its pointerdowns before any paint path and turns the topmost cell shape under the pointer into `editor.selectionShape` (dashed blue perimeter; miss clears; rect drag replaces); Ctrl+C/X route through new `copyShapeSelection` backed by engine `extractShape`/`eraseShape` (tight straight-alpha clip inside the polygon / erase-inside for cut); Ctrl+V unchanged. Smudge ships as tool `core.smudge` with a new stateless `"smudge"` dab renderer (copies the disk behind each dab along the stroke direction, source-over blend — live and redo identical); RENDERERS whitelist + smoke test updated (smudge needs existing ink) and a unit test asserts the ink centroid shifts with the drag. DESIGN §6.37 also records the GIMP→GutterPen palette mapping and the unmapped roadmap list (lasso, path, dodge/burn, blur, sponge, clone, picker, measure, crop, transform, align). Two measurement bugs fixed on the way: the m3 whole-canvas pixel scans counted transparent margin as ink (alpha gate added) and the smoke test needed a base coat for smudge. See §6.37.

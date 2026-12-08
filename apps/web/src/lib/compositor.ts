@@ -7,7 +7,7 @@
 import {
   shapePolygon, shapeBounds, pointInShape, borderPolylines, polygonFlatPoints, pageToCanvas,
   balloonPolygon, pointInBalloon, tailPolylines, wrapText, fitFontSize, objectCenter, offsetPolygon,
-  type Cell, type TopObject, type BalloonObject, type TextObject, type LetteringStyle, type Pt,
+  type Cell, type TopObject, type BalloonObject, type TextObject, type LetteringStyle, type Pt, type CellShape,
 } from "@gutterpen/engine";
 
 export interface ViewTransform { scale: number; ox: number; oy: number; }
@@ -230,6 +230,8 @@ export function drawFrame(opts: {
   letterMode?: boolean;
   /** select mode: rect selection highlight (page space) */
   selection?: { x: number; y: number; w: number; h: number } | null;
+  /** magic-select perimeter outline (§6.37) */
+  selectionShape?: CellShape | null;
   /** cell-canvas view: the cell whose clip window to outline (grey dashes) */
   cellOutline?: { cell: Cell };
   /** inter-cell gap in page px (§6.31); 0 = shared border */
@@ -267,6 +269,16 @@ export function drawFrame(opts: {
     ctx.setLineDash([6 / view.scale, 4 / view.scale]);
     ctx.fillRect(s.x, s.y, s.w, s.h);
     ctx.strokeRect(s.x, s.y, s.w, s.h);
+    ctx.restore();
+  }
+  // magic-select perimeter (§6.37): dashed outline of the selected shape
+  if (opts.selectionShape) {
+    ctx.save();
+    ctx.strokeStyle = "#3a86ff";
+    ctx.lineWidth = Math.max(1, 1.5 / view.scale);
+    ctx.setLineDash([6 / view.scale, 4 / view.scale]);
+    pathFromPoly(ctx, shapePolygon(opts.selectionShape));
+    ctx.stroke();
     ctx.restore();
   }
 

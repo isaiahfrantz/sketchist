@@ -286,6 +286,55 @@ export async function runSpec({ url }) {
     await page.waitForFunction(() => !document.querySelector("[data-tool-settings-popup]"));
     check("clicking off the popup closes it", true);
 
+    // ---------- 8c. magic select + smudge (§6.37) ----------
+    check("magic select + smudge are in the tool grid",
+      (await page.locator('[data-tool="core.magic"]').count()) === 1
+      && (await page.locator('[data-tool="core.smudge"]').count()) === 1);
+    const P = (px, py) => [20 + 0.35 * px, 20 + 0.35 * py]; // page -> canvas at viewReset
+    await page.evaluate(() => window.__gpen.viewReset());
+    await page.click('[data-tool="core.pen"]');
+    stroke(line(P(600, 900), P(1000, 1300)));
+    const inkCount = () => page.evaluate(() => {
+      const c = document.getElementById("view");
+      const img = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+      let n = 0;
+      for (let i = 0; i < img.length; i += 4) {
+        // alpha gate: transparent canvas margin is not paper and not ink
+        if (img[i + 3] > 0 && Math.abs(img[i] - 244) + Math.abs(img[i + 1] - 241) + Math.abs(img[i + 2] - 234) > 40) n++;
+      }
+      return n;
+    });
+    const ink0 = await inkCount();
+    // magic-click inside the template cell → its perimeter becomes the selection
+    await page.click('[data-tool="core.magic"]');
+    await page.mouse.click(P(800, 1100)[0], P(800, 1100)[1]);
+    check("magic click selects the shape perimeter",
+      await page.evaluate(() => !!window.__gpen.editor.selectionShape));
+    // copy it, move the cursor elsewhere, paste → ink duplicated
+    await page.keyboard.press("Control+c");
+    await page.mouse.move(P(1200, 1600)[0], P(1200, 1600)[1]);
+    await page.keyboard.press("Control+v");
+    await page.waitForTimeout(200);
+    check("magic copy + paste duplicates the ink", (await inkCount()) > ink0 + 50,
+      `before=${ink0} after=${await inkCount()}`);
+    // smudge drag through the ink shifts its centroid along the drag
+    const centroidX = () => page.evaluate(() => {
+      const c = document.getElementById("view");
+      const img = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+      let n = 0, sx = 0;
+      for (let i = 0; i < img.length; i += 4) {
+        if (img[i + 3] > 0 && Math.abs(img[i] - 244) + Math.abs(img[i + 1] - 241) + Math.abs(img[i + 2] - 234) > 40) {
+          n++; sx += (i / 4) % c.width;
+        }
+      }
+      return n ? sx / n : 0;
+    });
+    await page.click('[data-tool="core.smudge"]');
+    const cx0 = await centroidX();
+    stroke(line(P(700, 1000), P(1100, 1400)));
+    const cx1 = await centroidX();
+    check("smudge pushes ink along the stroke", cx1 > cx0 + 2, `cx ${cx0.toFixed(1)} -> ${cx1.toFixed(1)}`);
+
     // ---------- 8. tool options: size/color overrides (persisted, resettable) ----------
     await pickTool("core.pen");
     await page.click("[data-tool-options]");
