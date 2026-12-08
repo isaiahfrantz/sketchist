@@ -162,6 +162,44 @@ export async function runSpec({ url }) {
       JSON.stringify(hidpi));
     check("hidpi (dpr=2): a toolbar button is the top element at its center (canvas not covering)",
       hidpi.undoHit, JSON.stringify(hidpi));
+
+    // Same bug class, user-visible symptom: pre-fix, the dpr× canvas painted
+    // ink at dpr× the pointer's distance from the view origin. Draw a stroke
+    // at a known spot (before/after pixel diff isolates it) and require the
+    // lead dab to land under the pointer.
+    const hit = await hp.evaluate(() => {
+      const canvas = document.getElementById("view");
+      const ctx = canvas.getContext("2d");
+      const before = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const r = canvas.getBoundingClientRect();
+      // stroke at canvas-local (400, 300) CSS px, 60px right
+      const ev = (type, x, buttons) => new PointerEvent(type, {
+        bubbles: true, pointerId: 7, pointerType: "mouse", isPrimary: true,
+        pressure: buttons ? 0.5 : 0, buttons,
+        clientX: r.left + x, clientY: r.top + 300,
+      });
+      canvas.dispatchEvent(ev("pointerdown", 400, 1));
+      for (let x = 410; x <= 460; x += 10) canvas.dispatchEvent(ev("pointermove", x, 1));
+      canvas.dispatchEvent(ev("pointerup", 460, 0));
+      return new Promise((resolve) => setTimeout(() => {
+        const after = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const b = before.data, a = after.data;
+        let n = 0, minX = 1e9, minY = 1e9, maxY = -1e9;
+        for (let i = 0; i < a.length; i += 4) {
+          if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 30) {
+            const p = i / 4, x = p % canvas.width, y = (p / canvas.width) | 0;
+            n++; if (x < minX) minX = x; if (y < minY) minY = y; if (y > maxY) maxY = y;
+          }
+        }
+        resolve({ dpr: devicePixelRatio, n, minX, minY, maxY });
+      }, 300));
+    });
+    // lead dab is always stamped at the first sample: expect ink starting at
+    // (400×dpr − brush radius) on the y=300 line, within a brush-width slack.
+    const leadX = 400 * hit.dpr, leadY = 300 * hit.dpr;
+    check("hidpi (dpr=2): stroke ink lands under the pointer (not dpr× displaced)",
+      hit.n > 20 && Math.abs(hit.minX - leadX) <= 24 && Math.abs((hit.minY + hit.maxY) / 2 - leadY) <= 24,
+      JSON.stringify({ ...hit, leadX, leadY }));
     await hidpiCtx.close();
   } finally {
     await browser.close();
