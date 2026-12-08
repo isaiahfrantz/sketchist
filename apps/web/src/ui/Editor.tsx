@@ -41,6 +41,8 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   // cannot queue duplicate downloads
   const [exporting, setExporting] = useState<string | null>(null);
   const [exportProg, setExportProg] = useState<{ done: number; total: number } | null>(null);
+  // §6.36: tool id whose settings popup is open (long-press on a tool button)
+  const [toolSettingsFor, setToolSettingsFor] = useState<string | null>(null);
   // synchronous mirror of `exporting`: React state flushes after the tick, so
   // an impatient double-click (same task) is only blocked by the ref
   const exportingRef = useRef(false);
@@ -114,6 +116,7 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
       if (e.key === "Escape") {
         if (showPacks) setShowPacks(false);
         else if (showStampEditor) setShowStampEditor(false);
+        else if (toolSettingsFor) setToolSettingsFor(null);
         else if (showExport) setShowExport(false);
         else if (s.kind === "cell") { void editor.openPage(s.pageId).then(bump); }
         else { editor.selectedCellId = null; bump(); }
@@ -476,7 +479,8 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
             onOpenPacks={() => setShowPacks(true)}
             onOpenRepeat={() => setShowRepeatBuilder(true)}
             onToggleToolOptions={() => setShowToolOptions((o) => !o)}
-            toolOptionsOpen={showToolOptions} />
+            toolOptionsOpen={showToolOptions}
+            onLongPressTool={(id) => setToolSettingsFor(id)} />
         } />
       <div id="main">
         <CanvasView editor={editor} version={version} requestRerender={bump} />
@@ -496,6 +500,14 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
           onCreated={bump}
           onOpenBuilder={() => { setAddCellPage(null); setShowRepeatBuilder(true); }} />
       )}
+      {toolSettingsFor && (() => {
+        const spec = registry.get(toolSettingsFor);
+        if (!spec) return null;
+        return (
+          <ToolSettingsPopup spec={spec} toolOverrides={toolOverrides}
+            saveOverrides={saveOverrides} onClose={() => setToolSettingsFor(null)} />
+        );
+      })()}
       {showTemplates && (
         <div className="modal-back" onClick={() => setShowTemplates(false)}>
           <div className="modal" role="dialog" aria-modal="true" aria-label="Apply template to this page" onClick={(e) => e.stopPropagation()}>
@@ -763,15 +775,119 @@ function ToolOptionsPanel({ tool, toolOverrides, open, onToggle, saveOverrides }
   );
 }
 
-function ToolPalette({ editor, tool, pickTool, bump, cells, tools, userStamps, userStampId, onPickUserStamp, onNewStamp, onOpenPacks, onOpenRepeat, onToggleToolOptions, toolOptionsOpen }: {
+/** Long-press tool settings popup (§6.36): roomy dialog with the tool's
+ *  size/colour/spacing/smoothing + renderer-specific controls and reset.
+ *  Clicking off it (backdrop), Escape, ✕ or Done closes; controls inside
+ *  stay usable. Same persisted per-tool overrides as the slide-out panel. */
+function ToolSettingsPopup({ spec, toolOverrides, saveOverrides, onClose }: {
+  spec: ToolSpec; toolOverrides: Record<string, Partial<ToolSpec>>;
+  saveOverrides(next: Record<string, Partial<ToolSpec>>): void;
+  onClose(): void;
+}) {
+  const o = toolOverrides[spec.id];
+  const eff: ToolSpec = o ? { ...spec, ...o } : spec;
+  const patch = (p: Partial<ToolSpec>) =>
+    saveOverrides({ ...toolOverrides, [spec.id]: { ...toolOverrides[spec.id], ...p } });
+  return (
+    <div className="modal-back" onClick={onClose}>
+      <div className="modal tool-settings" data-tool-settings-popup role="dialog" aria-modal="true"
+        aria-label={`Settings for ${spec.name}`} onClick={(e) => e.stopPropagation()}>
+        <div className="row spread" style={{ marginTop: 0 }}>
+          <span className="row" style={{ marginTop: 0, gap: 8, color: "#d7dce3" }}>
+            <ToolIcon spec={spec} /> <b>{spec.name} settings</b>
+          </span>
+          <button aria-label="Close settings" title="Close" onClick={onClose}>✕</button>
+        </div>
+        <div className="ts-grid">
+          <label>size · {eff.baseSize}px
+            <input type="range" min={1} max={80} value={eff.baseSize}
+              onChange={(e) => patch({ baseSize: Number(e.target.value) })} />
+          </label>
+          <label>color
+            <input type="color" value={rgbHex(eff.color)}
+              onChange={(e) => patch({ color: hexRgb(e.target.value) })} />
+          </label>
+          <label>spacing · {eff.spacing.toFixed(2)}
+            <input type="range" min={1} max={100} value={Math.round(eff.spacing * 100)}
+              onChange={(e) => patch({ spacing: Number(e.target.value) / 100 })} />
+          </label>
+          <label>smoothing · {(eff.smoothing ?? 0).toFixed(2)}
+            <input type="range" min={0} max={90} value={Math.round((eff.smoothing ?? 0) * 100)}
+              onChange={(e) => patch({ smoothing: Number(e.target.value) / 100 })} />
+          </label>
+          {spec.renderer === "textured" && (
+            <label>grain · {(eff.textureJitter ?? 0).toFixed(2)}
+              <input type="range" min={0} max={100} value={Math.round((eff.textureJitter ?? 0) * 100)}
+                onChange={(e) => patch({ textureJitter: Number(e.target.value) / 100 })} />
+            </label>
+          )}
+          {spec.renderer === "ribbon" && (
+            <label>flatness · {(eff.ribbon?.ratio ?? 2.5).toFixed(1)}×
+              <input type="range" min={10} max={50} value={Math.round((eff.ribbon?.ratio ?? 2.5) * 10)}
+                onChange={(e) => patch({ ribbon: { ratio: Number(e.target.value) / 10 } })} />
+            </label>
+          )}
+          {spec.renderer === "spray" && (
+            <label>density · {eff.spray?.density ?? 24}
+              <input type="range" min={4} max={60} value={eff.spray?.density ?? 24}
+                onChange={(e) => patch({ spray: { flow: eff.spray?.flow ?? 0.3, density: Number(e.target.value) } })} />
+            </label>
+          )}
+          {spec.renderer === "fill" && (
+            <label>tolerance · {eff.fillTolerance ?? 32}
+              <input type="range" min={0} max={128} value={eff.fillTolerance ?? 32}
+                onChange={(e) => patch({ fillTolerance: Number(e.target.value) })} />
+            </label>
+          )}
+        </div>
+        <div className="row spread" style={{ marginTop: 12 }}>
+          <button data-ts-reset onClick={() => {
+            const next = { ...toolOverrides };
+            delete next[spec.id];
+            saveOverrides(next);
+          }}>Reset to defaults</button>
+          <button className="active" onClick={onClose}>Done</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ToolPalette({ editor, tool, pickTool, bump, cells, tools, userStamps, userStampId, onPickUserStamp, onNewStamp, onOpenPacks, onOpenRepeat, onToggleToolOptions, toolOptionsOpen, onLongPressTool }: {
   editor: BookEditor; tool: string; pickTool(id: string): void; bump(): void; cells: Cell[];
   tools: ToolSpec[]; userStamps: StampMeta[]; userStampId: string | null;
   onPickUserStamp(id: string | null): void; onNewStamp(): void; onOpenPacks(): void;
   onOpenRepeat(): void; onToggleToolOptions(): void; toolOptionsOpen: boolean;
+  onLongPressTool(id: string): void;
 }) {
   const s = editor.surface;
   const selected = cells.find((c) => c.id === editor.selectedCellId);
   const activeSpec = tools.find((t) => t.id === tool);
+  // §6.36: long-press a tool button (450ms, no movement) opens its settings
+  // popup; a quick tap still selects the tool
+  const pressTimer = useRef<number | null>(null);
+  const pressStart = useRef<{ x: number; y: number } | null>(null);
+  const pressFired = useRef(false);
+  const endPress = () => {
+    if (pressTimer.current !== null) { clearTimeout(pressTimer.current); pressTimer.current = null; }
+    pressStart.current = null;
+  };
+  useEffect(() => () => { if (pressTimer.current !== null) clearTimeout(pressTimer.current); }, []);
+  const startPress = (e: React.PointerEvent, id: string) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    pressFired.current = false;
+    pressStart.current = { x: e.clientX, y: e.clientY };
+    if (pressTimer.current !== null) clearTimeout(pressTimer.current);
+    pressTimer.current = window.setTimeout(() => {
+      pressFired.current = true;
+      pressStart.current = null;
+      onLongPressTool(id);
+    }, 450);
+  };
+  const movePress = (e: React.PointerEvent) => {
+    if (!pressStart.current) return;
+    if (Math.hypot(e.clientX - pressStart.current.x, e.clientY - pressStart.current.y) > 10) endPress();
+  };
   /** Patch the selected cell's border (width/color/nib) — one undo step per gesture. */
   const updateBorder = (patch: Partial<Cell["border"]>) => {
     if (!selected) return;
@@ -825,7 +941,16 @@ function ToolPalette({ editor, tool, pickTool, bump, cells, tools, userStamps, u
             {tools.map((spec) => (
               <button key={spec.id} className={tool === spec.id ? "active" : ""} data-tool={spec.id}
                 title={spec.name} aria-label={spec.name} aria-pressed={tool === spec.id}
-                onClick={() => pickTool(spec.id)}>
+                onPointerDown={(e) => startPress(e, spec.id)}
+                onPointerUp={endPress}
+                onPointerLeave={endPress}
+                onPointerMove={movePress}
+                onContextMenu={(e) => e.preventDefault()}
+                onClick={() => {
+                  // a fired long-press suppresses the select click that follows
+                  if (pressFired.current) { pressFired.current = false; return; }
+                  pickTool(spec.id);
+                }}>
                 <ToolIcon spec={spec} />
               </button>
             ))}

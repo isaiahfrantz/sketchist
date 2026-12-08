@@ -618,28 +618,30 @@ export function CanvasView({ editor, requestRerender }: Props) {
     /** Apply an in-flight cell drag (move/resize/vertex/newfreehand). Shared
      *  by the mouse/pen path and the touch path (§6.31: touch must move cells). */
     function applyCellDrag(e: PointerEvent) {
+      const drag = cellDrag; // const capture: narrows the union for the body
+      if (!drag) return;
       const s = surface();
       const p = pagePoint(e);
       const cells = editor.cellsOf(s.pageId);
-      const dragCellId = cellDrag.kind !== "newfreehand" ? cellDrag.cellId : "";
+      const dragCellId = drag.kind !== "newfreehand" ? drag.cellId : "";
       const idx = cells.findIndex((c) => c.id === dragCellId);
-      if (cellDrag.kind === "move" && idx >= 0) {
-        const dx = p.x - cellDrag.start.x, dy = p.y - cellDrag.start.y;
+      if (drag.kind === "move" && idx >= 0) {
+        const dx = p.x - drag.start.x, dy = p.y - drag.start.y;
         // page-bound: the shape translates but never leaves the content area
-        const moved: Cell["shape"] = { ...cellDrag.orig, points: cellDrag.orig.points.map((q) => ({ x: q.x + dx, y: q.y + dy })) };
+        const moved: Cell["shape"] = { ...drag.orig, points: drag.orig.points.map((q) => ({ x: q.x + dx, y: q.y + dy })) };
         cells[idx] = { ...cells[idx], shape: clampShapeToBox(moved, contentBox) };
         editor.setCells(s.pageId, cells);
-      } else if ((cellDrag.kind === "resize") && idx >= 0) {
+      } else if (drag.kind === "resize" && idx >= 0) {
         const cell = cells[idx];
         // page-bound: resize stops at the margins (both corners clamped)
-        cells[idx] = { ...cell, shape: withResizedBox(cell.shape, clampPointToBox(cellDrag.anchor, contentBox), clampPointToBox(p, contentBox)) };
+        cells[idx] = { ...cell, shape: withResizedBox(cell.shape, clampPointToBox(drag.anchor, contentBox), clampPointToBox(p, contentBox)) };
         editor.setCells(s.pageId, cells);
-      } else if (cellDrag.kind === "vertex" && idx >= 0) {
-        cells[idx] = { ...cells[idx], shape: withMovedVertex(cells[idx].shape, cellDrag.index, clampPointToBox(p, contentBox)) };
+      } else if (drag.kind === "vertex" && idx >= 0) {
+        cells[idx] = { ...cells[idx], shape: withMovedVertex(cells[idx].shape, drag.index, clampPointToBox(p, contentBox)) };
         editor.setCells(s.pageId, cells);
-      } else if (cellDrag.kind === "newfreehand") {
-        const last = cellDrag.points[cellDrag.points.length - 1];
-        if (Math.hypot(p.x - last.x, p.y - last.y) > 6 / view.scale) cellDrag.points.push(clampPointToBox(p, contentBox));
+      } else if (drag.kind === "newfreehand") {
+        const last = drag.points[drag.points.length - 1];
+        if (Math.hypot(p.x - last.x, p.y - last.y) > 6 / view.scale) drag.points.push(clampPointToBox(p, contentBox));
       }
     }
 

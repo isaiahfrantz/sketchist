@@ -482,6 +482,33 @@ User request: "the app should be centered in the page with the controls wrapped 
   `data-exporting` busy state; buttons re-enable after completion; a
   same-task double-click yields exactly one download).
 
+### 6.36 Long-press tool settings popup (2026-12-08)
+
+- **User request**: "add an addition way to set the drawing tools settings.
+  when long press on the tool button, open a popup with that tool's settings
+  (make sure it's large enough to be comfortably usable), when you click off
+  the popup it closes."
+- **Gesture**: holding a tool-grid button 450ms without moving >10px opens
+  that tool's settings; a quick tap still selects the tool (the click that
+  follows a fired long-press is suppressed, so long-press never switches
+  tools). `contextmenu` is suppressed on the buttons so the OS long-press menu
+  can't steal the gesture. Works with touch, pen and mouse.
+- **Popup**: roomy dialog (`min(92vw, 560px)`, two-column auto-fit grid, 44px
+  coarse targets) with size / colour / spacing / smoothing + the renderer-
+  specific control (grain, flatness, density, tolerance) + reset — the same
+  persisted per-tool overrides as the slide-out panel, edited live. Closes on
+  backdrop click ("click off the popup"), Escape, ✕ or Done; controls inside
+  stay usable while it is open.
+- **Build guard**: apps/web's `build` now runs `tsc --noEmit` before vite
+  (the root `typecheck` script always assumed builds typechecked). This caught
+  two real defects: a prop added to a component's type but not its
+  destructured params (the long-press callback was undefined at runtime), and
+  union-narrowing errors left by the §6.31 drag refactor (fixed with a const
+  capture in `applyCellDrag`).
+- **Lock-in**: `e2e/m3-tools.mjs` +4 (quick tap selects with no popup;
+  long-press opens that tool's popup; it does not switch the active
+  tool; clicking off closes it).
+
 ---
 
 ## 7. Testing & quality (kept current per AGENTS.md)
@@ -574,3 +601,4 @@ Recorded device traces from the iPad (M6) get committed as regression fixtures.
 - 2026-12-08 (Custom cell rename + gap default 10 + builder size + pen lift) — four user asks in one pass. "Repeat cell builder" → **Custom cell** in every user-facing label (selectors unchanged). The inter-cell gap moves from a per-book `book.meta.cellGap` (default 0) to a **library-wide setting** (`settings/cells.json`, `DEFAULT_CELL_GAP = 10`) carried on `BookEditor` and read by the renderer + exporter; edited from the palette and a new **Cells** section on `#/settings` with **Reset to 10** — "remember the value you ask for and be resetable in the configuration page". Builder segment canvas 260×120 → 390×180 (1.5×, modal widened). Pen-lift bug: the segment canvas appended points on every pointermove once a stroke existed, so drawing never stopped on release — a `penDown` ref now gates moves (up/cancel clear it) and pressing again continues the segment. e2e: repeat-cell +1, cells-manage +4 (two races fixed along the way: OPFS createWritable truncates before writing so reads retry on empty buffers, and `__gpen` dies with the editor so the settings-page check aliases the store first). See §6.33.
 - 2026-12-08 (sketch strokes + wrapped tiling + rotation) — two follow-ups on the Custom cell builder. (1) "Normal sketch area not a line-point connector": the pen-lift fix from §6.33 made press-again *continue* the polyline, which drew a connector when the user lifted and restarted elsewhere — the builder now stores independent `strokes: Pt[][]` (press = new stroke, moves append to the last while pressed), renders all of them (latest = the active segment in full ink, earlier faint), and `spec.segment` is the latest stroke only, so a connector is structurally impossible; template load seeds one stroke. (2) "Vertical lines should be the segment rotated 90° … so wrapped, with an advanced rotation option": `buildRepeatCell`'s rect kind now tiles **all four edges** in edge-local coordinates traversed clockwise (verticals read as the segment rotated 90°, band wraps corner-to-corner), and `RepeatCellSpec.rot` (builder select 0/90/180/270 CW) rotates the built polygon about its centre. Interpretation note: the per-edge 90° steps are delivered by edge-local tiling (the edge frame rotates with the edge); `rot` is the user-selectable global spin. Unit tests cover four-edge counts, the ±half-tile bbox growth, and the 90° bbox swap; repeat-cell e2e +3 and the rect point-count check moved to 4·R·48. See §6.34.
 - 2026-12-08 (export feedback + re-entry guard) — user report: PDF export gave no visible indication it was running, so repeated clicks queued duplicate downloads and the browser warned. The Export modal now shows an in-dialog progress line ("Exporting PDF — page 3/12…") fed by a new `PdfOptions.onProgress` hook, disables every export button (and backdrop-close) while one is in flight, and `runExport` guards re-entry through a **synchronous ref** — React state flushes after the tick, so a same-task double-click would otherwise start two exports. m5 +4 checks (progress visible, busy state, re-enable, exactly one download from a double-click). See §6.35.
+- 2026-12-08 (long-press tool settings popup) — user wants a second way into per-tool settings: long-press a tool button (450ms, <10px movement) opens a roomy popup with that tool's size/colour/spacing/smoothing + renderer-specific control + reset, editing the same persisted overrides as the slide-out panel; clicking off (backdrop), Escape, ✕ or Done closes it while the controls inside stay usable. A quick tap still selects; a fired long-press suppresses the follow-up select click, and `contextmenu` is prevented so OS long-press menus can't steal the gesture. The gesture exposed a silent defect — `onLongPressTool` was added to ToolPalette's prop *type* but not its destructured params, and apps/web's build (vite-only) never typechecked, so it shipped as `ReferenceError` until the e2e caught it. Fixed by destructuring the prop, and **apps/web's build now runs `tsc --noEmit` first** (root `typecheck` always assumed this), which also surfaced and fixed union-narrowing errors left by the §6.31 drag refactor (const capture in `applyCellDrag`). m3 +4 checks. See §6.36.

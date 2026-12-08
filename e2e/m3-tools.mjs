@@ -256,6 +256,36 @@ export async function runSpec({ url }) {
     check("collapsed panel is clipped out of view, tab remains",
       leak.overflow === "hidden" && leak.outside && leak.tabVisible, JSON.stringify(leak));
 
+    // ---------- 8b. long-press tool settings popup (§6.36) ----------
+    // a quick tap still selects and opens nothing
+    await page.click('[data-tool="core.pencil"]');
+    check("quick tap selects tool, no popup",
+      (await page.locator("[data-tool-settings-popup]").count()) === 0
+      && (await page.getAttribute('[data-tool="core.pencil"]', "aria-pressed")) === "true");
+    // long-press: pointerdown, hold past the 450ms threshold, release
+    const pressBtn = (id, type) => page.evaluate(([sel, t]) => {
+      const b = document.querySelector(sel);
+      const r = b.getBoundingClientRect();
+      b.dispatchEvent(new PointerEvent(t, {
+        pointerId: 21, pointerType: "touch", isPrimary: true,
+        button: t === "pointerdown" ? 0 : -1, buttons: t === "pointerdown" ? 1 : 0,
+        clientX: r.left + r.width / 2, clientY: r.top + r.height / 2,
+        bubbles: true, cancelable: true,
+      }));
+    }, [`[data-tool="${id}"]`, type]);
+    await pressBtn("core.eraser", "pointerdown");
+    await page.waitForTimeout(600);
+    await page.waitForSelector("[data-tool-settings-popup]", { timeout: 3000 });
+    const popupText = await page.textContent("[data-tool-settings-popup]");
+    check("long-press opens that tool's settings popup", (popupText ?? "").includes("Eraser"), (popupText ?? "").slice(0, 60));
+    check("long-press does not switch the active tool",
+      (await page.getAttribute('[data-tool="core.eraser"]', "aria-pressed")) === "false");
+    await pressBtn("core.eraser", "pointerup");
+    // clicking off the popup closes it
+    await page.click(".modal-back", { position: { x: 10, y: 10 } });
+    await page.waitForFunction(() => !document.querySelector("[data-tool-settings-popup]"));
+    check("clicking off the popup closes it", true);
+
     // ---------- 8. tool options: size/color overrides (persisted, resettable) ----------
     await pickTool("core.pen");
     await page.click("[data-tool-options]");
