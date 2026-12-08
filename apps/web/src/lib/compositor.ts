@@ -5,7 +5,7 @@
  * Pure drawing; state lives in BookEditor + CanvasView.
  */
 import {
-  shapePolygon, shapeBounds, pointInShape, borderPolylines, polygonFlatPoints,
+  shapePolygon, shapeBounds, pointInShape, borderPolylines, polygonFlatPoints, pageToCanvas,
   balloonPolygon, pointInBalloon, tailPolylines, wrapText, fitFontSize, objectCenter,
   type Cell, type TopObject, type BalloonObject, type TextObject, type LetteringStyle, type Pt,
 } from "@gutterpen/engine";
@@ -183,6 +183,8 @@ export function drawFrame(opts: {
   letterMode?: boolean;
   /** select mode: rect selection highlight (page space) */
   selection?: { x: number; y: number; w: number; h: number } | null;
+  /** cell-canvas view: the cell whose clip window to outline (grey dashes) */
+  cellOutline?: { cell: Cell };
 }): void {
   const { ctx, dpr, view, viewW, viewH, pageW, pageH, raster, cells, showCells, selectedCellId } = opts;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -220,6 +222,24 @@ export function drawFrame(opts: {
   ctx.strokeStyle = "#39414e";
   ctx.lineWidth = 1;
   ctx.strokeRect(view.ox - 0.5, view.oy - 0.5, pageW * view.scale + 1, pageH * view.scale + 1);
+
+  // Cell-canvas view: grey dashed outline of the cell's visible window — the
+  // cell shape inverse-mapped through the cell's view transform into canvas
+  // space (user request 2026-12-08). Shows what will be clipped away.
+  if (opts.cellOutline) {
+    const { cell } = opts.cellOutline;
+    const poly = shapePolygon(cell.shape).map((q) => pageToCanvas(q, cell));
+    ctx.save();
+    ctx.setTransform(dpr * view.scale, 0, 0, dpr * view.scale, dpr * view.ox, dpr * view.oy);
+    ctx.strokeStyle = "#8a8f98";
+    ctx.lineWidth = Math.max(1, 1.5 / view.scale);
+    ctx.setLineDash([8 / view.scale, 6 / view.scale]);
+    ctx.beginPath();
+    poly.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+    ctx.closePath();
+    ctx.stroke();
+    ctx.restore();
+  }
 }
 
 /** Rotate handle for the selected cell: above the top-center of its bounds (page space). */

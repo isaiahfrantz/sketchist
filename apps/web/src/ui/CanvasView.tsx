@@ -163,6 +163,11 @@ export function CanvasView({ editor, requestRerender }: Props) {
         }
       }
       const showCells = s.kind === "page";
+      // Cell-canvas view: outline the cell's clip window (grey dashes) so the
+      // user sees what shows through the cell and what gets clipped.
+      const outlineCell = s.kind === "cell" && s.cellId
+        ? editor.cellsOf(s.pageId).find((c) => c.id === s.cellId) ?? null
+        : null;
       // Composite each cell's own canvas through the page (transformed + clipped).
       const cellLayers = showCells
         ? editor.cellsOf(s.pageId).map((c) => ({
@@ -182,6 +187,7 @@ export function CanvasView({ editor, requestRerender }: Props) {
         selectedObjectId: editor.selectedObjectId,
         letterMode: showCells && editor.mode === "letter",
         selection: editor.mode === "select" ? editor.selectionRect : null,
+        cellOutline: outlineCell ? { cell: outlineCell } : undefined,
       });
       raf = requestAnimationFrame(frame);
     }
@@ -241,13 +247,17 @@ export function CanvasView({ editor, requestRerender }: Props) {
     // Pan/zoom/rotate the window a cell shows into its own canvas (DESIGN §3.1).
     // Desktop: alt-drag pans, alt-wheel zooms, rotate-handle drag turns (Shift
     // snaps 15°). Touch: 1 finger pans, 2-finger pinch zooms + twists.
-    let cellPan: { cellId: string; x: number; y: number; orig: CellTransform } | null = null;
-    let cellPinch: { cellId: string; dist: number; angle0: number; scale: number; orig: CellTransform } | null = null;
+    let cellPan: { cellId: string; x: number; y: number; orig: CellTransform; ox0: number; oy0: number; s0: number } | null = null;
+    let cellPinch: { cellId: string; dist: number; angle0: number; scale: number; orig: CellTransform; ox0: number; oy0: number; s0: number } | null = null;
     let cellRotate: { cellId: string; angle0: number; orig: CellTransform; cp: { x: number; y: number } } | null = null;
     let cellSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
     function selectedCellForGesture(): Cell | null {
       const s = surface();
+      // cell-canvas view: the cell being edited IS the gesture target
+      if (s.kind === "cell" && s.cellId) {
+        return editor.cellsOf(s.pageId).find((c) => c.id === s.cellId) ?? null;
+      }
       if (s.kind !== "page" || editor.mode !== "cells" || !editor.selectedCellId) return null;
       return editor.cellsOf(s.pageId).find((c) => c.id === editor.selectedCellId) ?? null;
     }
@@ -258,6 +268,28 @@ export function CanvasView({ editor, requestRerender }: Props) {
       if (i < 0) return;
       cells[i] = { ...cells[i], transform: t };
       editor.setCells(s.pageId, cells);
+    }
+    /**
+     * Cell-canvas view: keep the clip-window outline visually FIXED while the
+     * drawing moves. The gesture changes cell.transform (the real operation —
+     * it changes what shows through the cell on the page); we compensate the
+     * viewport (absolutely, from the gesture-start view state) so the
+     * inverse-mapped window stays at the same screen position/size. Net: the
+     * outline is a stable frame and the drawing slides/zooms beneath it.
+     */
+    function keepOutlineFixed(orig: CellTransform, next: CellTransform, ox0: number, oy0: number, s0: number) {
+      const s = surface();
+      if (s.kind !== "cell" || !s.cellId) return;
+      const cell = editor.cellsOf(s.pageId).find((c) => c.id === s.cellId);
+      if (!cell) return;
+      // Pin the cell centre's canvas-space image (the outline's anchor).
+      const b = shapeBounds(cell.shape);
+      const ref = { x: b.x + b.w / 2, y: b.y + b.h / 2 };
+      const w0 = pageToCanvas(ref, { ...cell, transform: orig });
+      const w1 = pageToCanvas(ref, { ...cell, transform: next });
+      view.scale = s0 * (next.scale / orig.scale);
+      view.ox = ox0 + w0.x * s0 - w1.x * view.scale;
+      view.oy = oy0 + w0.y * s0 - w1.y * view.scale;
     }
     /** Drag content by dPage (page px): t' = t - scale⁻¹·R(-θ)·dPage. */
     function panCellFrom(cell: Cell, orig: CellTransform, d: { x: number; y: number }): CellTransform {
@@ -299,12 +331,13 @@ export function CanvasView({ editor, requestRerender }: Props) {
               cellId: sel.id, dist: Math.hypot(a.x - b.x, a.y - b.y),
               angle0: Math.atan2(b.y - a.y, b.x - a.x),
               scale: sel.transform.scale, orig: { ...sel.transform },
+              ox0: view.ox, oy0: view.oy, s0: view.scale,
             };
           } else {
             pinch = { dist: Math.hypot(a.x - b.x, a.y - b.y), scale: view.scale, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 };
           }
         } else if (touches.size === 1) {
-          if (sel) cellPan = { cellId: sel.id, x: e.clientX, y: e.clientY, orig: { ...sel.transform } };
+          if (sel) cellPan = { cellId: sel.id, x: e.clientX, y: e.clientY, orig: { ...sel.transform }, ox0: view.ox, oy0: view.oy, s0: view.scale };
           else panStart = { x: e.clientX, y: e.clientY, ox: view.ox, oy: view.oy };
         }
         return; // fingers never draw
@@ -312,7 +345,7 @@ export function CanvasView({ editor, requestRerender }: Props) {
       // cells mode + selected cell: alt-drag pans the CELL VIEW (not the page)
       const selCell = selectedCellForGesture();
       if (e.button === 0 && e.altKey && selCell) {
-        cellPan = { cellId: selCell.id, x: e.clientX, y: e.clientY, orig: { ...selCell.transform } };
+        cellPan = { cellId: selCell.id, x: e.clientX, y: e.clientY, orig: { ...selCell.transform }, ox0: view.ox, oy0: view.oy, s0: view.scale };
         return;
       }
       const wantPan = spaceDown || e.button === 1 || (e.button === 0 && e.altKey);
@@ -418,7 +451,9 @@ export function CanvasView({ editor, requestRerender }: Props) {
       const cell = editor.cellsOf(s.pageId).find((c) => c.id === cellPan!.cellId);
       if (!cell) return;
       const d = { x: (e.clientX - cellPan.x) / view.scale, y: (e.clientY - cellPan.y) / view.scale };
-      setCellTransform(cellPan.cellId, panCellFrom(cell, cellPan.orig, d));
+      const next = panCellFrom(cell, cellPan.orig, d);
+      setCellTransform(cellPan.cellId, next);
+      keepOutlineFixed(cellPan.orig, next, cellPan.ox0, cellPan.oy0, cellPan.s0);
     }
     function applyCellPinch() {
       if (!cellPinch || touches.size < 2) return;
@@ -432,10 +467,12 @@ export function CanvasView({ editor, requestRerender }: Props) {
       // twist: rotate the view about the cell center (seam-safe angle delta)
       let d = Math.atan2(b.y - a.y, b.x - a.x) - cellPinch.angle0;
       d = Math.atan2(Math.sin(d), Math.cos(d));
-      if (!d) { setCellTransform(cellPinch.cellId, zoomed); return; }
       const bt = shapeBounds(cell.shape);
-      setCellTransform(cellPinch.cellId,
-        rotateCellView({ ...cell, transform: zoomed }, d, { x: bt.x + bt.w / 2, y: bt.y + bt.h / 2 }));
+      const next = d
+        ? rotateCellView({ ...cell, transform: zoomed }, d, { x: bt.x + bt.w / 2, y: bt.y + bt.h / 2 })
+        : zoomed;
+      setCellTransform(cellPinch.cellId, next);
+      keepOutlineFixed(cellPinch.orig, next, cellPinch.ox0, cellPinch.oy0, cellPinch.s0);
     }
 
     const onMove = (e: PointerEvent) => {
@@ -647,8 +684,12 @@ export function CanvasView({ editor, requestRerender }: Props) {
       // cells mode + selected cell: alt-wheel zooms the CELL VIEW
       const sel = selectedCellForGesture();
       if (sel && e.altKey) {
+        const orig = { ...sel.transform };
         const ns = Math.max(0.05, Math.min(8, sel.transform.scale * factor));
-        setCellTransform(sel.id, zoomCellTransform(sel, ns));
+        const next = zoomCellTransform(sel, ns);
+        setCellTransform(sel.id, next);
+        // cell-canvas view: keep the clip outline fixed while the drawing zooms
+        keepOutlineFixed(orig, next, view.ox, view.oy, view.scale);
         scheduleCellSave();
         return;
       }
