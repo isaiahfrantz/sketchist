@@ -1,5 +1,6 @@
-/** Editor route (#/b/<id>): topbar + page thumbnails + drawings menu + toolbar. */
-import { useCallback, useEffect, useRef, useState } from "react";
+/** Editor route (#/b/<id>): topbar + page thumbnails + drawings menu + tool
+ * accordion in the sidebar + slim history/view bar at the bottom (§6.30). */
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   PagePersistence, registry, compilePack, exportGtoolkit, importGtoolkit, manifestFromSpecs,
   StampStore, makeBalloon, makeText, defaultLettering, LETTERING_PRESETS, readJson, writeJson,
@@ -408,18 +409,20 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
         <span id="msg" data-msg>{msg}</span>
         <span id="status">{s.kind === "cell" ? "CELL CANVAS · " : ""}{status}</span>
       </div>
-      <SidePanel editor={editor} version={version} bump={bump} />
+      <SidePanel editor={editor} version={version} bump={bump}
+        palette={
+          <ToolPalette editor={editor} tool={tool} pickTool={pickTool} bump={bump} cells={cells}
+            tools={tools} userStamps={userStamps} userStampId={userStampId}
+            onPickUserStamp={(id) => void pickUserStamp(id)}
+            onNewStamp={() => setShowStampEditor(true)}
+            onOpenPacks={() => setShowPacks(true)}
+            onOpenRepeat={() => setShowRepeatBuilder(true)}
+            onOpenToolOptions={() => setShowToolOptions(true)} />
+        } />
       <div id="main">
         <CanvasView editor={editor} version={version} requestRerender={bump} />
       </div>
-      <Toolbar editor={editor} tool={tool} pickTool={pickTool} bump={bump} cells={cells}
-        tools={tools} userStamps={userStamps} userStampId={userStampId}
-        onPickUserStamp={(id) => void pickUserStamp(id)}
-        onNewStamp={() => setShowStampEditor(true)}
-        onOpenPacks={() => setShowPacks(true)}
-        onOpenRepeat={() => setShowRepeatBuilder(true)}
-        onOpenToolOptions={() => setShowToolOptions(true)}
-        doUndo={doUndo} doRedo={doRedo} />
+      <Toolbar doUndo={doUndo} doRedo={doRedo} />
       {showRepeatBuilder && (
         <RepeatCellBuilder editor={editor}
           onClose={() => setShowRepeatBuilder(false)}
@@ -608,12 +611,13 @@ function ViewControls() {
   );
 }
 
-function Toolbar({ editor, tool, pickTool, bump, cells, tools, userStamps, userStampId, onPickUserStamp, onNewStamp, onOpenPacks, onOpenRepeat, onOpenToolOptions, doUndo, doRedo }: {
+/** Tool palette: modes, tools, stamp/packs/options and the contextual
+ * controls — rendered inside the sidebar's collapsible accordion (§6.30). */
+function ToolPalette({ editor, tool, pickTool, bump, cells, tools, userStamps, userStampId, onPickUserStamp, onNewStamp, onOpenPacks, onOpenRepeat, onOpenToolOptions }: {
   editor: BookEditor; tool: string; pickTool(id: string): void; bump(): void; cells: Cell[];
   tools: ToolSpec[]; userStamps: StampMeta[]; userStampId: string | null;
   onPickUserStamp(id: string | null): void; onNewStamp(): void; onOpenPacks(): void;
   onOpenRepeat(): void; onOpenToolOptions(): void;
-  doUndo(): void; doRedo(): void;
 }) {
   const s = editor.surface;
   const selected = cells.find((c) => c.id === editor.selectedCellId);
@@ -630,7 +634,7 @@ function Toolbar({ editor, tool, pickTool, bump, cells, tools, userStamps, userS
     void editor.saveBook(); bump();
   };
   return (
-    <div id="toolbar">
+    <div id="tool-palette">
       {s.kind === "page" && (
         <>
           <button className={editor.mode === "draw" ? "active" : ""} onClick={() => { editor.mode = "draw"; bump(); }}>✏️ Draw</button>
@@ -730,9 +734,18 @@ function Toolbar({ editor, tool, pickTool, bump, cells, tools, userStamps, userS
           )}
         </>
       )}
-      <span className="sep" />
+    </div>
+  );
+}
+
+/** Slim bottom bar: history + view controls only — the tool palette lives in
+ * the sidebar accordion (user request 2026-12-08, §6.30). */
+function Toolbar({ doUndo, doRedo }: { doUndo(): void; doRedo(): void }) {
+  return (
+    <div id="toolbar">
       <button onClick={doUndo} title="Ctrl+Z">Undo</button>
       <button onClick={doRedo} title="Ctrl+Shift+Z / Ctrl+Y">Redo</button>
+      <span className="sep" />
       <ViewControls />
     </div>
   );
@@ -860,24 +873,34 @@ function LetterControls({ editor, bump }: { editor: BookEditor; bump(): void }) 
   );
 }
 
-function SidePanel({ editor, version, bump }: { editor: BookEditor; version: number; bump(): void }) {
+function SidePanel({ editor, version, bump, palette }: {
+  editor: BookEditor; version: number; bump(): void; palette?: ReactNode;
+}) {
   const activePageId = editor.activePageId;
   return (
     <div id="side">
-      <div>
-        <h3>Pages</h3>
-        <div id="thumbs">
-          {editor.book.pageOrder.map((pid, i) => (
-            <div key={pid} className={"thumb" + (pid === activePageId ? " active" : "")} data-page-id={pid}
-              onClick={async () => { await editor.openPage(pid); bump(); }}>
-              <PageThumb editor={editor} pageId={pid} version={version} />
-              <span className="n">{i + 1}</span>
-            </div>
-          ))}
-          <button onClick={async () => { const id = await editor.addPage("blank"); await editor.openPage(id); bump(); }}>＋ Add page</button>
+      <div id="side-list">
+        <div>
+          <h3>Pages</h3>
+          <div id="thumbs">
+            {editor.book.pageOrder.map((pid, i) => (
+              <div key={pid} className={"thumb" + (pid === activePageId ? " active" : "")} data-page-id={pid}
+                onClick={async () => { await editor.openPage(pid); bump(); }}>
+                <PageThumb editor={editor} pageId={pid} version={version} />
+                <span className="n">{i + 1}</span>
+              </div>
+            ))}
+            <button onClick={async () => { const id = await editor.addPage("blank"); await editor.openPage(id); bump(); }}>＋ Add page</button>
+          </div>
         </div>
+        <DrawingsMenu editor={editor} version={version} bump={bump} />
       </div>
-      <DrawingsMenu editor={editor} version={version} bump={bump} />
+      {palette && (
+        <details id="tools-accordion" open>
+          <summary>Tools</summary>
+          {palette}
+        </details>
+      )}
     </div>
   );
 }

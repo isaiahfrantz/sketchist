@@ -96,7 +96,21 @@
   #status { margin-left:auto; color:#7d8694; white-space:nowrap; }
   #main { grid-area:main; display:flex; min-height:0; }
   #side { grid-area:side; width:170px; flex:none; background:#14171c; border-right:1px solid #262b33;
-    display:flex; flex-direction:column; overflow:auto; padding:8px; gap:12px; }
+    display:flex; flex-direction:column; overflow:hidden; }
+  #side-list { flex:1; min-height:0; overflow-y:auto; padding:8px; display:flex; flex-direction:column; gap:12px; }
+  /* collapsible tool accordion pinned to the sidebar bottom (§6.30) */
+  #tools-accordion { flex:none; border-top:1px solid #262b33; max-height:48%; overflow-y:auto; }
+  #tools-accordion summary { cursor:pointer; list-style:none; user-select:none;
+    padding:8px 10px; font-size:11px; color:#7d8694; text-transform:uppercase; letter-spacing:.06em; }
+  #tools-accordion summary::-webkit-details-marker { display:none; }
+  #tools-accordion summary::before { content:"▸ "; }
+  #tools-accordion[open] summary::before { content:"▾ "; }
+  #tool-palette { display:flex; flex-direction:column; gap:4px; padding:0 8px 8px; }
+  /* author display rules override the UA's closed-details hiding — be explicit */
+  #tools-accordion:not([open]) #tool-palette { display:none; }
+  #tool-palette button { text-align:left; width:100%; }
+  #tool-palette .sep { display:none; }
+  #tool-palette label { display:flex; align-items:center; gap:6px; color:#7d8694; font-size:11px; }
   #side h3 { margin:0 0 4px; font-size:11px; color:#7d8694; text-transform:uppercase; letter-spacing:.06em; }
   #thumbs { display:flex; flex-direction:column; gap:6px; }
   .thumb { border:1px solid #262b33; border-radius:4px; cursor:pointer; background:#f4f1ea; position:relative; }
@@ -159,6 +173,7 @@
     #side { padding-left:max(8px, env(safe-area-inset-left)); }
     #side h3, #toolbar label, .tpl .name, .book .meta { font-size:12px; }
     #drawings button { min-height:44px; font-size:13px; padding:10px 12px; }
+    #tools-accordion summary { min-height:44px; }
     input[type=text], input[type=number], select { font-size:16px; min-height:44px; }
     input[type=checkbox] { width:22px; height:22px; }
     input[type=color] { min-width:44px; min-height:44px; padding:4px; }

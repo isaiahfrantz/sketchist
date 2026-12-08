@@ -2,8 +2,9 @@
  * Centered-composition E2E (DESIGN §6.28): the editor is a centered, width-
  * capped column; the sidebar is a full-height left column and the topbar/
  * toolbar wrap around the drawing area instead of spanning the viewport; the
- * bookshelf column is centered too. Runs against the production build via
- * run.mjs.
+ * bookshelf column is centered too. §6.30: the tool palette is a collapsible
+ * accordion at the sidebar bottom and the bottom bar keeps only undo/redo +
+ * view controls. Runs against the production build via run.mjs.
  */
 import { chromium } from "playwright-core";
 import { existsSync } from "node:fs";
@@ -70,6 +71,32 @@ export async function runSpec({ url }) {
       return { cw: c.width, want: Math.round(c.parentElement.clientWidth * dpr) };
     });
     check("drawing canvas still refits the wrap after the reflow", fit.cw === fit.want, JSON.stringify(fit));
+
+    // ---------- §6.30: tool accordion in the sidebar, slim bottom bar ----------
+    const acc = await page.evaluate(() => {
+      const accEl = document.getElementById("tools-accordion");
+      const pen = document.querySelector('[data-tool="core.pen"]');
+      const bar = document.getElementById("toolbar");
+      return {
+        inSide: !!accEl && accEl.parentElement?.id === "side",
+        open: !!accEl?.open,
+        penInAcc: !!pen && !!accEl?.contains(pen),
+        barHasUndo: [...bar.querySelectorAll("button")].some((b) => b.textContent.includes("Undo")),
+        barHasView: !!bar.querySelector("[data-view-controls]"),
+        barHasTool: !!bar.querySelector("[data-tool]"),
+      };
+    });
+    check("tool accordion lives at the sidebar bottom, open by default",
+      acc.inSide && acc.open && acc.penInAcc, JSON.stringify(acc));
+    check("bottom bar keeps only undo/redo + view controls",
+      acc.barHasUndo && acc.barHasView && !acc.barHasTool, JSON.stringify(acc));
+    await page.click("#tools-accordion summary");
+    const collapsed = await page.evaluate(() => !document.getElementById("tools-accordion").open
+      && document.querySelector('[data-tool="core.pen"]').getBoundingClientRect().height === 0);
+    check("accordion collapses (tools hidden)", collapsed);
+    await page.click("#tools-accordion summary");
+    const reopened = await page.evaluate(() => document.getElementById("tools-accordion").open);
+    check("accordion re-opens", reopened);
 
     // ---------- narrow screen: cap lifts, wrap structure holds ----------
     await page.setViewportSize({ width: 1280, height: 900 });

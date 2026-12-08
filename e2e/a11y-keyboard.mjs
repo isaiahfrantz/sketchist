@@ -122,7 +122,7 @@ export async function runSpec({ url }) {
       if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     });
     const activeTool = () => page.evaluate(() =>
-      document.querySelector("#toolbar [data-tool].active")?.getAttribute("data-tool") ?? "");
+      document.querySelector("#tool-palette [data-tool].active")?.getAttribute("data-tool") ?? "");
     await blur();
     await page.keyboard.press("2");
     check("key 2 picks the second tool (pencil)", (await activeTool()) === "core.pencil", await activeTool());
@@ -133,7 +133,7 @@ export async function runSpec({ url }) {
 
     // ---------- 6. keyboard: C/L/S mode toggles ----------
     const modeActive = (word) => page.evaluate((w) => {
-      const b = [...document.querySelectorAll("#toolbar button")]
+      const b = [...document.querySelectorAll("#tool-palette button")]
         .find((x) => x.classList.contains("active") && x.textContent.includes(w));
       return b?.textContent ?? "";
     }, word);
