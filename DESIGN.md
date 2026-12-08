@@ -376,6 +376,33 @@ User request: "the app should be centered in the page with the controls wrapped 
   popup contents, add/duplicate/delete counts, touch move, gap=8 line vs
   gap=0 none, send-to-back.
 
+### 6.32 Icon tool grid + slide-out tool-options panel (2026-12-08)
+
+- **User request**: "instead of words on the tool buttons, lets do grid of
+  small square buttons with a picture of the tool, like the way every art app
+  (eg gimp) does it. can we have a slide out vertical side panel on the right
+  with settings for the current tool (color, shape, thickness, textures,
+  etc…)".
+- **Icon grid**: the palette's word-labeled tool buttons become
+  `.tool-grid` — square buttons (34px desktop / 44px coarse) each holding a
+  `ToolIcon` SVG silhouette (pen nib, pencil, brush pad, eraser block, bucket,
+  pastel/chalk sticks, chisel tip, airbrush + spray dots, stamp; droplet
+  fallback for imported-pack tools). Tooltips (`title`) + `aria-label` +
+  `aria-pressed` keep them identifiable; the grid wraps with
+  `repeat(auto-fill, …)` so packs append cleanly.
+- **Slide-out panel**: the ⚙ Tool options *modal* is replaced by
+  `ToolOptionsPanel` — a vertical panel docked to the **right edge of the
+  drawing area** that slides in via transform (canvas never reflows; a thin
+  ⚙ edge tab opens it when closed, ✕ closes). It carries the current tool's
+  size / color / spacing / smoothing plus its renderer-specific control
+  (grain, flatness, density, tolerance) and reset — the same persisted
+  per-tool overrides (`tools/overrides.json`), now live-editing while you
+  draw instead of behind a dialog. Closed state is `inert` so its controls
+  leave the tab order.
+- **Lock-in**: `e2e/m3-tools.mjs` +3 (square icon buttons with no words;
+  edge tab slides the panel open; close slides back) and the override
+  section repointed from modal selectors to `data-open` transitions.
+
 ---
 
 ## 7. Testing & quality (kept current per AGENTS.md)
@@ -464,3 +491,4 @@ Recorded device traces from the iPad (M6) get committed as regression fixtures.
 - 2026-12-08 (LAN device testing + IndexedDB persistence fallback) — user wants to test the browser build on iPad/Android tablets over the same wifi. Two parts. (1) **`scripts/serve-lan.sh`** (`pnpm dev:lan` / `pnpm preview:lan`): serves apps/web on `0.0.0.0` with a predictable port (steps off busy ones), prints the localhost + LAN URLs to type into the device, firewall hint; `--preview` builds and serves the production bundle instead of the HMR dev server. (2) **The promised §5.1 IndexedDB fallback was missing**: `createStore()` went OPFS → MemoryStore, and a plain-http LAN origin is a non-secure context with no `navigator.storage` — so tablets would have run with *no persistence at all*. Implemented `IdbStore` (path-keyed object store, structured-cloned bytes) in the chain OPFS → IndexedDB → memory; `__gpenStoreInfo` exposes the winning backend and `__gpen.saveNow()` flushes saves for deterministic e2e. New `e2e/idb-fallback.mjs` (6 checks): control localhost origin gets OPFS; with `navigator.storage` killed the app reports `idb`, draws, and restores book + ink across reload. Known LAN-http limits (documented in the tutorial + device matrix): File System Access "real folder" storage unavailable, Google OAuth redirect origin must be authorized for the http origin, service workers/clipboard APIs inert.
 - 2026-12-08 (sidebar tool accordion + slim view bar) — user request: "move the tool buttons from the bottom to a collapsable accordion panel at the bottom of the left page/cell bar; only the undo/redo and fit stuff should be at the bottom of the drawing area." The old bottom `Toolbar` split in two: **`ToolPalette`** (mode buttons Draw/Cells/Repeat/Letter/Select, cell-view "Back to page", the tool buttons, stamp picker/＋Stamp…/Packs…/⚙ Tool options…, LetterControls, select/cell hint text, and the selected-cell border controls) now renders inside `<details id="tools-accordion" open>` pinned to the **bottom of the `#side` sidebar** — native `<details>` like the topbar overflow menu (keyboard-accessible, zero state machinery, open by default so every existing e2e selector/click keeps working); **`Toolbar`** slimmed to Undo/Redo + separator + ViewControls (Fit W/H, zoom ±, percent). `#side` became a flex column: scrollable `#side-list` (pages + drawings) above, accordion `flex:none; max-height:48%` with its own scroll below; coarse-pointer summary gets a 44px target. Locked by `e2e/layout.mjs` +4 (accordion placement/default-open, slim bar contents, collapse hides tools, re-open). See §6.30.
 - 2026-12-08 (cell management + touch designer gestures + gap/intersection) — user report: "unable to manage cells on the page … all cells should be selectable objects so they can be moved and resized, currently I can't move any of them" + configurable inter-cell space (0 = shared border) + intersection behaviour (choose front; behind clips; line follows the front curve with the gap). Root cause of "can't move": the touch branch of CanvasView's `onDown` returned early into pan/pinch for **every** touch pointer — the cell hit-test/drag path was mouse/pen-only, so on the tablets the user tests with, a finger on a cell panned the view instead of moving it. Fix: the designer interaction is now pointer-type agnostic (`beginCellsInteraction` / `applyCellDrag` / `finishCellDrag` shared by both paths; a second finger commits an in-flight drag before pinching). Management UI: drawings-menu rows carry −/⧉ (cells) and ＋ (page → shape-picker popup with stock shapes, custom-template dropdown, create-custom link); all undoable via `commitVector`. Gap/intersection: engine `offsetPolygon` (round-join outward offset, winding-independent) + `paintPage` per-layer evenodd exclusion clips against in-front cells offset by `book.meta.cellGap`, plus a hairline stroke of the offset outline as the gap line (gap 0 ⇒ shared border); z-order = cells array order with ⤒/⤓ palette buttons. Rollout caught a compositor crash mid-feature (`f.shape` on `{cell, raster}` layer wrappers instead of `f.cell.shape` — the rAF loop died to a blank canvas with no visible error; the pixel check plus a `pageerror` capture in `e2e/debug-gap.mjs` pinned it in minutes). Page raster keeps the union clip (gap clipping covers cell canvases only — logged limitation). See §6.31 + `e2e/cells-manage.mjs`.
+- 2026-12-08 (icon tool grid + slide-out tool-options panel) — user request: GIMP-style square picture buttons instead of worded tool buttons, plus a slide-out vertical right panel with the current tool's settings. `ToolIcon` renders per-tool SVG silhouettes (droplet fallback for pack tools) in a wrapping `.tool-grid` of square buttons (34px / 44px coarse) with title/aria-label/aria-pressed; the ⚙ modal became `ToolOptionsPanel`, docked to the drawing area's right edge and sliding via transform (canvas never reflows; ⚙ edge tab + ✕ toggle; closed state `inert` so its controls leave the tab order). Same persisted `tools/overrides.json` mechanism, now live-editing while drawing. m3 repointed from modal selectors to `data-open` transitions +3 checks. See §6.32.

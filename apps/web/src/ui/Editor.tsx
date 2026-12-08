@@ -447,10 +447,14 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
             onNewStamp={() => setShowStampEditor(true)}
             onOpenPacks={() => setShowPacks(true)}
             onOpenRepeat={() => setShowRepeatBuilder(true)}
-            onOpenToolOptions={() => setShowToolOptions(true)} />
+            onToggleToolOptions={() => setShowToolOptions((o) => !o)}
+            toolOptionsOpen={showToolOptions} />
         } />
       <div id="main">
         <CanvasView editor={editor} version={version} requestRerender={bump} />
+        <ToolOptionsPanel tool={tool} toolOverrides={toolOverrides}
+          open={showToolOptions} onToggle={() => setShowToolOptions((o) => !o)}
+          saveOverrides={saveOverrides} />
       </div>
       <Toolbar doUndo={doUndo} doRedo={doRedo} />
       {showRepeatBuilder && (
@@ -464,61 +468,6 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
           onCreated={bump}
           onOpenBuilder={() => { setAddCellPage(null); setShowRepeatBuilder(true); }} />
       )}
-      {showToolOptions && (() => {
-        const base = registry.get(tool);
-        if (!base) return null;
-        const eff = applyOverrides(base);
-        const patch = (p: Partial<ToolSpec>) =>
-          saveOverrides({ ...toolOverrides, [base.id]: { ...toolOverrides[base.id], ...p } });
-        return (
-          <div className="modal-back" onClick={() => setShowToolOptions(false)}>
-            <div className="modal" role="dialog" aria-modal="true" aria-label={`Options for ${base.name}`}
-              onClick={(e) => e.stopPropagation()}>
-              <h2>Tool options — {base.name}</h2>
-              <div className="row spread">
-                <label>size <input type="range" data-tool-size min={1} max={80} value={eff.baseSize}
-                  onChange={(e) => patch({ baseSize: Number(e.target.value) })} /> {eff.baseSize}px</label>
-                <label>color
-                  <input type="color" data-tool-color value={rgbHex(eff.color)}
-                    onChange={(e) => patch({ color: hexRgb(e.target.value) })} />
-                </label>
-              </div>
-              <div className="row spread">
-                <label>spacing <input type="range" data-tool-spacing min={1} max={100} value={Math.round(eff.spacing * 100)}
-                  onChange={(e) => patch({ spacing: Number(e.target.value) / 100 })} /> {eff.spacing.toFixed(2)}</label>
-                <label>smoothing <input type="range" data-tool-smoothing min={0} max={90} value={Math.round((eff.smoothing ?? 0) * 100)}
-                  onChange={(e) => patch({ smoothing: Number(e.target.value) / 100 })} /> {(eff.smoothing ?? 0).toFixed(2)}</label>
-              </div>
-              <div className="row spread">
-                {base.renderer === "textured" && (
-                  <label>grain <input type="range" data-tool-grain min={0} max={100} value={Math.round((eff.textureJitter ?? 0) * 100)}
-                    onChange={(e) => patch({ textureJitter: Number(e.target.value) / 100 })} /> {(eff.textureJitter ?? 0).toFixed(2)}</label>
-                )}
-                {base.renderer === "ribbon" && (
-                  <label>flatness <input type="range" data-tool-flatness min={10} max={50} value={Math.round((eff.ribbon?.ratio ?? 2.5) * 10)}
-                    onChange={(e) => patch({ ribbon: { ratio: Number(e.target.value) / 10 } })} /> {(eff.ribbon?.ratio ?? 2.5).toFixed(1)}×</label>
-                )}
-                {base.renderer === "spray" && (
-                  <label>density <input type="range" data-tool-density min={4} max={60} value={eff.spray?.density ?? 24}
-                    onChange={(e) => patch({ spray: { flow: eff.spray?.flow ?? 0.3, density: Number(e.target.value) } })} /> {eff.spray?.density ?? 24}</label>
-                )}
-                {base.renderer === "fill" && (
-                  <label>tolerance <input type="range" data-tool-tolerance min={0} max={128} value={eff.fillTolerance ?? 32}
-                    onChange={(e) => patch({ fillTolerance: Number(e.target.value) })} /> {eff.fillTolerance ?? 32}</label>
-                )}
-              </div>
-              <div className="row spread" style={{ marginTop: 12 }}>
-                <button data-tool-reset onClick={() => {
-                  const next = { ...toolOverrides };
-                  delete next[base.id];
-                  saveOverrides(next);
-                }}>Reset to defaults</button>
-                <button className="active" onClick={() => setShowToolOptions(false)}>Done</button>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
       {showTemplates && (
         <div className="modal-back" onClick={() => setShowTemplates(false)}>
           <div className="modal" role="dialog" aria-modal="true" aria-label="Apply template to this page" onClick={(e) => e.stopPropagation()}>
@@ -649,11 +598,140 @@ function ViewControls() {
 
 /** Tool palette: modes, tools, stamp/packs/options and the contextual
  * controls — rendered inside the sidebar's collapsible accordion (§6.30). */
-function ToolPalette({ editor, tool, pickTool, bump, cells, tools, userStamps, userStampId, onPickUserStamp, onNewStamp, onOpenPacks, onOpenRepeat, onOpenToolOptions }: {
+/** GIMP-style square glyph for a tool button (§6.32): stylised silhouettes in
+ *  currentColor; pack tools fall back to a droplet. */
+function ToolIcon({ spec }: { spec: ToolSpec }) {
+  const st = {
+    stroke: "currentColor", strokeWidth: 1.7, fill: "none",
+    strokeLinecap: "round" as const, strokeLinejoin: "round" as const,
+  };
+  const svg = (children: ReactNode) => (
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">{children}</svg>
+  );
+  switch (spec.id) {
+    case "core.pen":
+      return svg(<><path {...st} d="M12 3c3 4 5 6.5 5 9a5 5 0 0 1-10 0c0-2.5 2-5 5-9z" />
+        <path {...st} d="M12 12v6" /><circle cx="12" cy="10.5" r="1.2" fill="currentColor" /></>);
+    case "core.pencil":
+      return svg(<><path {...st} d="M5 19l1.2-4.2L15.5 5.5l3 3L9.2 17.8z" />
+        <path {...st} d="M13.5 7.5l3 3" /></>);
+    case "core.brush":
+      return svg(<><path {...st} d="M14 4l6 6" />
+        <circle cx="8.5" cy="15.5" r="4.2" fill="currentColor" stroke="none" />
+        <path {...st} d="M11.5 12.5l2.5-2.5" /></>);
+    case "core.eraser":
+      return svg(<><rect {...st} x="5" y="12" width="13" height="7" rx="1.5"
+        transform="rotate(-32 11.5 15.5)" /><path {...st} d="M9.5 18.5l6-9" /></>);
+    case "core.fill":
+      return svg(<><path {...st} d="M7.5 4.5l8.5 8.5-5 5-8.5-8.5z" />
+        <path {...st} d="M17.5 14.5c1.4 1.9 2.3 3.1 2.3 4.3a2.3 2.3 0 0 1-4.6 0c0-1.2.9-2.4 2.3-4.3z" /></>);
+    case "core.pastel":
+      return svg(<><path {...st} d="M7 17L15 9" strokeWidth={5} />
+        <circle cx="17.5" cy="6.5" r="1.6" fill="currentColor" stroke="none" /></>);
+    case "core.chalk":
+      return svg(<><path {...st} d="M7 17L15 9" strokeWidth={5} />
+        <circle cx="19" cy="15" r="1" fill="currentColor" stroke="none" />
+        <circle cx="5" cy="8" r="1" fill="currentColor" stroke="none" /></>);
+    case "core.flatbrush":
+      return svg(<><path {...st} d="M15 3l6 6" />
+        <rect {...st} x="5.5" y="12.5" width="10" height="5" rx="1" transform="rotate(-45 10.5 15)" /></>);
+    case "core.airbrush":
+      return svg(<><path {...st} d="M5 17l4.5-4.5 3 3L8 20z" />
+        <circle cx="14" cy="8" r="1" fill="currentColor" stroke="none" />
+        <circle cx="18" cy="6" r="1" fill="currentColor" stroke="none" />
+        <circle cx="17" cy="11" r="1" fill="currentColor" stroke="none" /></>);
+    case "core.stamp":
+      return svg(<><circle {...st} cx="12" cy="7" r="3" />
+        <path {...st} d="M12 10v5" /><rect {...st} x="6" y="16" width="12" height="4" rx="1" /></>);
+    default:
+      return svg(<path {...st} d="M12 3c3 4.5 6 7.5 6 11a6 6 0 0 1-12 0c0-3.5 3-6.5 6-11z" />);
+  }
+}
+
+/** Slide-out vertical tool-options panel on the right of the drawing area
+ *  (§6.32): the current tool's colour/size/spacing/smoothing plus its
+ *  renderer-specific controls. Same persisted per-tool override mechanism as
+ *  the old modal; slides via transform so the canvas never reflows. */
+function ToolOptionsPanel({ tool, toolOverrides, open, onToggle, saveOverrides }: {
+  tool: string; toolOverrides: Record<string, Partial<ToolSpec>>;
+  open: boolean; onToggle(): void;
+  saveOverrides(next: Record<string, Partial<ToolSpec>>): void;
+}) {
+  const base = registry.get(tool);
+  if (!base) return null;
+  const o = toolOverrides[base.id];
+  const eff: ToolSpec = o ? { ...base, ...o } : base;
+  const patch = (p: Partial<ToolSpec>) =>
+    saveOverrides({ ...toolOverrides, [base.id]: { ...toolOverrides[base.id], ...p } });
+  return (
+    <>
+      <button className="tool-tab" data-tool-tab title="Tool options" aria-label="Toggle tool options panel"
+        aria-expanded={open} hidden={open} onClick={onToggle}>⚙</button>
+      <div className="tool-panel" data-tool-options-panel data-open={open ? "true" : "false"}
+        role="group" aria-label={`Tool options for ${base.name}`}
+        inert={!open ? true : undefined}>
+        <div className="row spread" style={{ marginTop: 0 }}>
+          <span className="row" style={{ marginTop: 0, gap: 6, color: "#d7dce3" }}>
+            <ToolIcon spec={base} /> <b>{base.name}</b>
+          </span>
+          <button data-tool-options-close title="Close panel" aria-label="Close tool options panel"
+            onClick={onToggle}>✕</button>
+        </div>
+        <label>size · {eff.baseSize}px
+          <input type="range" data-tool-size min={1} max={80} value={eff.baseSize}
+            onChange={(e) => patch({ baseSize: Number(e.target.value) })} />
+        </label>
+        <label>color
+          <input type="color" data-tool-color value={rgbHex(eff.color)}
+            onChange={(e) => patch({ color: hexRgb(e.target.value) })} />
+        </label>
+        <label>spacing · {eff.spacing.toFixed(2)}
+          <input type="range" data-tool-spacing min={1} max={100} value={Math.round(eff.spacing * 100)}
+            onChange={(e) => patch({ spacing: Number(e.target.value) / 100 })} />
+        </label>
+        <label>smoothing · {(eff.smoothing ?? 0).toFixed(2)}
+          <input type="range" data-tool-smoothing min={0} max={90} value={Math.round((eff.smoothing ?? 0) * 100)}
+            onChange={(e) => patch({ smoothing: Number(e.target.value) / 100 })} />
+        </label>
+        {base.renderer === "textured" && (
+          <label>grain · {(eff.textureJitter ?? 0).toFixed(2)}
+            <input type="range" data-tool-grain min={0} max={100} value={Math.round((eff.textureJitter ?? 0) * 100)}
+              onChange={(e) => patch({ textureJitter: Number(e.target.value) / 100 })} />
+          </label>
+        )}
+        {base.renderer === "ribbon" && (
+          <label>flatness · {(eff.ribbon?.ratio ?? 2.5).toFixed(1)}×
+            <input type="range" data-tool-flatness min={10} max={50} value={Math.round((eff.ribbon?.ratio ?? 2.5) * 10)}
+              onChange={(e) => patch({ ribbon: { ratio: Number(e.target.value) / 10 } })} />
+          </label>
+        )}
+        {base.renderer === "spray" && (
+          <label>density · {eff.spray?.density ?? 24}
+            <input type="range" data-tool-density min={4} max={60} value={eff.spray?.density ?? 24}
+              onChange={(e) => patch({ spray: { flow: eff.spray?.flow ?? 0.3, density: Number(e.target.value) } })} />
+          </label>
+        )}
+        {base.renderer === "fill" && (
+          <label>tolerance · {eff.fillTolerance ?? 32}
+            <input type="range" data-tool-tolerance min={0} max={128} value={eff.fillTolerance ?? 32}
+              onChange={(e) => patch({ fillTolerance: Number(e.target.value) })} />
+          </label>
+        )}
+        <button data-tool-reset onClick={() => {
+          const next = { ...toolOverrides };
+          delete next[base.id];
+          saveOverrides(next);
+        }}>Reset to defaults</button>
+      </div>
+    </>
+  );
+}
+
+function ToolPalette({ editor, tool, pickTool, bump, cells, tools, userStamps, userStampId, onPickUserStamp, onNewStamp, onOpenPacks, onOpenRepeat, onToggleToolOptions, toolOptionsOpen }: {
   editor: BookEditor; tool: string; pickTool(id: string): void; bump(): void; cells: Cell[];
   tools: ToolSpec[]; userStamps: StampMeta[]; userStampId: string | null;
   onPickUserStamp(id: string | null): void; onNewStamp(): void; onOpenPacks(): void;
-  onOpenRepeat(): void; onOpenToolOptions(): void;
+  onOpenRepeat(): void; onToggleToolOptions(): void; toolOptionsOpen: boolean;
 }) {
   const s = editor.surface;
   const selected = cells.find((c) => c.id === editor.selectedCellId);
@@ -705,13 +783,15 @@ function ToolPalette({ editor, tool, pickTool, bump, cells, tools, userStamps, u
       )}
       {(s.kind === "page" && editor.mode === "draw") || s.kind === "cell" ? (
         <>
-          {tools.map((spec, i) => (
-            <span key={spec.id} style={{ display: "contents" }}>
-              {i > 0 && spec.pack !== tools[i - 1].pack && <span className="sep" />}
-              <button className={tool === spec.id ? "active" : ""} data-tool={spec.id}
-                onClick={() => pickTool(spec.id)}>{spec.name}</button>
-            </span>
-          ))}
+          <div className="tool-grid">
+            {tools.map((spec) => (
+              <button key={spec.id} className={tool === spec.id ? "active" : ""} data-tool={spec.id}
+                title={spec.name} aria-label={spec.name} aria-pressed={tool === spec.id}
+                onClick={() => pickTool(spec.id)}>
+                <ToolIcon spec={spec} />
+              </button>
+            ))}
+          </div>
           {activeSpec?.renderer === "stamp" && (
             <>
               <span className="sep" />
@@ -727,7 +807,8 @@ function ToolPalette({ editor, tool, pickTool, bump, cells, tools, userStamps, u
           )}
           <span className="sep" />
           <button onClick={onOpenPacks} data-packs>Packs…</button>
-          <button onClick={onOpenToolOptions} data-tool-options title="Size, color and shape of the current tool">⚙ Tool options…</button>
+          <button onClick={onToggleToolOptions} data-tool-options aria-pressed={toolOptionsOpen}
+            title="Tool options panel (color, size, spacing…)">⚙ Options…</button>
         </>
       ) : editor.mode === "letter" ? (
         <LetterControls editor={editor} bump={bump} />

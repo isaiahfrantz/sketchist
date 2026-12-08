@@ -221,10 +221,30 @@ export async function runSpec({ url }) {
     const afterRedo = await redInk(380, 310, 500, 360);
     check("redo restores it", afterRedo > 30, `got ${afterRedo}`);
 
+    // ---------- 8a. icon tool grid + slide-out panel (§6.32) ----------
+    const grid = await page.evaluate(() => {
+      const btns = [...document.querySelectorAll("#tool-palette .tool-grid [data-tool]")];
+      return {
+        n: btns.length,
+        icons: btns.every((b) => !!b.querySelector("svg") && b.textContent.trim() === ""),
+        square: btns.every((b) => { const r = b.getBoundingClientRect(); return r.width > 0 && r.width === r.height; }),
+      };
+    });
+    check("tool buttons are square icon buttons (no words)", grid.n >= 10 && grid.icons && grid.square, JSON.stringify(grid));
+    await page.click("[data-tool-tab]");
+    await page.waitForFunction(() =>
+      document.querySelector("[data-tool-options-panel]")?.getAttribute("data-open") === "true");
+    check("edge tab slides the options panel open", true);
+    await page.click("[data-tool-options-close]");
+    await page.waitForFunction(() =>
+      document.querySelector("[data-tool-options-panel]")?.getAttribute("data-open") === "false");
+    check("close button slides it back", true);
+
     // ---------- 8. tool options: size/color overrides (persisted, resettable) ----------
     await pickTool("core.pen");
     await page.click("[data-tool-options]");
-    await page.waitForSelector("[data-tool-size]");
+    await page.waitForFunction(() =>
+      document.querySelector("[data-tool-options-panel]")?.getAttribute("data-open") === "true");
     const setRange = (sel, v) => page.evaluate(([s, val]) => {
       const el = document.querySelector(s);
       const set = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
@@ -233,9 +253,10 @@ export async function runSpec({ url }) {
     }, [sel, v]);
     await setRange("[data-tool-size]", 30);
     await page.fill("[data-tool-color]", "#cc2222");
-    await page.click("text=Done");
-    await page.waitForSelector("[data-tool-size]", { state: "detached" });
-    check("tool options modal edits size + color of the active tool", true);
+    await page.click("[data-tool-options-close]");
+    await page.waitForFunction(() =>
+      document.querySelector("[data-tool-options-panel]")?.getAttribute("data-open") === "false");
+    check("tool options panel edits size + color of the active tool", true);
 
     // the override persists to the library store and paints red, big ink
     const persisted = await page.evaluate(async () => {
@@ -253,10 +274,12 @@ export async function runSpec({ url }) {
 
     // reset restores defaults
     await page.click("[data-tool-options]");
-    await page.waitForSelector("[data-tool-size]");
+    await page.waitForFunction(() =>
+      document.querySelector("[data-tool-options-panel]")?.getAttribute("data-open") === "true");
     await page.click("[data-tool-reset]");
-    await page.click("text=Done");
-    await page.waitForSelector("[data-tool-size]", { state: "detached" });
+    await page.click("[data-tool-options-close]");
+    await page.waitForFunction(() =>
+      document.querySelector("[data-tool-options-panel]")?.getAttribute("data-open") === "false");
     const afterReset = await page.evaluate(async () => {
       const raw = await window.__gpen.editor.store.read("tools/overrides.json");
       const o = raw ? JSON.parse(new TextDecoder().decode(raw)) : {};
