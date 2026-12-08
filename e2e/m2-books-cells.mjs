@@ -451,6 +451,59 @@ export async function runSpec({ url }) {
       await page.waitForFunction(() => window.__gpen.editor.surface.kind === "cell");
       check("drawings menu opens a cell canvas", true);
     } else check("drawings menu opens a cell canvas", false, "no cell entry");
+    // ---------- 10. fill is clipped to the clicked cell (user request 2026-12-08) ----------
+    // fresh page (no prior ink): one known rect cell; a fill seeded inside it
+    // must paint the cell but never the margin bands around it.
+    await page.evaluate(async () => {
+      const ed = window.__gpen.editor;
+      const id = await ed.addPage("blank");
+      await ed.openPage(id);
+      ed.mode = "draw";
+      ed.setCells(id, [{
+        id: "filltest", canvasDocId: "filltest-canvas",
+        shape: { kind: "rect", points: [{ x: 200, y: 200 }, { x: 1000, y: 1200 }] },
+        border: { style: "solid", width: 4, color: { r: 16, g: 16, b: 20 } },
+        transform: { x: 0, y: 0, scale: 1, rotation: 0 },
+        clipOverlying: true,
+      }]);
+      await ed.saveBook();
+    });
+    const marginCount = () => page.evaluate(() => {
+      const buf = new Uint8ClampedArray(1600 * 2200 * 4);
+      window.__gpen.editor.surface.page.grid.copyTilesInto(buf, 1600);
+      let n = 0;
+      for (let y = 0; y < 2200; y++)
+        for (let x = 0; x < 1600; x++)
+          // margin bands: outside the test cell's bounding box
+          if ((x < 200 || x >= 1000 || y < 200 || y >= 1200) && buf[(y * 1600 + x) * 4 + 3] > 0) n++;
+      return n;
+    });
+    const marginBefore = await marginCount();
+    await page.click('[data-tool="core.fill"]');
+    await page.evaluate(() => {
+      const canvas = document.getElementById("view");
+      const rect = canvas.getBoundingClientRect();
+      const cx = 20 + 0.35 * 600, cy = 20 + 0.35 * 700; // page (600,700) — inside the cell
+      const ev = (type, buttons) => new PointerEvent(type, {
+        pointerId: 41, pointerType: "mouse", isPrimary: true, button: 0,
+        buttons, pressure: buttons ? 0.5 : 0,
+        clientX: rect.left + cx, clientY: rect.top + cy, bubbles: true, cancelable: true,
+      });
+      canvas.dispatchEvent(ev("pointerdown", 1));
+      canvas.dispatchEvent(ev("pointerup", 0));
+    });
+    await frame();
+    const fillRes = await page.evaluate(() => {
+      const buf = new Uint8ClampedArray(1600 * 2200 * 4);
+      window.__gpen.editor.surface.page.grid.copyTilesInto(buf, 1600);
+      const i = (700 * 1600 + 600) * 4;
+      return [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]];
+    });
+    const marginAfter = await marginCount();
+    check("fill paints inside the clicked cell",
+      fillRes[0] === 120 && fillRes[1] === 180 && fillRes[2] === 230, JSON.stringify(fillRes));
+    check("fill does NOT leak past the cell into the page margin",
+      marginAfter === marginBefore, `${marginBefore} -> ${marginAfter}`);
   } finally {
     await browser.close();
   }

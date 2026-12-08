@@ -129,18 +129,18 @@ export function renderStrokeDabs(
 }
 
 /** Apply a completed sample list to the grid (paint/eraser strokes); drains the dirty set. */
-export function renderStroke(grid: TileGrid, spec: ToolSpec, samples: StylusSample[]): StrokeResult {
+export function renderStroke(grid: TileGrid, spec: ToolSpec, samples: StylusSample[], region?: ((x: number, y: number) => boolean) | null): StrokeResult {
   if (spec.renderer === "fill") {
     // fill is single-point: handled by fillAt
-    const r = fillAt(grid, spec, samples[0]);
+    const r = fillAt(grid, spec, samples[0], region);
     return { dabCount: r, tileKeys: grid.takeDirty() };
   }
   const dabCount = renderStrokeDabs(grid, spec, samples);
   return { dabCount, tileKeys: grid.takeDirty() };
 }
 
-export function fillAt(grid: TileGrid, spec: ToolSpec, at: StylusSample | undefined): number {
+export function fillAt(grid: TileGrid, spec: ToolSpec, at: StylusSample | undefined, region?: ((x: number, y: number) => boolean) | null): number {
   if (!at || spec.renderer !== "fill") return 0;
   return floodFill(grid, at.x, at.y, { ...spec.color, a: 1 },
-    spec.fillTolerance ?? 32, spec.fillContiguous ?? true);
+    spec.fillTolerance ?? 32, spec.fillContiguous ?? true, region);
 }

@@ -52,20 +52,27 @@ export function stampDab(
 
 /**
  * Scanline flood fill (4-connected) with per-channel tolerance.
- * Returns number of pixels filled; 0 if seed outside page or tolerance rejects.
+ * `region` (optional) clips the fill: pixels where it returns false are
+ * skipped and the flood never crosses them — used to keep a page fill inside
+ * one cell (user request 2026-12-08). The seed must be inside the region.
+ * Returns number of pixels filled; 0 if seed outside page/region or tolerance rejects.
  */
 export function floodFill(
   grid: TileGrid, sx: number, sy: number, fill: Rgba, tolerance = 32, contiguous = true,
+  region?: ((x: number, y: number) => boolean) | null,
 ): number {
-  const seed = grid.getPixel(Math.floor(sx), Math.floor(sy));
+  const seedX = Math.floor(sx), seedY = Math.floor(sy);
+  const seed = grid.getPixel(seedX, seedY);
   if (!seed) return 0;
+  if (region && !region(seedX + 0.5, seedY + 0.5)) return 0;
   if (!contiguous) {
-    // global fill: recolor every pixel matching the seed color
+    // global fill: recolor every pixel matching the seed color (region-clipped)
     let n = 0;
     for (let y = 0; y < grid.size.height; y++)
       for (let x = 0; x < grid.size.width; x++) {
+        if (region && !region(x + 0.5, y + 0.5)) continue;
         const p = grid.getPixel(x, y)!;
-        if (colorClose(p, seed, tolerance)) { grid.setPixel(x, y, fill.r, fill.g, fill.b, fill.a); n++; }
+        if (colorClose(p, seed, tolerance)) { grid.setPixel(x, y, fill.r, fill.g, fill.b, Math.round(fill.a * 255)); n++; }
       }
     return n;
   }
@@ -74,8 +81,11 @@ export function floodFill(
   const stack: number[] = [];
   const match = (p: [number, number, number, number] | null) =>
     p !== null && colorClose(p, seed, tolerance);
+  const inRegion = (x: number, y: number) => !region || region(x + 0.5, y + 0.5);
+  // passable = color matches AND inside the clip region
+  const pass = (x: number, y: number) => inRegion(x, y) && match(grid.getPixel(x, y));
   if (!match(seed)) return 0;
-  stack.push(Math.floor(sx), Math.floor(sy));
+  stack.push(seedX, seedY);
   let filled = 0;
   const set = (x: number, y: number) => {
     grid.setPixel(x, y, fill.r, fill.g, fill.b, Math.round(fill.a * 255));
@@ -86,19 +96,20 @@ export function floodFill(
     const y = stack.pop()!, x = stack.pop()!;
     if (x < 0 || x >= W || y < 0 || y >= H) continue;
     if (visited[y * W + x]) continue;
-    // scan left/right on this row
+    if (!inRegion(x, y)) continue;
+    // scan left/right on this row (region stops the scan)
     let left = x;
-    while (left > 0 && !visited[y * W + left - 1] && match(grid.getPixel(left - 1, y))) left--;
+    while (left > 0 && !visited[y * W + left - 1] && pass(left - 1, y)) left--;
     let right = x;
-    while (right < W - 1 && !visited[y * W + right + 1] && match(grid.getPixel(right + 1, y))) right++;
+    while (right < W - 1 && !visited[y * W + right + 1] && pass(right + 1, y)) right++;
     for (let px = left; px <= right; px++) set(px, y);
     for (const ny of [y - 1, y + 1]) {
       if (ny < 0 || ny >= H) continue;
       let px = left;
       while (px <= right) {
-        if (!visited[ny * W + px] && match(grid.getPixel(px, ny))) {
+        if (!visited[ny * W + px] && pass(px, ny)) {
           stack.push(px, ny);
-          while (px <= right && !visited[ny * W + px] && match(grid.getPixel(px, ny))) px++;
+          while (px <= right && !visited[ny * W + px] && pass(px, ny)) px++;
         }
         px++;
       }

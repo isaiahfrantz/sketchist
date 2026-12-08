@@ -23,6 +23,13 @@ export class Page {
   smoothing: number | null = null; // null => tool default
   /** mask for the stamp renderer (app loads it from the stamp library) */
   stampMask: StampMask | null = null;
+  /**
+   * Optional clip region for the fill renderer (page fills stay inside the
+   * clicked cell — user request 2026-12-08). App-supplied predicate in page
+   * coords; null = whole page. Captured per-stroke at endStroke so redo
+   * replays the exact clip.
+   */
+  fillRegion: ((x: number, y: number) => boolean) | null = null;
 
   private session: {
     dabber: IncrementalDabber;
@@ -49,7 +56,7 @@ export class Page {
     this.grid.beginBatch();
     const isFill = this.tool.renderer === "fill";
     if (isFill) {
-      fillAt(this.grid, this.tool, s);
+      fillAt(this.grid, this.tool, s, this.fillRegion);
       this.session = { dabber: new IncrementalDabber(this.tool), stab: new Stabilizer(0), samples: [s], isFill };
       this.cb?.onDirty?.(this.grid.takeDirty());
     } else {
@@ -92,8 +99,9 @@ export class Page {
     const spec = this.tool;
     const samples = sess.samples;
     const mask = this.stampMask; // captured: redo replays THIS stroke's stamp
+    const region = this.fillRegion; // captured: redo replays THIS fill's clip
     const redoApply = (grid: TileGrid) => {
-      if (sess.isFill) fillAt(grid, spec, samples[0]);
+      if (sess.isFill) fillAt(grid, spec, samples[0], region);
       // final=false: redo must reproduce EXACTLY what the live path drew
       // (samplesToDabs' closing tip dab was never stamped live).
       else renderStrokeDabs(grid, spec, samples, mask, false); // must NOT drain dirty — History.redo collects keys after

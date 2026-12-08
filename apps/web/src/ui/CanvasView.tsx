@@ -326,7 +326,16 @@ export function CanvasView({ editor, requestRerender }: Props) {
       }
       // page surface
       if (editor.mode === "draw") {
-        if (drawPointer === null) { drawPointer = e.pointerId; s.page.beginStroke(toSample(e)); }
+        if (drawPointer === null) {
+          const sample = toSample(e);
+          // fill on a page is clipped to the cell containing the seed (user
+          // request 2026-12-08): no cell under the click => whole page
+          if (s.page.tool.renderer === "fill") {
+            const cell = editor.cellsOf(s.pageId).find((c) => pointInShape(sample, c.shape));
+            s.page.fillRegion = cell ? (x, y) => pointInShape({ x, y }, cell.shape) : null;
+          }
+          drawPointer = e.pointerId; s.page.beginStroke(sample);
+        }
         return;
       }
       // select mode: rect selection for the clipboard (DESIGN §3.3)

@@ -97,6 +97,34 @@ describe("floodFill", () => {
     // seed on the red pixel: transparent neighbors differ in alpha => only seed fills
     expect(floodFill(g, 1, 1, { r: 0, g: 0, b: 0, a: 1 }, 8)).toBe(1);
   });
+  it("region clip: fill never crosses the region boundary (cell binding)", () => {
+    const g = new TileGrid({ width: 32, height: 16 }, 16);
+    // region = x < 16; flood from inside must stop at the region edge
+    const n = floodFill(g, 5, 5, { r: 0, g: 0, b: 255, a: 1 }, 32, true, (x) => x < 16);
+    expect(g.getPixel(5, 5)).toEqual([0, 0, 255, 255]);
+    expect(g.getPixel(15, 5)).toEqual([0, 0, 255, 255]); // last pixel inside
+    expect(g.getPixel(16, 5)).toEqual([0, 0, 0, 0]);     // outside untouched
+    expect(n).toBe(16 * 16);
+  });
+  it("region clip: seed outside the region fills nothing", () => {
+    const g = new TileGrid({ width: 32, height: 16 }, 16);
+    const n = floodFill(g, 20, 5, { r: 0, g: 0, b: 255, a: 1 }, 32, true, (x) => x < 16);
+    expect(n).toBe(0);
+    expect(g.getPixel(20, 5)).toEqual([0, 0, 0, 0]);
+  });
+  it("region clip also applies to the global (non-contiguous) fill", () => {
+    const g = new TileGrid({ width: 16, height: 8 }, 8);
+    for (let y = 0; y < 8; y++) for (let x = 0; x < 16; x++) g.setPixel(x, y, 10, 10, 10, 255);
+    const n = floodFill(g, 2, 2, { r: 255, g: 0, b: 0, a: 1 }, 8, false, (x) => x < 8);
+    expect(n).toBe(8 * 8);
+    expect(g.getPixel(3, 3)).toEqual([255, 0, 0, 255]);
+    expect(g.getPixel(10, 3)).toEqual([10, 10, 10, 255]); // outside region untouched
+  });
+  it("no region: behavior unchanged (whole grid)", () => {
+    const g = new TileGrid({ width: 8, height: 8 }, 8);
+    const n = floodFill(g, 0, 0, { r: 0, g: 0, b: 255, a: 1 }, 32, true, null);
+    expect(n).toBe(64);
+  });
 });
 
 describe("dab interpolation", () => {
