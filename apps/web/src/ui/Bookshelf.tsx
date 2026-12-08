@@ -28,6 +28,7 @@ export function Bookshelf({ store, tick, onOpen }: {
       <h1>GutterPen</h1>
       <div className="sub">comic drawing — offline-first · local library
         <button style={{ marginLeft: 10 }} data-storage-link onClick={() => { location.hash = "/storage"; }}>Storage…</button>
+        <button style={{ marginLeft: 6 }} data-settings-link onClick={() => { location.hash = "/settings"; }}>Settings…</button>
         <span style={{ marginLeft: 6 }}><RotateToggle /></span>
       </div>
       <div className="books">

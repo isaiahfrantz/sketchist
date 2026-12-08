@@ -39,6 +39,10 @@ function apply() {
   const r = effectiveRotation();
   document.getElementById("root")?.classList.toggle("rotated", r === 90);
   document.documentElement.dataset.appRotation = String(r);
+  // portrait-ish layout (wrapped bars + overlay side panel): rotated app OR a
+  // portrait-shaped window on desktop.
+  document.documentElement.classList.toggle(
+    "app-portrait", r === 90 || window.innerHeight > window.innerWidth);
   for (const fn of listeners) fn(r);
 }
 

@@ -15,6 +15,11 @@ import {
 import { listTargets, isDesktop, type StorageTarget } from "../lib/storages";
 import { CanvasView } from "./CanvasView";
 import { RotateToggle } from "./RotateToggle";
+import {
+  DEFAULT_SHORTCUTS, toolShortcutDefs, effectiveMap, normalizeEvent, findActionId, type ShortcutMap,
+} from "../lib/shortcuts";
+import { fitWidth, fitHeight, zoomBy, setPercent, percent, subscribeView } from "../lib/view";
+import { toggleRotation } from "../lib/orientation";
 import { TemplatePickerGrid } from "./Bookshelf";
 import { StampEditor, stampPngToMask } from "./StampEditor";
 import { RepeatCellBuilder } from "./RepeatCellBuilder";
@@ -36,12 +41,26 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   const [userStamps, setUserStamps] = useState<StampMeta[]>([]);
   const [userStampId, setUserStampId] = useState<string | null>(null);
   const [packsVersion, setPacksVersion] = useState(0);
+  const [scOverrides, setScOverrides] = useState<ShortcutMap>({});
+  const [sideOpen, setSideOpen] = useState(true);
   const assetMasks = useRef(new Map<string, StampMask>()); // imported pack stamp assets
   const bump = useCallback(() => setVersion((v) => v + 1), []);
 
   // tools come from the registry (core + imported packs); recompute on import
   const tools = registry.list();
   void packsVersion;
+
+  // keyboard shortcuts: defaults + user rebinds (config page → shortcuts.json)
+  const combosRef = useRef<ShortcutMap>({});
+  combosRef.current = effectiveMap(
+    [...DEFAULT_SHORTCUTS, ...toolShortcutDefs(tools.map((t) => t.name))], scOverrides);
+  useEffect(() => {
+    let dead = false;
+    void readJson<ShortcutMap>(editor.store, "shortcuts.json")
+      .then((m) => { if (!dead && m) setScOverrides(m); })
+      .catch(() => { /* no overrides saved yet */ });
+    return () => { dead = true; };
+  }, [editor]);
 
   // engine → chrome status
   useEffect(() => {
@@ -55,40 +74,44 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA") return;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
-        e.preventDefault();
-        if (e.shiftKey) doRedo(); else doUndo();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
-        e.preventDefault(); doRedo();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
-        e.preventDefault(); void editor.saveAll().then(() => setStatus("saved"));
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") {
-        e.preventDefault(); copyCurrent(false);
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "x") {
-        e.preventDefault(); copyCurrent(true);
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") {
-        e.preventDefault(); pasteCurrent();
-      } else if (editor.mode === "draw" && /^[0-9]$/.test(e.key)) {
-        const idx = e.key === "0" ? 9 : Number(e.key) - 1;
-        const spec = tools[idx];
-        if (spec) pickTool(spec.id);
-      } else if ((e.key === "Delete" || e.key === "Backspace") && editor.mode === "cells" && editor.selectedCellId) {
-        removeSelected();
-      } else if ((e.key === "Delete" || e.key === "Backspace") && editor.mode === "letter" && editor.selectedObjectId) {
-        removeSelectedObject();
-      } else if (e.key === "Escape") {
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "Escape") {
         if (showPacks) setShowPacks(false);
         else if (showStampEditor) setShowStampEditor(false);
         else if (showExport) setShowExport(false);
         else if (s.kind === "cell") { void editor.openPage(s.pageId).then(bump); }
         else { editor.selectedCellId = null; bump(); }
-      } else if (e.key.toLowerCase() === "c" && !e.ctrlKey && !e.metaKey) {
-        editor.mode = editor.mode === "cells" ? "draw" : "cells"; bump();
-      } else if (e.key.toLowerCase() === "l" && !e.ctrlKey && !e.metaKey) {
-        editor.mode = editor.mode === "letter" ? "draw" : "letter"; bump();
-      } else if (e.key.toLowerCase() === "s" && !e.ctrlKey && !e.metaKey) {
-        editor.mode = editor.mode === "select" ? "draw" : "select"; bump();
+        return;
+      }
+      // registry-driven dispatch (defaults + user rebinds from shortcuts.json)
+      const norm = normalizeEvent(e);
+      let id = findActionId(combosRef.current, norm);
+      if (!id && e.key === "Backspace") id = findActionId(combosRef.current, "Delete");
+      if (!id) return;
+      e.preventDefault();
+      if (id === "edit.undo") { if (e.shiftKey) doRedo(); else doUndo(); }
+      else if (id === "edit.redo") doRedo();
+      else if (id === "edit.save") void editor.saveAll().then(() => setStatus("saved"));
+      else if (id === "edit.copy") copyCurrent(false);
+      else if (id === "edit.cut") copyCurrent(true);
+      else if (id === "edit.paste") pasteCurrent();
+      else if (id === "edit.delete") {
+        if (editor.mode === "cells" && editor.selectedCellId) removeSelected();
+        else if (editor.mode === "letter" && editor.selectedObjectId) removeSelectedObject();
+      } else if (id === "mode.cells") { editor.mode = editor.mode === "cells" ? "draw" : "cells"; bump(); }
+      else if (id === "mode.letter") { editor.mode = editor.mode === "letter" ? "draw" : "letter"; bump(); }
+      else if (id === "mode.select") { editor.mode = editor.mode === "select" ? "draw" : "select"; bump(); }
+      else if (id === "view.fitWidth") fitWidth();
+      else if (id === "view.fitHeight") fitHeight();
+      else if (id === "view.zoomIn") zoomBy(1.25);
+      else if (id === "view.zoomOut") zoomBy(0.8);
+      else if (id === "view.rotate") toggleRotation();
+      else if (id === "view.panels") setSideOpen((o) => !o);
+      else if (id.startsWith("tool.")) {
+        if (editor.mode === "draw") {
+          const spec = tools[Number(id.slice(5))];
+          if (spec) pickTool(spec.id);
+        }
       }
     };
     addEventListener("keydown", onKey);
@@ -357,7 +380,7 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   }
 
   return (
-    <div id="editor">
+    <div id="editor" className={sideOpen ? "" : "side-closed"}>
       <div id="topbar">
         <button onClick={async () => { await editor.saveAll(); onExit(); }} title="Back to bookshelf">← Library</button>
         <span className="title">{editor.book.meta.title}</span>
@@ -378,6 +401,8 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
             ))}
           </div>
         </details>
+        <button data-side-toggle title="Toggle side panel (p)" aria-pressed={sideOpen}
+          onClick={() => setSideOpen((o) => !o)}>▤</button>
         <RotateToggle />
         <button data-export onClick={() => setShowExport(true)}>Export…</button>
         <span id="msg" data-msg>{msg}</span>
@@ -562,6 +587,27 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   );
 }
 
+/** View controls (user request 2026-12-08): fit width/height, zoom ±, percent dropdown. */
+function ViewControls() {
+  const [pct, setPct] = useState(percent());
+  useEffect(() => subscribeView(() => setPct(percent())), []);
+  const options = [10, 25, 50, 75, 100, 150, 200, 400, 800];
+  const listed = options.includes(pct);
+  return (
+    <span className="viewctl" data-view-controls>
+      <button data-fit-width title="Fit sheet to width ( [ )" onClick={() => fitWidth()}>Fit W</button>
+      <button data-fit-height title="Fit sheet to height ( ] )" onClick={() => fitHeight()}>Fit H</button>
+      <button data-zoom-out title="Zoom out ( - )" onClick={() => zoomBy(0.8)}>−</button>
+      <select data-zoom-percent value={listed ? String(pct) : "custom"} title="Zoom level"
+        onChange={(e) => { if (e.target.value !== "custom") setPercent(Number(e.target.value)); }}>
+        {!listed && <option value="custom">{pct}%</option>}
+        {options.map((o) => <option key={o} value={String(o)}>{o}%</option>)}
+      </select>
+      <button data-zoom-in title="Zoom in ( = )" onClick={() => zoomBy(1.25)}>+</button>
+    </span>
+  );
+}
+
 function Toolbar({ editor, tool, pickTool, bump, cells, tools, userStamps, userStampId, onPickUserStamp, onNewStamp, onOpenPacks, onOpenRepeat, onOpenToolOptions, doUndo, doRedo }: {
   editor: BookEditor; tool: string; pickTool(id: string): void; bump(): void; cells: Cell[];
   tools: ToolSpec[]; userStamps: StampMeta[]; userStampId: string | null;
@@ -687,6 +733,7 @@ function Toolbar({ editor, tool, pickTool, bump, cells, tools, userStamps, userS
       <span className="sep" />
       <button onClick={doUndo} title="Ctrl+Z">Undo</button>
       <button onClick={doRedo} title="Ctrl+Shift+Z / Ctrl+Y">Redo</button>
+      <ViewControls />
     </div>
   );
 }

@@ -84,6 +84,7 @@ export async function runSpec({ url }) {
     await page.click("[data-create]");
     await page.waitForSelector("#editor");
     await page.waitForFunction(() => !!window.__gpen);
+    await page.evaluate(() => window.__gpen.viewReset());
     await page.click("[data-letter-mode]");
 
     // ---------- 1. add a balloon ----------
@@ -181,6 +182,7 @@ export async function runSpec({ url }) {
     await page.reload();
     await page.waitForSelector("#editor");
     await page.waitForFunction(() => !!window.__gpen);
+    await page.evaluate(() => window.__gpen.viewReset());
     objs = await objects();
     const balloon = objs.find((o) => o.kind === "balloon");
     const textObj = objs.find((o) => o.kind === "text");

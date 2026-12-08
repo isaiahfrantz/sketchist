@@ -23,6 +23,33 @@
     transform:translate(-50%,-50%) rotate(90deg);
   }
   .rotate-toggle { flex:none; white-space:nowrap; }
+  /* ---------- view controls (toolbar, pinned right) ---------- */
+  .viewctl { margin-left:auto; display:flex; gap:6px; align-items:center; flex:none; }
+  .viewctl select { background:#1a1e24; color:#d7dce3; border:1px solid #39414e;
+    border-radius:6px; font:inherit; padding:4px 6px; }
+  /* ---------- portrait-ish: bars wrap around the drawing area and the side
+     panel becomes an overlay (user request 2026-12-08) ---------- */
+  html.app-portrait #editor {
+    grid-template-columns:minmax(0,1fr);
+    grid-template-rows:auto minmax(0,1fr) auto;
+    grid-template-areas:"top" "main" "tool";
+  }
+  html.app-portrait #topbar, html.app-portrait #toolbar {
+    flex-wrap:wrap; height:auto; min-height:40px; row-gap:4px;
+  }
+  html.app-portrait #toolbar { min-height:46px; }
+  html.app-portrait #side {
+    position:absolute; left:0; top:0; bottom:0; z-index:6;
+    box-shadow:4px 0 14px rgba(0,0,0,.45); transition:transform .15s ease;
+  }
+  /* bars stay above the overlay sidebar so their controls remain clickable */
+  html.app-portrait #topbar, html.app-portrait #toolbar { position:relative; z-index:7; }
+  html.app-portrait #editor.side-closed #side { transform:translateX(-102%); }
+  html:not(.app-portrait) #editor.side-closed #side { display:none; }
+  /* ---------- config page: shortcut rows ---------- */
+  .sc-row { display:flex; gap:8px; align-items:center; padding:3px 0; }
+  .sc-row .sc-label { flex:1; min-width:0; }
+  .sc-row button { min-width:74px; }
   button { background:#242a34; color:#d7dce3; border:1px solid #39414e; border-radius:6px;
     padding:6px 10px; cursor:pointer; font:inherit; touch-action:manipulation; }
   button:hover { background:#2c333f; }
@@ -57,7 +84,7 @@
      column (capped on wide screens, page background visible around it); the
      sidebar is a full-height left column and the topbar/toolbar wrap around the
      drawing area instead of stretching the full viewport. */
-  #editor { display:grid; height:100%; max-width:1500px; margin:0 auto;
+  #editor { display:grid; height:100%; max-width:1500px; margin:0 auto; position:relative;
     border-inline:1px solid #262b33;
     grid-template-columns:auto minmax(0,1fr);
     grid-template-rows:auto minmax(0,1fr) auto;

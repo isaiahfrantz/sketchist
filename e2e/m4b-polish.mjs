@@ -118,6 +118,7 @@ export async function runSpec({ url }) {
     await page.click("[data-create]");
     await page.waitForSelector("#editor");
     await page.waitForFunction(() => !!window.__gpen);
+    await page.evaluate(() => window.__gpen.viewReset());
     await stroke(line(S(300, 300), S(400, 360)));
     await frame();
     const inkBefore = await ink(100, 100, 190, 175);

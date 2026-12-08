@@ -46,6 +46,7 @@ export async function runSpec({ url }) {
     await page.click("[data-create]");
     await page.waitForSelector("#editor");
     await page.waitForFunction(() => !!window.__gpen);
+    await page.evaluate(() => window.__gpen.viewReset());
 
     // count grey dashed-outline pixels (the clip window is the only grey thing)
     const greyPixels = () => page.evaluate(() => {

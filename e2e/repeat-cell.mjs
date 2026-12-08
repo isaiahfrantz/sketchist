@@ -41,6 +41,7 @@ export async function runSpec({ url }) {
     await page.click("[data-create]");
     await page.waitForSelector("#editor");
     await page.waitForFunction(() => !!window.__gpen);
+    await page.evaluate(() => window.__gpen.viewReset());
 
     const cellCount = () => page.evaluate(() => {
       const ed = window.__gpen.editor;
@@ -128,6 +129,7 @@ export async function runSpec({ url }) {
     await page.reload();
     await page.waitForSelector("#editor");
     await page.waitForFunction(() => !!window.__gpen);
+    await page.evaluate(() => window.__gpen.viewReset());
     await page.click("[data-repeat-cell]");
     await page.waitForSelector("[data-template]");
     // load it back into the builder

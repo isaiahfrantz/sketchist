@@ -153,6 +153,8 @@ export async function runSpec({ url }) {
     await page.click('[data-template="single"]');
     await page.click("[data-create]");
     await page.waitForSelector("#editor");
+    await page.waitForFunction(() => !!window.__gpen);
+    await page.evaluate(() => window.__gpen.viewReset());
     const bookId = await page.evaluate(() => location.hash.replace(/^#\/b\//, ""));
     check("book created and editor opens", /^book-/.test(bookId), bookId);
 
@@ -187,6 +189,7 @@ export async function runSpec({ url }) {
     await page.reload();
     await page.waitForSelector("#editor");
     await page.waitForFunction(() => !!window.__gpen);
+    await page.evaluate(() => window.__gpen.viewReset());
     await frame(); await frame();
     const inkA2 = await ink(100, 100, 190, 175);
     const inkB2 = await ink(250, 755, 350, 788);
@@ -293,6 +296,7 @@ export async function runSpec({ url }) {
     await page.reload();
     await page.waitForSelector("#editor");
     await page.waitForFunction(() => !!window.__gpen);
+    await page.evaluate(() => window.__gpen.viewReset());
     await frame(); await frame();
     // cell rasters load from OPFS async on the page view — poll until visible.
     // NOTE: the cell transform persisted as t2 (zoomed/panned), so the cell ink
@@ -392,6 +396,7 @@ export async function runSpec({ url }) {
     await page.reload();
     await page.waitForSelector("#editor");
     await page.waitForFunction(() => !!window.__gpen);
+    await page.evaluate(() => window.__gpen.viewReset());
     const cellsR = await cellsJson();
     const bR = cellsR[0].border, tR = cellsR[0].transform;
     check("border width/color/style/nib persist through reload",

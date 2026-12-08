@@ -99,6 +99,7 @@ export async function runSpec({ url }) {
     await page.click("[data-create]");
     await page.waitForSelector("#editor");
     await page.waitForFunction(() => !!window.__gpen);
+    await page.evaluate(() => window.__gpen.viewReset());
 
     // ---------- 1. toolbar shows the full M3 core pack ----------
     const toolIds = await page.evaluate(() =>
@@ -180,6 +181,7 @@ export async function runSpec({ url }) {
     await page.reload();
     await page.waitForSelector("#editor");
     await page.waitForFunction(() => !!window.__gpen);
+    await page.evaluate(() => window.__gpen.viewReset());
     await pickTool("core.stamp");
     await page.waitForFunction(() =>
       [...document.querySelectorAll("[data-stamp-picker] option")].some((o) => o.textContent === "E2E Blob"),

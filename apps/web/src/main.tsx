@@ -8,6 +8,7 @@ import { BookEditor } from "./lib/editor";
 import { Bookshelf } from "./ui/Bookshelf";
 import { Editor } from "./ui/Editor";
 import { StoragePage } from "./ui/StoragePage";
+import { SettingsPage } from "./ui/SettingsPage";
 
 function routeFromHash(): string {
   const h = location.hash.replace(/^#\/?/, "");
@@ -53,6 +54,9 @@ function App({ store }: { store: PageStore }) {
   }
   if (route === "storage") {
     return <StoragePage store={store} onBack={() => { location.hash = "/"; }} />;
+  }
+  if (route === "settings") {
+    return <SettingsPage store={store} onBack={() => { location.hash = "/"; }} />;
   }
   return <Bookshelf store={store} tick={tick} onOpen={open} />;
 }

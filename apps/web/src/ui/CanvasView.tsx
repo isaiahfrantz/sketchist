@@ -17,10 +17,12 @@ import {
   type Cell, type CellTransform, type StylusSample, type TopObject,
 } from "@gutterpen/engine";
 import { PAGE_W, PAGE_H, type BookEditor } from "../lib/editor";
+import { view, setViewportSize, fitWidth, subscribeView, notifyView, viewReset } from "../lib/view";
+import { subscribeRotation } from "../lib/orientation";
 import { clipboard } from "../lib/clipboard";
 import {
   drawFrame, hitTestCells, nearCellEdge, screenToPage, cellRotateHandlePos,
-  hitTestTopObjects, resizeBalloonCorner, rotateBalloonTo, type ViewTransform,
+  hitTestTopObjects, resizeBalloonCorner, rotateBalloonTo,
 } from "../lib/compositor";
 import { exportPagePngBytes, exportBookCbzBytes, exportBookPdfBytes, exportBookWebtoonBytes } from "../lib/exporter";
 
@@ -71,7 +73,7 @@ export function CanvasView({ editor, requestRerender }: Props) {
   useEffect(() => {
     const canvas = canvasRef.current!, wrap = wrapRef.current!;
     const ctx = canvas.getContext("2d")!;
-    const view: ViewTransform = { scale: 0.35, ox: 20, oy: 20 };
+    // viewport transform lives in lib/view (toolbar controls + shortcuts command it)
     // cells are page-bound: all cell gestures clamp to the page content area
     const contentBox = pageContentBounds(PAGE_W, PAGE_H);
     let dpr = 1;
@@ -119,10 +121,15 @@ export function CanvasView({ editor, requestRerender }: Props) {
       dpr = window.devicePixelRatio || 1;
       canvas.width = Math.round(wrap.clientWidth * dpr);
       canvas.height = Math.round(wrap.clientHeight * dpr);
+      setViewportSize(wrap.clientWidth, wrap.clientHeight);
     }
     const ro = new ResizeObserver(resize);
     ro.observe(wrap);
     resize();
+    // Full-width mode (user request 2026-12-08): the sheet spans the drawing
+    // area on open and whenever the orientation toggles; bottom overflows.
+    fitWidth();
+    const unsubRot = subscribeRotation(() => fitWidth());
 
     function surface() { return editor.surface; }
 
@@ -290,6 +297,7 @@ export function CanvasView({ editor, requestRerender }: Props) {
       view.scale = s0 * (next.scale / orig.scale);
       view.ox = ox0 + w0.x * s0 - w1.x * view.scale;
       view.oy = oy0 + w0.y * s0 - w1.y * view.scale;
+      notifyView();
     }
     /** Drag content by dPage (page px): t' = t - scale⁻¹·R(-θ)·dPage. */
     function panCellFrom(cell: Cell, orig: CellTransform, d: { x: number; y: number }): CellTransform {
@@ -700,6 +708,7 @@ export function CanvasView({ editor, requestRerender }: Props) {
       view.scale = ns;
       view.ox = e.clientX - rect.left - wx * ns;
       view.oy = e.clientY - rect.top - wy * ns;
+      notifyView();
     };
 
     canvas.addEventListener("pointerdown", onDown, { passive: false });
@@ -710,7 +719,7 @@ export function CanvasView({ editor, requestRerender }: Props) {
 
     // expose for E2E (documented in dev quickstart)
     (window as any).__gpen = {
-      editor, view, drawFrame: frame, rasters,
+      editor, view, drawFrame: frame, rasters, viewReset,
       exportPagePngBytes: (pageId?: string) => exportPagePngBytes(editor, pageId ?? editor.activePageId),
       exportBookCbzBytes: () => exportBookCbzBytes(editor),
       exportBookPdfBytes: (dpi?: number) => exportBookPdfBytes(editor, { dpi }),
@@ -731,6 +740,7 @@ export function CanvasView({ editor, requestRerender }: Props) {
       cancelAnimationFrame(raf);
       if (cellSaveTimer) clearTimeout(cellSaveTimer);
       ro.disconnect();
+      unsubRot();
       document.removeEventListener("visibilitychange", onVis);
       removeEventListener("keydown", onKeyDown);
       removeEventListener("keyup", onKeyUp);
