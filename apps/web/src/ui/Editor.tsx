@@ -383,8 +383,8 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
         <span id="msg" data-msg>{msg}</span>
         <span id="status">{s.kind === "cell" ? "CELL CANVAS · " : ""}{status}</span>
       </div>
+      <SidePanel editor={editor} version={version} bump={bump} />
       <div id="main">
-        <SidePanel editor={editor} version={version} bump={bump} />
         <CanvasView editor={editor} version={version} requestRerender={bump} />
       </div>
       <Toolbar editor={editor} tool={tool} pickTool={pickTool} bump={bump} cells={cells}
