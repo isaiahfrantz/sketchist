@@ -102,6 +102,36 @@ export class TemplateStore {
   }
 }
 
+/** Custom repeat-cell templates (segment-stamp builder, DESIGN §3.1): a saved
+    RepeatCellSpec reusable across books/pages. Stored library-wide like
+    UserTemplate. */
+export interface CellTemplate {
+  id: string;
+  name: string;
+  spec: import("./cells/repeat.js").RepeatCellSpec;
+  createdAt: string;
+}
+
+export class CellTemplateStore {
+  private static INDEX = "cell-templates/index.json";
+  constructor(private store: PageStore) {}
+
+  async list(): Promise<CellTemplate[]> {
+    return (await readJson<CellTemplate[]>(this.store, CellTemplateStore.INDEX)) ?? [];
+  }
+  async save(t: CellTemplate): Promise<void> {
+    await writeJson(this.store, `cell-templates/${t.id}.json`, t);
+    const all = await this.list();
+    const i = all.findIndex((x) => x.id === t.id);
+    if (i >= 0) all[i] = t; else all.unshift(t);
+    await writeJson(this.store, CellTemplateStore.INDEX, all);
+  }
+  async remove(id: string): Promise<void> {
+    await this.store.remove(`cell-templates/${id}.json`);
+    await writeJson(this.store, CellTemplateStore.INDEX, (await this.list()).filter((x) => x.id !== id));
+  }
+}
+
 /** User stamps/textures (DESIGN §4.3): PNG mask + metadata in the library. */
 export interface StampMeta {
   id: string;

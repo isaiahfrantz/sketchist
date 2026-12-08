@@ -16,6 +16,7 @@ import { listTargets, isDesktop, type StorageTarget } from "../lib/storages";
 import { CanvasView } from "./CanvasView";
 import { TemplatePickerGrid } from "./Bookshelf";
 import { StampEditor, stampPngToMask } from "./StampEditor";
+import { RepeatCellBuilder } from "./RepeatCellBuilder";
 
 export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void }) {
   const [version, setVersion] = useState(0);
@@ -26,6 +27,7 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   const [showStampEditor, setShowStampEditor] = useState(false);
   const [showPacks, setShowPacks] = useState(false);
   const [showExport, setShowExport] = useState(false);
+  const [showRepeatBuilder, setShowRepeatBuilder] = useState(false);
   const [exportDpi, setExportDpi] = useState(150);
   const [exportQuality, setExportQuality] = useState<PdfQuality>("high");
   const [exportDest, setExportDest] = useState("download");
@@ -357,7 +359,13 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
         onPickUserStamp={(id) => void pickUserStamp(id)}
         onNewStamp={() => setShowStampEditor(true)}
         onOpenPacks={() => setShowPacks(true)}
+        onOpenRepeat={() => setShowRepeatBuilder(true)}
         doUndo={doUndo} doRedo={doRedo} />
+      {showRepeatBuilder && (
+        <RepeatCellBuilder editor={editor}
+          onClose={() => setShowRepeatBuilder(false)}
+          onCreated={bump} />
+      )}
       {showTemplates && (
         <div className="modal-back" onClick={() => setShowTemplates(false)}>
           <div className="modal" role="dialog" aria-modal="true" aria-label="Apply template to this page" onClick={(e) => e.stopPropagation()}>
@@ -465,10 +473,11 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   );
 }
 
-function Toolbar({ editor, tool, pickTool, bump, cells, tools, userStamps, userStampId, onPickUserStamp, onNewStamp, onOpenPacks, doUndo, doRedo }: {
+function Toolbar({ editor, tool, pickTool, bump, cells, tools, userStamps, userStampId, onPickUserStamp, onNewStamp, onOpenPacks, onOpenRepeat, doUndo, doRedo }: {
   editor: BookEditor; tool: string; pickTool(id: string): void; bump(): void; cells: Cell[];
   tools: ToolSpec[]; userStamps: StampMeta[]; userStampId: string | null;
   onPickUserStamp(id: string | null): void; onNewStamp(): void; onOpenPacks(): void;
+  onOpenRepeat(): void;
   doUndo(): void; doRedo(): void;
 }) {
   const s = editor.surface;
@@ -491,6 +500,7 @@ function Toolbar({ editor, tool, pickTool, bump, cells, tools, userStamps, userS
         <>
           <button className={editor.mode === "draw" ? "active" : ""} onClick={() => { editor.mode = "draw"; bump(); }}>✏️ Draw</button>
           <button className={editor.mode === "cells" ? "active" : ""} onClick={() => { editor.mode = "cells"; bump(); }}>▦ Cells</button>
+          <button data-repeat-cell onClick={() => { editor.mode = "cells"; bump(); onOpenRepeat(); }}>◫ Repeat cell…</button>
           <button className={editor.mode === "letter" ? "active" : ""} data-letter-mode onClick={() => { editor.mode = "letter"; bump(); }}>💬 Letter</button>
           <button className={editor.mode === "select" ? "active" : ""} data-select-mode onClick={() => { editor.mode = "select"; bump(); }}>▭ Select</button>
           <span className="sep" />

@@ -5,6 +5,7 @@ import {
   defaultBorder, identityTransform, makeCell, newCellId,
   pageContentBounds, clampPointToBox, clampShapeToBox, PAGE_MARGIN_FRAC,
   LibraryStore, MemoryStore, pageDocId,
+  buildRepeatCell, unitProfile, REPEAT_SAMPLES,
   type Cell, type CellShape,
 } from "@gutterpen/engine";
 
@@ -221,5 +222,58 @@ describe("page binding (cells stay inside the page margins)", () => {
     const b = shapeBounds(clampShapeToBox(poly, box));
     expect(b.x).toBe(64);          // pulled in from the left edge
     expect(b.y + b.h).toBe(2136);  // bottom pulled back to the margin
+  });
+});
+
+describe("segment-stamp repeat cells", () => {
+  const seg = (n = 9, wave = 0.3) => Array.from({ length: n }, (_, i) => ({
+    x: i * 10, y: Math.sin((i / (n - 1)) * Math.PI * 2) * wave * 100,
+  }));
+  it("unitProfile normalizes arc-length with x in [0,1], |y| <= 0.5", () => {
+    const p = unitProfile(seg());
+    expect(p.length).toBe(REPEAT_SAMPLES);
+    expect(p[0].x).toBe(0); expect(p[p.length - 1].x).toBe(1);
+    for (const q of p) { expect(q.x).toBeGreaterThanOrEqual(0); expect(q.x).toBeLessThanOrEqual(1); expect(Math.abs(q.y)).toBeLessThanOrEqual(0.5001); }
+  });
+  it("a straight segment gives a flat profile", () => {
+    const p = unitProfile([{ x: 0, y: 5 }, { x: 100, y: 5 }, { x: 200, y: 5 }]);
+    for (const q of p) expect(q.y).toBe(0);
+  });
+  it("rect: repeats tiles the profile across w (top) + mirrored bottom", () => {
+    const s = buildRepeatCell({ kind: "rect", segment: seg(), repeats: 4, w: 400, h: 300 });
+    expect(s.kind).toBe("freehand");
+    // 4 tiles x 48 samples top + same bottom
+    expect(s.points.length).toBe(2 * 4 * REPEAT_SAMPLES);
+    const b = shapeBounds(s);
+    expect(b.w).toBeLessThanOrEqual(400 + 1); // deviations stay within a tile
+    // x spans the full width across tiles
+    expect(Math.min(...s.points.map((p) => p.x))).toBeCloseTo(0, 6);
+  });
+  it("rect with repeats=1 and a flat segment is a plain rect-ish outline", () => {
+    const s = buildRepeatCell({ kind: "rect", segment: [{ x: 0, y: 0 }, { x: 50, y: 0 }], repeats: 1, w: 200, h: 100 });
+    const b = shapeBounds(s);
+    expect(Math.round(b.w)).toBe(200);
+    expect(Math.round(b.h)).toBe(100);
+  });
+  it("ellipse: closed loop around the center, repeats modulate the radius", () => {
+    const flat = buildRepeatCell({ kind: "ellipse", segment: [{ x: 0, y: 0 }, { x: 10, y: 0 }], repeats: 3, w: 300, h: 200 });
+    const b = shapeBounds(flat);
+    expect(Math.round(b.w)).toBe(300); expect(Math.round(b.h)).toBe(200);
+    const wavy = buildRepeatCell({ kind: "ellipse", segment: seg(), repeats: 3, w: 300, h: 200 });
+    const bw = shapeBounds(wavy);
+    expect(bw.w).toBeGreaterThan(300); // +/-15% radial modulation pokes out
+    expect(flat.points.length).toBe(wavy.points.length);
+  });
+  it("polygon: sides x repeats tiles along every edge", () => {
+    const s = buildRepeatCell({ kind: "polygon", segment: seg(), repeats: 2, sides: 6, w: 300, h: 300 });
+    expect(s.points.length).toBe(6 * 2 * REPEAT_SAMPLES);
+    const b = shapeBounds(s);
+    expect(b.w).toBeLessThanOrEqual(300 * 1.5);
+  });
+  it("out-of-range repeats/sides are clamped, garbage segments degrade to flat", () => {
+    const s = buildRepeatCell({ kind: "rect", segment: [], repeats: 99, w: -5, h: 0 });
+    expect(s.points.length).toBe(2 * 32 * REPEAT_SAMPLES); // repeats clamped to 32, w/h to 8
+    const poly = buildRepeatCell({ kind: "polygon", segment: [{ x: 1, y: 1 }], repeats: 0, sides: 1, w: 100, h: 100 });
+    expect(poly.points.length).toBe(3 * 1 * REPEAT_SAMPLES); // sides>=3, repeats>=1
   });
 });
