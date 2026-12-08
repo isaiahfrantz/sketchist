@@ -58,7 +58,7 @@ async function paintPageToCtx(
     raster: parts.pageRaster, cells: parts.cells, cellLayers: parts.cellLayers,
     topObjects: ed.objectsOf(pageId),
     clipPaint: true, borders: true,
-    cellGap: ed.book.meta.cellGap ?? 0,
+    cellGap: ed.cellGap,
     hairline: 1 / scale,
   });
 }

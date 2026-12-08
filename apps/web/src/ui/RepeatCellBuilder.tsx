@@ -44,7 +44,10 @@ export function RepeatCellBuilder({ editor, onClose, onCreated }: {
   useEffect(() => { void refreshTemplates(); }, [refreshTemplates]);
 
   // ---------- segment drawing window ----------
-  const CW = 260, CH = 120;
+  // 1.5× the original 260×120 window (user request 2026-12-08)
+  const CW = 390, CH = 180;
+  /** pen-down gate: moves without a pressed button must not draw (pen lift) */
+  const penDown = useRef(false);
   const drawCanvas = useCallback(() => {
     const c = canvasRef.current;
     if (!c) return;
@@ -160,9 +163,9 @@ export function RepeatCellBuilder({ editor, onClose, onCreated }: {
 
   return (
     <div className="modal-back" onClick={onClose}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label="Repeat cell builder"
-        onClick={(e) => e.stopPropagation()} style={{ maxWidth: 620 }}>
-        <h2>Repeat cell builder</h2>
+      <div className="modal" role="dialog" aria-modal="true" aria-label="Custom cell"
+        onClick={(e) => e.stopPropagation()} style={{ maxWidth: 760 }}>
+        <h2>Custom cell</h2>
         <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
           <div>
             <div style={{ color: "#7d8694", fontSize: 11, marginBottom: 4 }}>1 · Draw the segment</div>
@@ -170,14 +173,18 @@ export function RepeatCellBuilder({ editor, onClose, onCreated }: {
               style={{ width: CW, height: CH, borderRadius: 6, cursor: "crosshair", touchAction: "none", display: "block" }}
               onPointerDown={(e) => {
                 (e.target as HTMLCanvasElement).setPointerCapture(e.pointerId);
-                setDrawing([segPoint(e)]);
+                penDown.current = true;
+                // lift-and-press-again continues the segment; Clear starts over
+                if (!drawing.length) setDrawing([segPoint(e)]);
               }}
               onPointerMove={(e) => {
-                if (!drawing.length) return;
+                if (!penDown.current || !drawing.length) return;
                 const p = segPoint(e);
                 const last = drawing[drawing.length - 1];
                 if (Math.hypot(p.x - last.x, p.y - last.y) > 2) setDrawing([...drawing, p]);
               }}
+              onPointerUp={() => { penDown.current = false; }}
+              onPointerCancel={() => { penDown.current = false; }}
             />
             <button data-segment-clear style={{ marginTop: 6 }} onClick={() => setDrawing([])}>Clear segment</button>
           </div>

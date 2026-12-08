@@ -40,6 +40,8 @@ export async function runSpec({ url }) {
     await page.waitForSelector("#editor");
     await page.waitForFunction(() => !!window.__gpen);
     await page.evaluate(() => window.__gpen.viewReset());
+    // §6.33: library default gap is 10 (was 0), editable + remembered + resettable
+    check("default cell gap is 10", (await page.inputValue("[data-cell-gap]")) === "10");
     const cellCount = () => page.evaluate(() => window.__gpen.editor.cellsOf(window.__gpen.editor.activePageId).length);
 
     // ---------- 1. management buttons + tooltips on the drawings rows ----------
@@ -138,7 +140,7 @@ export async function runSpec({ url }) {
     // dark-pixel count along the column 8px left of the front cell's left edge
     const darkAt = (gap) => page.evaluate((g) => {
       const ed = window.__gpen.editor;
-      ed.book.meta.cellGap = g;
+      ed.cellGap = g;
       return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => {
         const canvas = document.getElementById("view");
         const dpr = window.devicePixelRatio || 1;
@@ -178,6 +180,40 @@ export async function runSpec({ url }) {
       window.__gpen.editor.cellsOf(window.__gpen.editor.activePageId).map((c) => c.id));
     check("send-to-back moves the cell to the back of the paint order",
       order[0] === "cell-front" && order[1] === "cell-back", JSON.stringify(order));
+
+    // ---------- 7. gap setting: remembered library-wide, resettable in config ----------
+    await page.fill("[data-cell-gap]", "4");
+    // alias the store: __gpen is a CanvasView hook and dies with the editor
+    await page.evaluate(() => { window.__store = window.__gpen.editor.store; });
+    // retry: the store write is async and OPFS createWritable truncates first
+    const readCells = () => page.evaluate(async () => {
+      for (let i = 0; i < 20; i++) {
+        const raw = await window.__store.read("settings/cells.json");
+        if (raw && raw.length) return JSON.parse(new TextDecoder().decode(raw));
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      return null;
+    });
+    const saved = await readCells();
+    check("gap edit persists to settings/cells.json", saved?.gap === 4, JSON.stringify(saved));
+    await page.evaluate(() => { location.hash = "/settings"; });
+    await page.waitForSelector("[data-cells-gap]");
+    check("config page shows the stored gap", (await page.inputValue("[data-cells-gap]")) === "4");
+    await page.click("[data-cells-gap-reset]");
+    // poll for the reset value: the old file is non-empty, so a single read
+    // would just race the write and return stale content
+    const saved2 = await page.evaluate(async () => {
+      let last = null;
+      for (let i = 0; i < 20; i++) {
+        const raw = await window.__store.read("settings/cells.json");
+        last = raw && raw.length ? JSON.parse(new TextDecoder().decode(raw)) : null;
+        if (last?.gap === 10) return last;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      return last;
+    });
+    check("config page resets gap to default 10",
+      saved2?.gap === 10 && (await page.inputValue("[data-cells-gap]")) === "10", JSON.stringify(saved2));
     await ctx.close();
   } finally {
     await browser.close();

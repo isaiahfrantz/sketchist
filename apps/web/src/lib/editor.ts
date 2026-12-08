@@ -13,6 +13,12 @@ import type { TopObject } from "@gutterpen/engine";
 
 export const PAGE_W = 1600, PAGE_H = 2200, TILE = 256;
 
+/** Default inter-cell gap in page px + its library-wide config path (§6.33):
+ *  0 = shared border; the value is remembered in settings/cells.json and
+ *  resettable from the configuration page. */
+export const DEFAULT_CELL_GAP = 10;
+export const CELLS_CONFIG = "settings/cells.json";
+
 export interface Surface {
   kind: "page" | "cell";
   pageId: string;
@@ -41,6 +47,8 @@ export class BookEditor {
   readonly surfaces = new Map<string, Surface>();
   activeDocId = "";
   mode: Mode = "draw";
+  /** effective inter-cell gap (library setting, loaded on mount; §6.33) */
+  cellGap = DEFAULT_CELL_GAP;
   /** selected cell in cells mode */
   selectedCellId: string | null = null;
   /** selected top object (balloon/text) in letter mode */

@@ -195,7 +195,7 @@ export function CanvasView({ editor, requestRerender }: Props) {
         letterMode: showCells && editor.mode === "letter",
         selection: editor.mode === "select" ? editor.selectionRect : null,
         cellOutline: outlineCell ? { cell: outlineCell } : undefined,
-        cellGap: editor.book.meta.cellGap ?? 0,
+        cellGap: editor.cellGap,
         hairline: 1 / view.scale,
       });
       raf = requestAnimationFrame(frame);

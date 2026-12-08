@@ -406,6 +406,35 @@ User request: "the app should be centered in the page with the controls wrapped 
   edge tab slides the panel open; close slides back) and the override
   section repointed from modal selectors to `data-open` transitions.
 
+### 6.33 Custom cell rename, gap default 10 + config, bigger builder, pen lift (2026-12-08)
+
+- **User requests**: rename "Repeat cell builder" → **Custom cell**; default
+  cell overlap gap **10** instead of 0, remembered and resettable in the
+  configuration page; the builder's segment drawing area **1.5× larger** both
+  ways; and pen-lift in segment drawing ("once you click to draw, it doesn't
+  stop drawing when you unclick").
+- **Rename**: palette button "◫ Custom cell…", builder modal title/aria-label
+  "Custom cell", add-cell popup hint updated. (`data-repeat-cell` / component
+  names unchanged — selectors stay stable.)
+- **Gap as a library setting**: `DEFAULT_CELL_GAP = 10` and
+  `CELLS_CONFIG = "settings/cells.json"` in `lib/editor.ts`; `BookEditor`
+  carries the effective `cellGap` (loaded on mount, exported to the renderer
+  and the page exporter). The palette input and a new **Cells** section on
+  `#/settings` both edit and persist the single library-wide value; the
+  settings section has **Reset to 10**. `book.meta.cellGap` is gone (it was
+  per-book and defaulted to 0).
+- **Builder window**: segment canvas 260×120 → **390×180** (1.5×), modal
+  widened to fit. HiDPI rule honoured (CSS size + dpr backing store).
+- **Pen lift**: the segment canvas added points on *every* pointermove once a
+  stroke existed — releasing the button never stopped it. A `penDown` ref now
+  gates `onPointerMove` (plus `onPointerUp`/`onPointerCancel`), so a stroke
+  only draws while the button/pen is down; pressing again **continues** the
+  segment (Clear starts over).
+- **Lock-in**: `e2e/repeat-cell.mjs` +1 (button-less moves don't draw);
+  `e2e/cells-manage.mjs` +4 (default 10 in the palette; edit persists to
+  settings/cells.json; config page shows the stored value; config reset
+  returns 10).
+
 ---
 
 ## 7. Testing & quality (kept current per AGENTS.md)
@@ -495,3 +524,4 @@ Recorded device traces from the iPad (M6) get committed as regression fixtures.
 - 2026-12-08 (sidebar tool accordion + slim view bar) — user request: "move the tool buttons from the bottom to a collapsable accordion panel at the bottom of the left page/cell bar; only the undo/redo and fit stuff should be at the bottom of the drawing area." The old bottom `Toolbar` split in two: **`ToolPalette`** (mode buttons Draw/Cells/Repeat/Letter/Select, cell-view "Back to page", the tool buttons, stamp picker/＋Stamp…/Packs…/⚙ Tool options…, LetterControls, select/cell hint text, and the selected-cell border controls) now renders inside `<details id="tools-accordion" open>` pinned to the **bottom of the `#side` sidebar** — native `<details>` like the topbar overflow menu (keyboard-accessible, zero state machinery, open by default so every existing e2e selector/click keeps working); **`Toolbar`** slimmed to Undo/Redo + separator + ViewControls (Fit W/H, zoom ±, percent). `#side` became a flex column: scrollable `#side-list` (pages + drawings) above, accordion `flex:none; max-height:48%` with its own scroll below; coarse-pointer summary gets a 44px target. Locked by `e2e/layout.mjs` +4 (accordion placement/default-open, slim bar contents, collapse hides tools, re-open). See §6.30.
 - 2026-12-08 (cell management + touch designer gestures + gap/intersection) — user report: "unable to manage cells on the page … all cells should be selectable objects so they can be moved and resized, currently I can't move any of them" + configurable inter-cell space (0 = shared border) + intersection behaviour (choose front; behind clips; line follows the front curve with the gap). Root cause of "can't move": the touch branch of CanvasView's `onDown` returned early into pan/pinch for **every** touch pointer — the cell hit-test/drag path was mouse/pen-only, so on the tablets the user tests with, a finger on a cell panned the view instead of moving it. Fix: the designer interaction is now pointer-type agnostic (`beginCellsInteraction` / `applyCellDrag` / `finishCellDrag` shared by both paths; a second finger commits an in-flight drag before pinching). Management UI: drawings-menu rows carry −/⧉ (cells) and ＋ (page → shape-picker popup with stock shapes, custom-template dropdown, create-custom link); all undoable via `commitVector`. Gap/intersection: engine `offsetPolygon` (round-join outward offset, winding-independent) + `paintPage` per-layer evenodd exclusion clips against in-front cells offset by `book.meta.cellGap`, plus a hairline stroke of the offset outline as the gap line (gap 0 ⇒ shared border); z-order = cells array order with ⤒/⤓ palette buttons. Rollout caught a compositor crash mid-feature (`f.shape` on `{cell, raster}` layer wrappers instead of `f.cell.shape` — the rAF loop died to a blank canvas with no visible error; the pixel check plus a `pageerror` capture in `e2e/debug-gap.mjs` pinned it in minutes). Page raster keeps the union clip (gap clipping covers cell canvases only — logged limitation). See §6.31 + `e2e/cells-manage.mjs`.
 - 2026-12-08 (icon tool grid + slide-out tool-options panel) — user request: GIMP-style square picture buttons instead of worded tool buttons, plus a slide-out vertical right panel with the current tool's settings. `ToolIcon` renders per-tool SVG silhouettes (droplet fallback for pack tools) in a wrapping `.tool-grid` of square buttons (34px / 44px coarse) with title/aria-label/aria-pressed; the ⚙ modal became `ToolOptionsPanel`, docked to the drawing area's right edge and sliding via transform (canvas never reflows; ⚙ edge tab + ✕ toggle; closed state `inert` so its controls leave the tab order). Same persisted `tools/overrides.json` mechanism, now live-editing while drawing. m3 repointed from modal selectors to `data-open` transitions +3 checks. See §6.32.
+- 2026-12-08 (Custom cell rename + gap default 10 + builder size + pen lift) — four user asks in one pass. "Repeat cell builder" → **Custom cell** in every user-facing label (selectors unchanged). The inter-cell gap moves from a per-book `book.meta.cellGap` (default 0) to a **library-wide setting** (`settings/cells.json`, `DEFAULT_CELL_GAP = 10`) carried on `BookEditor` and read by the renderer + exporter; edited from the palette and a new **Cells** section on `#/settings` with **Reset to 10** — "remember the value you ask for and be resetable in the configuration page". Builder segment canvas 260×120 → 390×180 (1.5×, modal widened). Pen-lift bug: the segment canvas appended points on every pointermove once a stroke existed, so drawing never stopped on release — a `penDown` ref now gates moves (up/cancel clear it) and pressing again continues the segment. e2e: repeat-cell +1, cells-manage +4 (two races fixed along the way: OPFS createWritable truncates before writing so reads retry on empty buffers, and `__gpen` dies with the editor so the settings-page check aliases the store first). See §6.33.

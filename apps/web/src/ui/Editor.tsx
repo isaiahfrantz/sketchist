@@ -9,7 +9,7 @@ import {
   type CellShape, type CellTemplate, type Pt,
 } from "@gutterpen/engine";
 import { clipboard, copySelection, pasteRasterAt, pasteObjects } from "../lib/clipboard";
-import { PAGE_W, PAGE_H, pageLabel, type BookEditor } from "../lib/editor";
+import { PAGE_W, PAGE_H, pageLabel, DEFAULT_CELL_GAP, CELLS_CONFIG, type BookEditor } from "../lib/editor";
 import {
   exportPagePngBytes, exportBookCbzBytes, exportBookPdfBytes, exportBookWebtoonBytes,
   downloadBytes, safeFileName,
@@ -244,6 +244,11 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
     void readJson<Record<string, Partial<ToolSpec>>>(editor.store, "tools/overrides.json")
       .then((o) => setToolOverrides(o ?? {}));
   }, [editor]);
+  // library-wide cell gap (§6.33): remembered in settings/cells.json
+  useEffect(() => {
+    void readJson<{ gap?: number }>(editor.store, CELLS_CONFIG)
+      .then((c) => { editor.cellGap = c?.gap ?? DEFAULT_CELL_GAP; bump(); });
+  }, [editor, bump]);
   const saveOverrides = (next: Record<string, Partial<ToolSpec>>) => {
     setToolOverrides(next);
     void writeJson(editor.store, "tools/overrides.json", next);
@@ -753,7 +758,7 @@ function ToolPalette({ editor, tool, pickTool, bump, cells, tools, userStamps, u
         <>
           <button className={editor.mode === "draw" ? "active" : ""} onClick={() => { editor.mode = "draw"; bump(); }}>✏️ Draw</button>
           <button className={editor.mode === "cells" ? "active" : ""} onClick={() => { editor.mode = "cells"; bump(); }}>▦ Cells</button>
-          <button data-repeat-cell onClick={() => { editor.mode = "cells"; bump(); onOpenRepeat(); }}>◫ Repeat cell…</button>
+          <button data-repeat-cell onClick={() => { editor.mode = "cells"; bump(); onOpenRepeat(); }}>◫ Custom cell…</button>
           <button className={editor.mode === "letter" ? "active" : ""} data-letter-mode onClick={() => { editor.mode = "letter"; bump(); }}>💬 Letter</button>
           <button className={editor.mode === "select" ? "active" : ""} data-select-mode onClick={() => { editor.mode = "select"; bump(); }}>▭ Select</button>
           <span className="sep" />
@@ -767,10 +772,12 @@ function ToolPalette({ editor, tool, pickTool, bump, cells, tools, userStamps, u
             disabled={!selected} onClick={() => { reorderCell(editor, -1); bump(); }}>⤓ Back</button>
           <label>gap
             <input type="number" data-cell-gap min={0} max={32}
-              value={editor.book.meta.cellGap ?? 0}
+              value={editor.cellGap}
               onChange={(e) => {
-                editor.book.meta.cellGap = Math.max(0, Math.min(32, Number(e.target.value) || 0));
-                void editor.saveBook(); bump();
+                const v = Math.max(0, Math.min(32, Number(e.target.value) || 0));
+                editor.cellGap = v;
+                void writeJson(editor.store, CELLS_CONFIG, { gap: v });
+                bump();
               }} />
           </label>
         </span>
@@ -973,7 +980,7 @@ function AddCellModal({ editor, pageId, onClose, onCreated, onOpenBuilder }: {
             }}>Add</button>
         </div>
         <div className="row spread">
-          <span className="sub">New custom shape? Build it in the repeat-cell builder.</span>
+          <span className="sub">New custom shape? Open the Custom cell builder.</span>
           <button data-add-custom-new onClick={onOpenBuilder}>Create custom…</button>
         </div>
       </div>

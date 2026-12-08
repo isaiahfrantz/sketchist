@@ -7,6 +7,7 @@
  */
 import { useEffect, useState } from "react";
 import { registry, readJson, writeJson, type PageStore } from "@gutterpen/engine";
+import { DEFAULT_CELL_GAP, CELLS_CONFIG } from "../lib/editor";
 import {
   DEFAULT_SHORTCUTS, toolShortcutDefs, effectiveMap, normalizeEvent, comboConflicts, formatCombo,
   type ShortcutDef, type ShortcutMap,
@@ -16,10 +17,21 @@ export function SettingsPage({ store, onBack }: { store: PageStore; onBack(): vo
   const [overrides, setOverrides] = useState<ShortcutMap>({});
   const [capturing, setCapturing] = useState<string | null>(null);
   const [conflict, setConflict] = useState("");
+  const [cellGap, setCellGap] = useState(DEFAULT_CELL_GAP);
   const defs: ShortcutDef[] = [
     ...DEFAULT_SHORTCUTS,
     ...toolShortcutDefs(registry.list().map((t) => t.name)),
   ];
+
+  // library-wide cell gap (§6.33)
+  useEffect(() => {
+    let dead = false;
+    void readJson<{ gap?: number }>(store, CELLS_CONFIG)
+      .then((c) => { if (!dead && c?.gap !== undefined) setCellGap(c.gap); })
+      .catch(() => { /* no setting saved yet */ });
+    return () => { dead = true; };
+  }, [store]);
+  const persistGap = (v: number) => void writeJson(store, CELLS_CONFIG, { gap: v });
 
   useEffect(() => {
     let dead = false;
@@ -65,6 +77,23 @@ export function SettingsPage({ store, onBack }: { store: PageStore; onBack(): vo
         <button style={{ marginLeft: 10 }} onClick={onBack}>← Library</button>
       </div>
       {conflict && <div className="sub" data-sc-conflict style={{ color: "#e08484" }}>{conflict}</div>}
+      <div style={{ marginBottom: 18 }}>
+        <h3 style={{ margin: "0 0 6px", fontSize: 12, color: "#7d8694", textTransform: "uppercase", letterSpacing: ".06em" }}>Cells</h3>
+        <div className="sc-row">
+          <span className="sc-label">cell gap (page px)</span>
+          <input type="number" data-cells-gap min={0} max={32} value={cellGap}
+            onChange={(e) => {
+              const v = Math.max(0, Math.min(32, Number(e.target.value) || 0));
+              setCellGap(v); persistGap(v);
+            }} />
+          <button data-cells-gap-reset title={`Reset cell gap to default (${DEFAULT_CELL_GAP})`}
+            onClick={() => { setCellGap(DEFAULT_CELL_GAP); persistGap(DEFAULT_CELL_GAP); }}>
+            Reset to {DEFAULT_CELL_GAP}
+          </button>
+        </div>
+        <div className="sub">Space kept between overlapping cells — 0 = shared border.
+          Remembered library-wide; also editable in the editor's tool palette.</div>
+      </div>
       {groups.map((g) => (
         <div key={g} style={{ marginBottom: 18 }}>
           <h3 style={{ margin: "0 0 6px", fontSize: 12, color: "#7d8694", textTransform: "uppercase", letterSpacing: ".06em" }}>{g}</h3>

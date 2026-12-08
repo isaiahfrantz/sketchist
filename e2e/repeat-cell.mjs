@@ -55,6 +55,10 @@ export async function runSpec({ url }) {
     check("create disabled before drawing", await page.isDisabled("[data-create-cell]"));
 
     const segBox = await (await page.$("[data-segment-canvas]")).boundingBox();
+    // pen lift (§6.33): moves without a pressed button must not draw
+    await page.mouse.move(segBox.x + 20, segBox.y + 20);
+    await page.mouse.move(segBox.x + 120, segBox.y + 90);
+    check("button-less moves don't draw (pen lift)", await page.isDisabled("[data-create-cell]"));
     const pts = [[10, 60], [50, 30], [90, 70], [130, 30], [170, 70], [210, 40], [240, 60]];
     const drawSeg = async () => {
       await page.mouse.move(segBox.x + pts[0][0], segBox.y + pts[0][1]);
