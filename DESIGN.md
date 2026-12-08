@@ -113,6 +113,7 @@ Library (bookshelf)
 - **Clipping**: drawings under a cell are clipped to it by default (setting, on by default, per cell).
 - **Cell designer**:
   - Create on a blank page or select an existing cell (template page or in-progress page) → edit only in cell-edit mode.
+  - **Page-bound**: cells live inside the page content area — the page inset by a 4% margin (`PAGE_MARGIN_FRAC`, engine `pageContentBounds`/`clampShapeToBox`/`clampPointToBox`). Move drags translate the cell but stop at the margins; resize corners and vertex drags clamp to the content box; freehand cells drawn in the margin band get pulled back to it. Stock templates already sit inside the box (unit-tested). Bleed/full-bleed panels are a future page-preset concern (§10.10), not the default.
   - **Shape**: rectangle, oval, circle, polygon set (triangle/hex/…), **freehand** path, and **point-editable** shapes — every vertex draggable, with add/remove vertex and straight↔curve (bezier handles) per vertex.
   - **Border line styles**: solid, weight variants, **calligraphy** (angle nib), **lightning-bolt / jagged / rope / sketchy** generated styles; line color, width, dash; per-edge widths later.
 - Cells can be added **over existing drawings** (clip on by default) or drawn around (templates).

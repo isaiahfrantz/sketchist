@@ -402,10 +402,49 @@ export async function runSpec({ url }) {
       Math.abs(tR.rotation - (t3.rotation + Math.PI / 2)) < 0.15 && Math.abs(tR.scale - t3.scale) < 0.01,
       `${JSON.stringify(tR)} vs Δ+π/2 from ${JSON.stringify(t3)}`);
 
+    // ---------- 8b. page binding: cells can't be dragged off the page ----------
+    await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      ed.mode = "cells";
+      // known shape: 400x400 rect at (200,200)
+      const cells = ed.cellsOf(ed.activePageId);
+      cells[0] = { ...cells[0], shape: { kind: "rect", points: [{ x: 200, y: 200 }, { x: 600, y: 600 }] } };
+      ed.setCells(ed.activePageId, cells);
+      ed.selectedCellId = cells[0].id;
+    });
+    // drag the cell body far past the bottom-right of the page
+    await dragMouse([S(400, 400), S(1500, 1500), S(3000, 3000)]);
+    const bound = await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const c = ed.cellsOf(ed.activePageId)[0];
+      const xs = c.shape.points.map((p) => p.x), ys = c.shape.points.map((p) => p.y);
+      return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+    });
+    // content box is 64..1536 x 64..2136 (4% margin on 1600x2200)
+    check("cell dragged off the page is clamped to the content area",
+      Math.abs(bound.x1 - 1536) < 1 && Math.abs(bound.y1 - 2136) < 1 &&
+      bound.x0 >= 63.99 && bound.y0 >= 63.99,
+      JSON.stringify(bound));
+    // freehand a new cell entirely inside the top margin band (page y < 64):
+    // every point must be pulled back to the margin line
+    await dragMouse([
+      S(500, 30), S(540, 30), S(580, 30), S(620, 30), S(660, 30),
+      S(700, 30), S(740, 30), S(780, 30), S(820, 30), S(860, 30), S(900, 30),
+    ]);
+    const marginCell = await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const cells = ed.cellsOf(ed.activePageId);
+      const c = cells[cells.length - 1];
+      return { count: cells.length, minY: Math.min(...c.shape.points.map((p) => p.y)) };
+    });
+    check("freehand cell drawn in the margin is clamped inside the content area",
+      marginCell.count === 3 && marginCell.minY >= 63.99,
+      JSON.stringify(marginCell));
+
     // ---------- 9. drawings menu lists pages + cell canvases ----------
     const drawings = await page.evaluate(() =>
       [...document.querySelectorAll("#drawings button")].map((b) => b.textContent));
-    check("drawings menu lists page + 2 cell canvases", drawings.length === 3, JSON.stringify(drawings));
+    check("drawings menu lists page + 3 cell canvases", drawings.length === 4, JSON.stringify(drawings));
     const cellEntry = drawings.findIndex((d) => d.includes("cell"));
     if (cellEntry >= 0) {
       await page.evaluate((i) => document.querySelectorAll("#drawings button")[i].click(), cellEntry);

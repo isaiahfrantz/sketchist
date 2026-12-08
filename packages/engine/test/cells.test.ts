@@ -3,6 +3,7 @@ import {
   shapePolygon, pointInPolygon, pointInShape, shapeBounds, canvasToPage, pageToCanvas,
   nearestPointOnPolygon, withMovedVertex, borderPolylines, rotateCellView, TEMPLATES, getTemplate,
   defaultBorder, identityTransform, makeCell, newCellId,
+  pageContentBounds, clampPointToBox, clampShapeToBox, PAGE_MARGIN_FRAC,
   LibraryStore, MemoryStore, pageDocId,
   type Cell, type CellShape,
 } from "@gutterpen/engine";
@@ -168,5 +169,57 @@ describe("LibraryStore", () => {
   });
   it("pageDocId namespaces per book", () => {
     expect(pageDocId("b1", "p2")).toBe("b1--p2");
+  });
+});
+
+describe("page binding (cells stay inside the page margins)", () => {
+  // 1600x2200 page, 4% margin -> 64px inset
+  const box = pageContentBounds(1600, 2200);
+  it("content box is the page inset by the margin fraction", () => {
+    expect(PAGE_MARGIN_FRAC).toBe(0.04);
+    expect(box).toEqual({ x: 64, y: 64, w: 1472, h: 2072 });
+  });
+  it("stock template cells are already page-bound", () => {
+    for (const t of TEMPLATES) {
+      for (const c of t.make(1600, 2200)) {
+        const b = shapeBounds(c.shape);
+        expect(b.x).toBeGreaterThanOrEqual(box.x - 0.01);
+        expect(b.y).toBeGreaterThanOrEqual(box.y - 0.01);
+        expect(b.x + b.w).toBeLessThanOrEqual(box.x + box.w + 0.01);
+        expect(b.y + b.h).toBeLessThanOrEqual(box.y + box.h + 0.01);
+      }
+    }
+  });
+  it("clampPointToBox pins points into the box", () => {
+    expect(clampPointToBox({ x: -50, y: 5000 }, box)).toEqual({ x: 64, y: 2136 });
+    expect(clampPointToBox({ x: 400, y: 400 }, box)).toEqual({ x: 400, y: 400 });
+  });
+  it("clampShapeToBox translates an off-page shape fully inside", () => {
+    const r = rect(-100, -100, 100, 100); // mostly off the top-left
+    const clamped = clampShapeToBox(r, box);
+    const b = shapeBounds(clamped);
+    expect(b.x).toBe(64); expect(b.y).toBe(64);
+    expect(b.w).toBe(200); expect(b.h).toBe(200); // shape size preserved
+  });
+  it("clampShapeToBox pulls an over-right/bottom shape back", () => {
+    const r = rect(1400, 2000, 1700, 2400);
+    const b = shapeBounds(clampShapeToBox(r, box));
+    expect(b.x + b.w).toBe(1536); // 64 + 1472
+    expect(b.y + b.h).toBe(2136); // 64 + 2072
+  });
+  it("clampShapeToBox leaves an inside shape untouched (identity)", () => {
+    const r = rect(200, 200, 600, 800);
+    expect(clampShapeToBox(r, box)).toBe(r); // same reference: no allocation
+  });
+  it("clampShapeToBox pins oversized shapes to the box origin", () => {
+    const r = rect(0, 0, 3000, 3000); // bigger than the content box
+    const b = shapeBounds(clampShapeToBox(r, box));
+    expect(b.x).toBe(64); expect(b.y).toBe(64);
+  });
+  it("clamp works for freehand/polygon vertex lists too", () => {
+    const poly: CellShape = { kind: "freehand", points: [{ x: -10, y: 1900 }, { x: 50, y: 2300 }, { x: 90, y: 2000 }] };
+    const b = shapeBounds(clampShapeToBox(poly, box));
+    expect(b.x).toBe(64);          // pulled in from the left edge
+    expect(b.y + b.h).toBe(2136);  // bottom pulled back to the margin
   });
 });

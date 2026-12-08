@@ -13,6 +13,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   shapeBounds, withMovedVertex, withResizedBox, pointInShape, newCellId, makeCell,
   cellDocId, PagePersistence, pageToCanvas, rotateCellView, wrapText,
+  pageContentBounds, clampPointToBox, clampShapeToBox,
   type Cell, type CellTransform, type StylusSample, type TopObject,
 } from "@gutterpen/engine";
 import { PAGE_W, PAGE_H, type BookEditor } from "../lib/editor";
@@ -71,6 +72,8 @@ export function CanvasView({ editor, requestRerender }: Props) {
     const canvas = canvasRef.current!, wrap = wrapRef.current!;
     const ctx = canvas.getContext("2d")!;
     const view: ViewTransform = { scale: 0.35, ox: 20, oy: 20 };
+    // cells are page-bound: all cell gestures clamp to the page content area
+    const contentBox = pageContentBounds(PAGE_W, PAGE_H);
     let dpr = 1;
     let raf = 0;
     let running = true;
@@ -395,8 +398,8 @@ export function CanvasView({ editor, requestRerender }: Props) {
         requestRerender();
         return;
       }
-      // empty spot: start a new freehand cell
-      cellDrag = { kind: "newfreehand", points: [p] };
+      // empty spot: start a new freehand cell (points clamped to the page)
+      cellDrag = { kind: "newfreehand", points: [clampPointToBox(p, contentBox)] };
       requestRerender();
     };
 
@@ -508,18 +511,21 @@ export function CanvasView({ editor, requestRerender }: Props) {
       const idx = cells.findIndex((c) => c.id === dragCellId);
       if (cellDrag.kind === "move" && idx >= 0) {
         const dx = p.x - cellDrag.start.x, dy = p.y - cellDrag.start.y;
-        cells[idx] = { ...cells[idx], shape: { ...cellDrag.orig, points: cellDrag.orig.points.map((q) => ({ x: q.x + dx, y: q.y + dy })) } };
+        // page-bound: the shape translates but never leaves the content area
+        const moved: Cell["shape"] = { ...cellDrag.orig, points: cellDrag.orig.points.map((q) => ({ x: q.x + dx, y: q.y + dy })) };
+        cells[idx] = { ...cells[idx], shape: clampShapeToBox(moved, contentBox) };
         editor.setCells(s.pageId, cells);
       } else if ((cellDrag.kind === "resize") && idx >= 0) {
         const cell = cells[idx];
-        cells[idx] = { ...cell, shape: withResizedBox(cell.shape, cellDrag.anchor, p) };
+        // page-bound: resize stops at the margins (both corners clamped)
+        cells[idx] = { ...cell, shape: withResizedBox(cell.shape, clampPointToBox(cellDrag.anchor, contentBox), clampPointToBox(p, contentBox)) };
         editor.setCells(s.pageId, cells);
       } else if (cellDrag.kind === "vertex" && idx >= 0) {
-        cells[idx] = { ...cells[idx], shape: withMovedVertex(cells[idx].shape, cellDrag.index, p) };
+        cells[idx] = { ...cells[idx], shape: withMovedVertex(cells[idx].shape, cellDrag.index, clampPointToBox(p, contentBox)) };
         editor.setCells(s.pageId, cells);
       } else if (cellDrag.kind === "newfreehand") {
         const last = cellDrag.points[cellDrag.points.length - 1];
-        if (Math.hypot(p.x - last.x, p.y - last.y) > 6 / view.scale) cellDrag.points.push(p);
+        if (Math.hypot(p.x - last.x, p.y - last.y) > 6 / view.scale) cellDrag.points.push(clampPointToBox(p, contentBox));
       }
     };
 

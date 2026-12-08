@@ -117,6 +117,50 @@ export function withResizedBox(shape: CellShape, a: Pt, b: Pt): CellShape {
   return { ...shape, points: [a, b] };
 }
 
+// ---------- page binding (cells stay inside the page margins) ----------
+
+/** Content margin as a fraction of min(pageW, pageH). 4% (64px on the stock
+    1600×2200 page) — the tightest margin any stock template uses, so every
+    template cell is page-bound out of the box. */
+export const PAGE_MARGIN_FRAC = 0.04;
+
+export interface Box { x: number; y: number; w: number; h: number }
+
+/** The area cells may occupy: the page inset by PAGE_MARGIN_FRAC on each side. */
+export function pageContentBounds(pageW: number, pageH: number, marginFrac = PAGE_MARGIN_FRAC): Box {
+  const m = Math.round(marginFrac * Math.min(pageW, pageH));
+  return { x: m, y: m, w: pageW - 2 * m, h: pageH - 2 * m };
+}
+
+/**
+ * Clamp a point into a box (vertex drags, resize handles, freehand points).
+ */
+export function clampPointToBox(p: Pt, box: Box): Pt {
+  return {
+    x: Math.min(Math.max(p.x, box.x), box.x + box.w),
+    y: Math.min(Math.max(p.y, box.y), box.y + box.h),
+  };
+}
+
+/**
+ * Keep a cell shape page-bound: translate it so its bounding box lies fully
+ * inside `box`. A shape larger than the box is pinned to the box origin
+ * (it overflows on the far sides — nothing to translate into). Cells are
+ * never draggable off the page (user request 2026-12-08; DESIGN §3.1).
+ */
+export function clampShapeToBox(shape: CellShape, box: Box): CellShape {
+  const b = shapeBounds(shape);
+  let dx = 0, dy = 0;
+  if (b.w > box.w) dx = box.x - b.x;
+  else if (b.x < box.x) dx = box.x - b.x;
+  else if (b.x + b.w > box.x + box.w) dx = box.x + box.w - (b.x + b.w);
+  if (b.h > box.h) dy = box.y - b.y;
+  else if (b.y < box.y) dy = box.y - b.y;
+  else if (b.y + b.h > box.y + box.h) dy = box.y + box.h - (b.y + b.h);
+  if (!dx && !dy) return shape;
+  return { ...shape, points: shape.points.map((p) => ({ x: p.x + dx, y: p.y + dy })) };
+}
+
 /**
  * Fill the pixels covered by `shape` into an RGBA buffer (row-major, w*h*4).
  * Edge pixels (center within `edgeTol` px of the outline) get partial alpha so
