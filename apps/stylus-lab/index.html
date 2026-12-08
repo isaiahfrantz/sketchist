@@ -12,8 +12,10 @@
   h1 { font-size:15px; margin:0 0 2px; color:#fff; }
   h2 { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:#7d8694; margin:16px 0 6px; }
   .sub { color:#7d8694; margin-bottom:10px; }
-  #wrap { flex:1; position:relative; }
-  canvas { position:absolute; inset:0; touch-action:none; }
+  #wrap { flex:1; position:relative; overflow:hidden; }
+  /* explicit CSS size: canvases are replaced elements — inset:0 alone would use
+     the intrinsic (attribute) size = clientSize×dpr, overflowing on HiDPI. */
+  canvas { position:absolute; inset:0; width:100%; height:100%; display:block; touch-action:none; }
   #overlay { pointer-events:none; }
   .cap { display:flex; justify-content:space-between; padding:2px 0; }
   .yes { color:#5dd879; } .no { color:#e0645c; } .warn { color:#e3b341; }

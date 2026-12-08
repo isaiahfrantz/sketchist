@@ -125,6 +125,44 @@ export async function runSpec({ url }) {
       getComputedStyle(document.querySelector(".book .del")).opacity);
     check("shelf (touch): book delete always visible (no hover needed)", delOpacity === "1",
       `opacity=${delOpacity}`);
+
+    // ---------- 7. HiDPI (dpr=2): canvas must fit its wrap, toolbar reachable ----------
+    // Regression: canvas attribute size = clientSize×dpr; without explicit CSS
+    // width/height the replaced element used the intrinsic size and overflowed
+    // the wrap, painting over the bottom toolbar on scaled displays.
+    const hidpiCtx = await browser.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2 });
+    const hp = await hidpiCtx.newPage();
+    await hp.goto(url);
+    await hp.waitForSelector("#shelf h1");
+    await hp.click(".newbook");
+    await hp.fill(".modal input[type=text]", "HiDPI");
+    await hp.click('[data-template="single"]');
+    await hp.click("[data-create]");
+    await hp.waitForSelector("#editor");
+    await hp.waitForFunction(() => !!window.__gpen);
+    const hidpi = await hp.evaluate(() => {
+      const view = document.getElementById("view").getBoundingClientRect();
+      const wrap = document.getElementById("canvasWrap").getBoundingClientRect();
+      const toolbar = document.getElementById("toolbar").getBoundingClientRect();
+      // hit-test the center of a visible toolbar button: the canvas must NOT
+      // be on top. (Undo can be past the horizontal scroll edge at 1280px —
+      // the bar scrolls by design — so use the always-visible pen tool.)
+      const undo = document.querySelector('[data-tool="core.pen"]');
+      const ub = undo.getBoundingClientRect();
+      const top = document.elementFromPoint(ub.left + ub.width / 2, ub.top + ub.height / 2);
+      return {
+        dpr: devicePixelRatio,
+        viewW: Math.round(view.width), wrapW: Math.round(wrap.width),
+        viewBottom: Math.round(view.bottom), toolbarTop: Math.round(toolbar.top),
+        undoHit: undo === top || undo.contains(top),
+      };
+    });
+    check("hidpi (dpr=2): canvas CSS size fits its wrap (no toolbar overlap)",
+      hidpi.dpr === 2 && hidpi.viewW <= hidpi.wrapW && hidpi.viewBottom <= hidpi.toolbarTop + 1,
+      JSON.stringify(hidpi));
+    check("hidpi (dpr=2): a toolbar button is the top element at its center (canvas not covering)",
+      hidpi.undoHit, JSON.stringify(hidpi));
+    await hidpiCtx.close();
   } finally {
     await browser.close();
   }
