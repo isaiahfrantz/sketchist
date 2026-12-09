@@ -35,6 +35,21 @@ export function effectiveRotation(): Rotation {
   return coarsePointer() && portraitNow() ? 90 : 0;
 }
 
+/** BUG-01: canvas-local CSS coords for a client point. Under the 90°
+ *  `#root.rotated` transform getBoundingClientRect() returns the axis-aligned
+ *  viewport box while the canvas's local +X points down (+clientY) and +Y
+ *  points left (−clientX), origin at the rect's top-right corner. Every
+ *  canvas that lives inside #root (main view AND modals) must route through
+ *  here — raw `clientX - rect.left` draws 90° sideways on portrait tablets. */
+export function canvasLocalPoint(
+  canvas: HTMLCanvasElement, clientX: number, clientY: number,
+): { x: number; y: number } {
+  const rect = canvas.getBoundingClientRect();
+  return effectiveRotation() === 90
+    ? { x: clientY - rect.top, y: rect.right - clientX }
+    : { x: clientX - rect.left, y: clientY - rect.top };
+}
+
 function apply() {
   const r = effectiveRotation();
   document.getElementById("root")?.classList.toggle("rotated", r === 90);

@@ -1,12 +1,5 @@
-/**
- * RepeatCellBuilder (DESIGN §3.1 segment-stamp builder): draw ONE segment in
- * a small window, pick a shape (rect / ellipse / polygon), set how many times
- * the segment repeats (tiles per edge for rect/polygon, curve repeats around
- * for ellipse/circle), and stamp it onto the page as a real cell. Recipes can
- * be saved to / reloaded from the custom cell-template library
- * (engine CellTemplateStore, library-wide like user templates).
- */
 import { useCallback, useEffect, useRef, useState } from "react";
+import { canvasLocalPoint } from "../lib/orientation";
 import {
   buildRepeatCell, newCellId, makeCell, clampShapeToBox, pageContentBounds,
   shapeBounds, fitShapeToBox,
@@ -90,10 +83,11 @@ export function RepeatCellBuilder({ editor, onClose, onCreated, replaceCellId = 
   useEffect(drawCanvas, [drawCanvas]);
 
   const segPoint = (e: React.PointerEvent): Pt => {
-    const r = canvasRef.current!.getBoundingClientRect();
+    // BUG-01: modals rotate with the app — use the shared rotated-coord helper
+    const l = canvasLocalPoint(canvasRef.current!, e.clientX, e.clientY);
     return {
-      x: Math.max(0, Math.min(CW, e.clientX - r.left)),
-      y: Math.max(0, Math.min(CH, e.clientY - r.top)),
+      x: Math.max(0, Math.min(CW, l.x)),
+      y: Math.max(0, Math.min(CH, l.y)),
     };
   };
 

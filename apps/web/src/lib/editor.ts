@@ -270,8 +270,21 @@ export class BookEditor {
     return s;
   }
 
+  private inFlightSurfaces = new Map<string, Promise<void>>();
+
   private async ensureSurface(docId: string, pageIdHint?: string, cellIdHint?: string) {
     if (this.surfaces.has(docId)) return;
+    // BUG-19.3: two concurrent calls (openPage + openCellCanvas racing) share
+    // one load instead of overwriting each other's surface entry
+    const inflight = this.inFlightSurfaces.get(docId);
+    if (inflight) return inflight;
+    const p = this.loadSurface(docId, pageIdHint, cellIdHint)
+      .finally(() => { this.inFlightSurfaces.delete(docId); });
+    this.inFlightSurfaces.set(docId, p);
+    return p;
+  }
+
+  private async loadSurface(docId: string, pageIdHint?: string, cellIdHint?: string) {
     const isCell = docId.split("--").length === 3;
     const parts = docId.split("--");
     const pageId = pageIdHint ?? parts[1];
@@ -351,6 +364,16 @@ export class BookEditor {
     await new LibraryStore(this.store).saveBook(this.book);
   }
   async saveAll() {
+    // BUG-16: flush in-progress strokes and any undrained dirty tiles first —
+    // saveNow() alone skips tiles recorded in dirtyByDoc but not yet blitted
+    for (const s of this.surfaces.values()) {
+      s.page.endStroke();
+      const keys = this.dirtyByDoc.get(s.docId);
+      if (keys?.size) {
+        s.persist.markDirty([...keys]);
+        this.dirtyByDoc.delete(s.docId);
+      }
+    }
     for (const s of this.surfaces.values()) await s.persist.saveNow();
     await this.saveBook();
   }

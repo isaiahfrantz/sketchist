@@ -114,6 +114,45 @@ export async function runSpec({ url }) {
         check(`tablet ${w}×${h}: rotated root fills the viewport`, tgeo.rw === tgeo.vw && tgeo.rh === tgeo.vh, JSON.stringify(tgeo));
       await tctx.close();
     }
+  // ---------- BUG-01: drawing under 90° rotation lands where the pointer is ----------
+  {
+    const ctx2 = await browser.newContext({ viewport: { width: 900, height: 1280 } });
+    const p2 = await ctx2.newPage();
+    await p2.goto(url);
+    await p2.waitForSelector("#shelf h1");
+    await p2.click(".newbook");
+    await p2.fill(".modal input[type=text]", "Rot Draw");
+    await p2.click('[data-template="single"]');
+    await p2.click("[data-create]");
+    await p2.waitForSelector("#editor");
+    await p2.waitForFunction(() => !!window.__gpen);
+    await p2.evaluate(() => window.__gpen.viewReset());
+    await p2.click("[data-rotate-toggle]");
+    await p2.waitForTimeout(200);
+    check("rotated: toggle engaged for the draw check", (await rot(p2)) === "90");
+    // page point (400,600) → canvas-local (view) → client under 90° rotation
+    const target = await p2.evaluate(() => {
+      const g = window.__gpen;
+      const v = g.view;
+      const canvas = document.querySelector("#main canvas");
+      const r = canvas.getBoundingClientRect();
+      const lx = v.ox + 400 * v.scale, ly = v.oy + 600 * v.scale;
+      return { cx: r.right - ly, cy: lx + r.top };
+    });
+    await p2.mouse.move(target.cx, target.cy);
+    await p2.mouse.down();
+    await p2.mouse.move(target.cx + 30, target.cy, { steps: 4 });
+    await p2.mouse.up();
+    await p2.waitForTimeout(150);
+    const ink = await p2.evaluate(() => {
+      const g = window.__gpen.editor.surface.page.grid;
+      const a = g.getPixel(400, 600);
+      return a ? a[3] : 0;
+    });
+    check("rotated: stroke lands at the touched page point", ink > 0, `alpha=${ink}`);
+    await ctx2.close();
+  }
+
   } finally {
     await browser.close();
   }

@@ -22,7 +22,10 @@ function commit(editor: BookEditor, next: SelMask | null): boolean {
  *  command shape strokes use (before tiles + redoApply restoring the after
  *  tiles), so Ctrl+Z / Ctrl+Y round-trip selection effects without tearing
  *  overlapping tiles. Returns false when the mutation touched nothing. */
-export function runGridEdit(editor: BookEditor, label: string, fn: (grid: TileGrid) => void): boolean {
+export function runGridEdit(
+  editor: BookEditor, label: string, fn: (grid: TileGrid) => void,
+  hooks?: { onUndo?(): void; onRedo?(): void },
+): boolean {
   const grid = editor.surface.page.grid;
   grid.beginBatch();
   fn(grid);
@@ -34,6 +37,8 @@ export function runGridEdit(editor: BookEditor, label: string, fn: (grid: TileGr
     tileKeys: batch.keys,
     before: batch.before,
     redoApply: (g) => { g.restoreTiles(after); },
+    onUndo: hooks?.onUndo,
+    onRedo: hooks?.onRedo,
     bytes: batch.keys.length * 256 * 256 * 4,
   });
   // BUG-09: report the touched tiles like strokes do — without this the
@@ -61,18 +66,15 @@ export function shrinkSelection(editor: BookEditor, r = 4): boolean {
 export function recolorSelection(editor: BookEditor, rgb: Rgb): boolean {
   const m = editor.selectionMask;
   if (!m) return false;
-  const done = runGridEdit(editor, "recolor", (g) => { recolorMask(g, m, rgb); });
-  if (done) editor.noteDirty(editor.surface.docId, editor.surface.page.grid.takeDirty());
-  return done;
+  // BUG-09: runGridEdit already reports the dirty tiles — no second noteDirty
+  return runGridEdit(editor, "recolor", (g) => { recolorMask(g, m, rgb); });
 }
 
 /** Invert the RGB of the selected ink. */
 export function invertSelection(editor: BookEditor): boolean {
   const m = editor.selectionMask;
   if (!m) return false;
-  const done = runGridEdit(editor, "invert", (g) => { invertMask(g, m); });
-  if (done) editor.noteDirty(editor.surface.docId, editor.surface.page.grid.takeDirty());
-  return done;
+  return runGridEdit(editor, "invert", (g) => { invertMask(g, m); });
 }
 
 /** Mirror the selected object across its bbox centre. */
@@ -80,8 +82,12 @@ export function flipSelection(editor: BookEditor, axis: "h" | "v"): boolean {
   const m = editor.selectionMask;
   if (!m) return false;
   let next: SelMask | null = null;
-  if (!runGridEdit(editor, "flip", (g) => { next = flipMask(g, m, axis); })) return false;
-  return commit(editor, next);
+  const ok = runGridEdit(editor, "flip", (g) => { next = flipMask(g, m, axis); }, {
+    // BUG-09: the ants follow the pixels across undo/redo
+    onUndo: () => { editor.selectionMask = m; },
+    onRedo: () => { editor.selectionMask = next; },
+  });
+  return ok ? commit(editor, next) : false;
 }
 
 /** Rotate the selected object 90/180/270° clockwise. */
@@ -89,8 +95,11 @@ export function rotateSelection(editor: BookEditor, deg: 90 | 180 | 270): boolea
   const m = editor.selectionMask;
   if (!m) return false;
   let next: SelMask | null = null;
-  if (!runGridEdit(editor, "rotate", (g) => { next = rotateMask(g, m, deg); })) return false;
-  return commit(editor, next);
+  const ok = runGridEdit(editor, "rotate", (g) => { next = rotateMask(g, m, deg); }, {
+    onUndo: () => { editor.selectionMask = m; },
+    onRedo: () => { editor.selectionMask = next; },
+  });
+  return ok ? commit(editor, next) : false;
 }
 
 /** Stretch the selected object by (fx, fy). */
@@ -98,17 +107,18 @@ export function stretchSelection(editor: BookEditor, fx: number, fy: number): bo
   const m = editor.selectionMask;
   if (!m) return false;
   let next: SelMask | null = null;
-  if (!runGridEdit(editor, "stretch", (g) => { next = stretchMask(g, m, fx, fy); })) return false;
-  return commit(editor, next);
+  const ok = runGridEdit(editor, "stretch", (g) => { next = stretchMask(g, m, fx, fy); }, {
+    onUndo: () => { editor.selectionMask = m; },
+    onRedo: () => { editor.selectionMask = next; },
+  });
+  return ok ? commit(editor, next) : false;
 }
 
 /** Delete the selected ink (keeps the mask so effects stay available). */
 export function eraseSelection(editor: BookEditor): boolean {
   const m = editor.selectionMask;
   if (!m) return false;
-  const done = runGridEdit(editor, "erase", (g) => { eraseMask(g, m); });
-  if (done) editor.noteDirty(editor.surface.docId, editor.surface.page.grid.takeDirty());
-  return done;
+  return runGridEdit(editor, "erase", (g) => { eraseMask(g, m); });
 }
 
 export function clearSelection(editor: BookEditor): void {

@@ -4,6 +4,7 @@
  * available to the stamp tool's picker.
  */
 import { useEffect, useRef, useState } from "react";
+import { canvasLocalPoint } from "../lib/orientation";
 import {
   Page, CORE_PACK, getCoreTool, StampStore,
   type StampMask, type StampMeta, type StylusSample, type ToolSpec, type TileCodec, type PageStore,
@@ -39,10 +40,8 @@ export function StampEditor({ store, codec, onClose, onSaved }: {
       const buf = new Uint8ClampedArray(SIZE * SIZE * 4);
       page.grid.copyTilesInto(buf, SIZE);
       ctx.clearRect(0, 0, SIZE, SIZE);
-      // checkerboard so transparency is visible
-      ctx.fillStyle = "#c9cdd4";
-      for (let y = 0; y < SIZE; y += 16) for (let x = (y / 16) % 2 ? 16 : 0; x < SIZE; x += 32)
-        ctx.fillRect(x, y, 16, 16);
+      // BUG-19.4: the checkerboard lives in CSS on the <canvas> element — the
+      // old ctx.fillRect pass was overwritten by the transparent putImageData
       ctx.putImageData(new ImageData(buf, SIZE, SIZE), 0, 0);
       raf = requestAnimationFrame(frame);
     };
@@ -55,9 +54,10 @@ export function StampEditor({ store, codec, onClose, onSaved }: {
     const canvas = canvasRef.current!;
     let pointer: number | null = null;
     const toSample = (e: PointerEvent): StylusSample => {
-      const rect = canvas.getBoundingClientRect();
+      // BUG-01: modals rotate with the app — shared rotated-coord helper
+      const l = canvasLocalPoint(canvas, e.clientX, e.clientY);
       return {
-        x: e.clientX - rect.left, y: e.clientY - rect.top, t: e.timeStamp,
+        x: l.x, y: l.y, t: e.timeStamp,
         pressure: e.pressure, tiltX: e.tiltX, tiltY: e.tiltY,
         pointerType: (e.pointerType || "") as StylusSample["pointerType"],
         buttons: e.buttons, isPrimary: e.isPrimary,
@@ -130,7 +130,9 @@ export function StampEditor({ store, codec, onClose, onSaved }: {
     pageRef.current.useTool(getCoreTool(tool));
   };
 
-  const stampTools: ToolSpec[] = CORE_PACK.filter((t) => t.renderer !== "fill");
+  // BUG-19.4: the wand and the stamp tool itself are not drawing brushes
+  const stampTools: ToolSpec[] = CORE_PACK.filter((t) =>
+    t.renderer !== "fill" && t.id !== "core.magic" && t.id !== "core.stamp");
   return (
     <div className="modal-back" onClick={onClose}>
       <div className="modal" role="dialog" aria-modal="true" aria-label="New stamp" onClick={(e) => e.stopPropagation()}>
@@ -142,7 +144,8 @@ export function StampEditor({ store, codec, onClose, onSaved }: {
           ))}
         </div>
         <canvas ref={canvasRef} width={SIZE} height={SIZE}
-          style={{ touchAction: "none", border: "1px solid #39414e", borderRadius: 6, marginTop: 10, cursor: "crosshair" }} />
+          style={{ touchAction: "none", border: "1px solid #39414e", borderRadius: 6, marginTop: 10, cursor: "crosshair",
+            background: "repeating-conic-gradient(#2b303a 0% 25%, #22262e 0% 50%) 0 0 / 16px 16px" }} />
         <div className="row">
           <input type="text" value={name} onChange={(e) => setName(e.target.value)}
             aria-label="Stamp name" placeholder="Stamp name" style={{ flex: 1 }} />

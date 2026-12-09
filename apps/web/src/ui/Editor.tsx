@@ -50,6 +50,10 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   // an impatient double-click (same task) is only blocked by the ref
   const exportingRef = useRef(false);
   const [showRepeatBuilder, setShowRepeatBuilder] = useState(false);
+  // BUG-17: "Save as template" gets a real modal — window.prompt() does not
+  // exist in Electron (apps/desktop), and an accessible dialog beats a prompt
+  const [saveTplFor, setSaveTplFor] = useState(false);
+  const tplNameRef = useRef<HTMLInputElement>(null);
   // §6.38f: cell-outline popup (long-press the knob) + builder replace mode
   const [showCellOutline, setShowCellOutline] = useState(false);
   const [repeatReplaceId, setRepeatReplaceId] = useState<string | null>(null);
@@ -117,23 +121,45 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   const s = editor.surface;
   const cells = editor.cellsOf(s.pageId);
 
+  // BUG-12: Escape closes every open modal/popup. The closers live in a ref so
+  // the key listener never runs a stale closure (the old effect deps missed
+  // toolSettingsFor/showCellOutline), and the export modal now respects
+  // `exporting` exactly like the backdrop click does.
+  const escRef = useRef<() => void>(() => {});
+  escRef.current = () => {
+    if (showPacks) setShowPacks(false);
+    else if (showStampEditor) setShowStampEditor(false);
+    else if (toolSettingsFor) setToolSettingsFor(null);
+    else if (showTemplates) setShowTemplates(false);
+    else if (showRepeatBuilder) setShowRepeatBuilder(false);
+    else if (saveTplFor) setSaveTplFor(false);
+    else if (addCellPage) setAddCellPage(null);
+    else if (showExport && exporting === null) setShowExport(false);
+    else if (showCellOutline) setShowCellOutline(false);
+    else if (editor.selectionMask) { editor.selectionMask = null; bump(); }
+    else if (editor.selectionShape) { editor.selectionShape = null; bump(); }
+    else if (s.kind === "cell") { void editor.openPage(s.pageId).then(bump); }
+    else { editor.selectedCellId = null; bump(); }
+  };
+  // BUG-16: flush unsaved edits when the tab hides/closes (Back / hash
+  // navigation unmounts the Editor; the flush must happen before that)
+  useEffect(() => {
+    const flush = () => { void editor.saveAll(); };
+    const onVisHidden = () => { if (document.hidden) flush(); };
+    addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", onVisHidden);
+    return () => {
+      removeEventListener("pagehide", flush);
+      document.removeEventListener("visibilitychange", onVisHidden);
+    };
+  }, [editor]);
+
   // keyboard: tools (1..9, 0), undo/redo, Delete in cells mode
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      if (e.key === "Escape") {
-        if (showPacks) setShowPacks(false);
-        else if (showStampEditor) setShowStampEditor(false);
-        else if (toolSettingsFor) setToolSettingsFor(null);
-        else if (showExport) setShowExport(false);
-        else if (showCellOutline) setShowCellOutline(false);
-        else if (editor.selectionMask) { editor.selectionMask = null; bump(); }
-        else if (editor.selectionShape) { editor.selectionShape = null; bump(); }
-        else if (s.kind === "cell") { void editor.openPage(s.pageId).then(bump); }
-        else { editor.selectedCellId = null; bump(); }
-        return;
-      }
+      if (e.key === "Escape") { escRef.current(); return; }
       // registry-driven dispatch (defaults + user rebinds from shortcuts.json)
       const norm = normalizeEvent(e);
       let id = findActionId(combosRef.current, norm);
@@ -174,8 +200,7 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
     };
     addEventListener("keydown", onKey);
     return () => removeEventListener("keydown", onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editor, version, packsVersion, showPacks, showStampEditor, showExport]);
+  }, [editor]);
 
   const runExport = async (label: string, fn: () => Promise<void>) => {
     // re-entry guard: a second click while exporting is ignored, so repeated
@@ -215,10 +240,7 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
       fn: async () => { const id = await editor.duplicatePage(s.pageId); await editor.openPage(id); bump(); } },
     { label: "Template…", fn: () => { setShowTemplates(true); } },
     { label: "Save as template",
-      fn: async () => {
-        const name = prompt("Template name:", `${editor.book.meta.title} layout`);
-        if (name) { await editor.saveAsUserTemplate(name); setMsg("template saved"); }
-      } },
+      fn: async () => { setSaveTplFor(true); } },
   ];
   /** send bytes to the chosen destination (download or a configured storage system) */
   const deliver = async (name: string, bytes: Uint8Array, mime: string) => {
@@ -376,14 +398,19 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
     }
   };
 
+  const saveTemplate = async () => {
+    const name = tplNameRef.current?.value.trim();
+    if (!name) return;
+    await editor.saveAsUserTemplate(name);
+    setSaveTplFor(false);
+    setMsg("template saved");
+  };
+
   const exportCorePack = () => {
     const bytes = exportGtoolkit(manifestFromSpecs(registry.listPack("core")));
-    const blob = new Blob([bytes.slice() as BlobPart], { type: "application/zip" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = "core.gtoolkit";
-    a.click();
-    URL.revokeObjectURL(a.href);
+    // BUG-17: shared download helper (deferred revoke — sync revoke races the
+    // blob navigation on Safari/Firefox)
+    downloadBytes(bytes, "core.gtoolkit", "application/zip");
   };
 
   async function removeSelected() {
@@ -543,6 +570,21 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
           saveOverrides={saveOverrides} />
       </div>
       <Toolbar doUndo={doUndo} doRedo={doRedo} />
+      {saveTplFor && (
+        <div className="modal-back" onClick={() => setSaveTplFor(false)}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label="Save as template"
+            onClick={(e) => e.stopPropagation()}>
+            <h2>Save as template</h2>
+            <input ref={tplNameRef} data-template-name autoFocus
+              defaultValue={`${editor.book.meta.title} layout`}
+              onKeyDown={(e) => { if (e.key === "Enter") void saveTemplate(); }} />
+            <div className="row spread">
+              <button onClick={() => setSaveTplFor(false)}>Cancel</button>
+              <button data-save-template onClick={() => void saveTemplate()}>Save</button>
+            </div>
+          </div>
+        </div>
+      )}
       {showRepeatBuilder && (
         <RepeatCellBuilder editor={editor} replaceCellId={repeatReplaceId}
           onClose={() => { setShowRepeatBuilder(false); setRepeatReplaceId(null); }}
@@ -1505,6 +1547,13 @@ function SidePanel({ editor, version, bump, palette, onDeleteCell, onDuplicateCe
   // §6.38h: long-press (450ms, <10px) a page thumb or the add-page button →
   // the page-template popup; a quick tap/click keeps its normal action
   const [tplFor, setTplFor] = useState<{ pageId: string | null } | null>(null);
+  // BUG-12: Escape closes this popup (the global handler can't see local state)
+  useEffect(() => {
+    if (!tplFor) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setTplFor(null); };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
+  }, [tplFor]);
   const press = useRef({ x: 0, y: 0, fired: false, timer: null as number | null });
   const endPress = () => {
     if (press.current.timer !== null) { clearTimeout(press.current.timer); press.current.timer = null; }

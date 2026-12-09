@@ -20,7 +20,7 @@ import {
 } from "@gutterpen/engine";
 import { PAGE_W, PAGE_H, type BookEditor } from "../lib/editor";
 import { view, setViewportSize, fitWidth, subscribeView, notifyView, viewReset } from "../lib/view";
-import { subscribeRotation, effectiveRotation } from "../lib/orientation";
+import { subscribeRotation, canvasLocalPoint } from "../lib/orientation";
 import { clipboard } from "../lib/clipboard";
 import { toolCursorCss } from "./toolCursors";
 import {
@@ -274,10 +274,7 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
      *  (+clientY) and +Y points left (−clientX), origin at the rect's
      *  top-right corner. Every pointer/wheel/pinch site routes through here. */
     function locOf(cx: number, cy: number): { x: number; y: number } {
-      const rect = canvas.getBoundingClientRect();
-      return effectiveRotation() === 90
-        ? { x: cy - rect.top, y: rect.right - cx }
-        : { x: cx - rect.left, y: cy - rect.top };
+      return canvasLocalPoint(canvas, cx, cy);
     }
 
     // --- cells-mode drag state ---
@@ -1052,7 +1049,8 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
     return () => {
       running = false;
       cancelAnimationFrame(raf);
-      if (cellSaveTimer) clearTimeout(cellSaveTimer);
+      // BUG-16: flush a pending cell-view saveBook instead of dropping it
+      if (cellSaveTimer) { clearTimeout(cellSaveTimer); void editor.saveBook(); }
       ro.disconnect();
       unsubRot();
       document.removeEventListener("visibilitychange", onVis);

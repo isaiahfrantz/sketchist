@@ -10,6 +10,10 @@ export interface Command {
   tileKeys: string[];
   before: Map<string, Uint8ClampedArray>;
   redoApply(grid: TileGrid): void;
+  /** BUG-09: optional side-effect hooks so app state (the selection mask)
+   *  round-trips with the pixels on undo/redo */
+  onUndo?(): void;
+  onRedo?(): void;
   /** optional memory estimate for the cap */
   bytes: number;
 }
@@ -35,13 +39,16 @@ export class History {
     const cmd = this.undoStack.pop();
     if (!cmd) return [];
     this.redoStack.push(cmd);
-    return grid.restoreTiles(cmd.before);
+    const keys = grid.restoreTiles(cmd.before);
+    cmd.onUndo?.(); // BUG-09: keep app state in sync with the pixels
+    return keys;
   }
 
   redo(grid: TileGrid): string[] {
     const cmd = this.redoStack.pop();
     if (!cmd) return [];
     cmd.redoApply(grid);
+    cmd.onRedo?.();
     this.undoStack.push(cmd);
     return grid.takeDirty();
   }

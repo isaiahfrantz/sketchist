@@ -277,7 +277,8 @@ function download(name: string, text: string) {
   a.href = URL.createObjectURL(new Blob([text], { type: "application/json" }));
   a.download = name;
   a.click();
-  URL.revokeObjectURL(a.href);
+  // BUG-17: defer the revoke — Safari/Firefox start blob navigation async
+  setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
 }
 
 $("btnExport").addEventListener("click", async () => {
