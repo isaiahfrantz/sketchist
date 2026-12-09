@@ -5,7 +5,7 @@
  * local disk (default), WebDAV, Google Drive, iCloud (iOS-gated, M6).
  */
 import {
-  WebDavClient, GoogleDriveClient, buildDriveAuthUrl,
+  WebDavClient, GoogleDriveClient, buildDriveAuthUrl, constantTimeEqual, DRIVE_SCOPE,
   StorageConfigStore, zipEntries,
   type PageStore, type StorageConfig,
 } from "@gutterpen/engine";
@@ -125,6 +125,8 @@ async function writeFolderFile(handle: FileSystemDirectoryHandle, name: string, 
 
 // ---------- Google Drive tokens (session-scoped; secrets never persisted) ----------
 const tokenKey = (cfgId: string) => `gdrive-token-${cfgId}`;
+// SEC-05: the OAuth CSRF nonce per config id (session-scoped like the token)
+const oauthStateKey = (cfgId: string) => `gdrive-oauth-state-${cfgId}`;
 
 export function saveDriveToken(cfgId: string, accessToken: string): void {
   sessionStorage.setItem(tokenKey(cfgId), JSON.stringify({ accessToken, at: Date.now() }));
@@ -141,8 +143,21 @@ export function getDriveToken(cfgId: string): string | null {
 
 /** Open the Google OAuth popup for a configured client ID. */
 export function openDriveConnect(cfgId: string, clientId: string): void {
-  const redirect = `${location.origin}${location.pathname}?gdrive-callback=${encodeURIComponent(cfgId)}`;
-  window.open(buildDriveAuthUrl(clientId, redirect), "gdrive-connect", "width=480,height=640");
+  // SEC-05: CSRF nonce — generated here, kept per session, verified when the
+  // popup posts the token back (consumeDriveState)
+  const state = crypto.randomUUID();
+  sessionStorage.setItem(oauthStateKey(cfgId), state);
+  const redirect = `${location.origin}${location.pathname}?gdrive-callback=${encodeURIComponent(cfgId)}&gdrive-state=${encodeURIComponent(state)}`;
+  window.open(buildDriveAuthUrl(clientId, redirect, DRIVE_SCOPE, state), "gdrive-connect", "width=480,height=640");
+}
+
+/** SEC-05: consume + constant-time-verify the OAuth state nonce. */
+export function consumeDriveState(cfgId: string, state: string | undefined): boolean {
+  const key = oauthStateKey(cfgId);
+  const expected = sessionStorage.getItem(key);
+  sessionStorage.removeItem(key);
+  if (!expected || typeof state !== "string") return false;
+  return constantTimeEqual(expected, state);
 }
 
 // ---------- target factory ----------

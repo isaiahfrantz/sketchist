@@ -53,7 +53,17 @@ export function loadBook(bytes: Uint8Array): LoadedBook {
   }
   let files: Record<string, Uint8Array>;
   try {
-    files = unzipSync(bytes);
+    // SEC-04: bounded unzip (256 MB expanded, 500 entries) before allocating
+    let entries = 0;
+    let total = 0;
+    files = unzipSync(bytes, {
+      filter: (f) => {
+        if (++entries > 500) throw new FormatError("zip has more than 500 entries");
+        total += f.originalSize ?? 0;
+        if (total > 256 * 1024 * 1024) throw new FormatError("zip expands beyond 256 MB");
+        return true;
+      },
+    });
   } catch (e) {
     throw new FormatError(`corrupt zip: ${(e as Error).message}`);
   }

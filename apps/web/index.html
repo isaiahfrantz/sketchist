@@ -3,6 +3,10 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<!-- SEC-02: CSP — self scripts, inline styles (React), data:/blob: images for
+     cursors + exports, http(s) connect-src for user-configured WebDAV/Drive. -->
+<meta http-equiv="Content-Security-Policy"
+  content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' http: https: blob: data:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'" />
 <title>GutterPen</title>
 <style>
   :root { color-scheme: dark; }

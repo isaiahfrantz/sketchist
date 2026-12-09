@@ -12,7 +12,7 @@ import {
 } from "@gutterpen/engine";
 import {
   availableKinds, listTargets, makeTarget, platformInfo, pickLocalFolder,
-  saveDriveToken, openDriveConnect, backupBytes, driveClientId, bundledDriveClientId,
+  saveDriveToken, openDriveConnect, consumeDriveState, backupBytes, driveClientId, bundledDriveClientId,
   type StorageTarget,
 } from "../lib/storages";
 import { downloadBytes, safeFileName } from "../lib/exporter";
@@ -41,8 +41,10 @@ export function StoragePage({ store, onBack }: { store: PageStore; onBack(): voi
   useEffect(() => {
     const onMsg = (e: MessageEvent) => {
       if (e.origin !== location.origin) return;
-      const d = e.data as { type?: string; cfgId?: string; accessToken?: string };
+      const d = e.data as { type?: string; cfgId?: string; accessToken?: string; state?: string };
       if (d?.type === "gdrive-token" && d.cfgId && d.accessToken) {
+        // SEC-05: CSRF — the popup's state must match the nonce we issued
+        if (!consumeDriveState(d.cfgId, d.state)) return;
         saveDriveToken(d.cfgId, d.accessToken);
         setStatus("Google account connected");
         void refresh();

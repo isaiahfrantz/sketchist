@@ -5,7 +5,9 @@ import {
   manifestFromSpecs, specToManifest, PackError, ToolRegistry,
   StampStore, MemoryStore, Page,
   type StampMask, type StylusSample, type ToolSpec, type ToolPackManifest,
+  boundedUnzip,
 } from "@gutterpen/engine";
+import { zipSync, strToU8 } from "fflate";
 
 const sample = (x: number, y: number, t: number, pressure = 0.7): StylusSample => ({
   x, y, t, pressure, tiltX: 0, tiltY: 0, pointerType: "pen", buttons: 1, isPrimary: true,
@@ -296,5 +298,56 @@ describe("StampStore", () => {
     await stamps.remove("s1");
     expect((await stamps.list()).map((s) => s.id)).toEqual(["s2"]);
     expect(await stamps.readPng("s1")).toBeNull();
+  });
+});
+
+describe("SEC-04 pack hardening", () => {
+  const okManifest = (over: Partial<ToolPackManifest> = {}): ToolPackManifest => ({
+    id: "ext", name: "Ext", version: 1,
+    tools: [{ id: "ext.dot", name: "Dot", renderer: "solid" }],
+    ...over,
+  });
+  it("rejects NaN in dynamics ranges and color channels", () => {
+    expect(() => compilePack(okManifest({
+      tools: [{ id: "e.a", renderer: "solid", dynamics: { size: [NaN, 1] as [number, number] } }],
+    }))).toThrow(PackError);
+    expect(() => compilePack(okManifest({
+      tools: [{ id: "e.b", renderer: "solid", color: { r: NaN, g: 10, b: 10 } }],
+    }))).toThrow(/color/);
+    expect(() => compilePack(okManifest({
+      tools: [{ id: "e.c", renderer: "solid", stamp: { assetId: "ok" }, dynamics: { velocityTaper: [NaN, 0.5] as [number, number] } }],
+    }))).toThrow(/velocityTaper/);
+  });
+  it("rejects unsafe stamp asset ids", () => {
+    expect(() => compilePack(okManifest({
+      tools: [{ id: "e.d", renderer: "solid", stamp: { assetId: "__proto__" } }],
+    }))).toThrow(/assetId/);
+    expect(() => compilePack(okManifest({
+      tools: [{ id: "e.e", renderer: "solid", stamp: { assetId: "a/b" } }],
+    }))).toThrow(/assetId/);
+  });
+  const zipOf = (files: Record<string, Uint8Array>): Uint8Array => zipSync(files);
+  it("rejects external packs claiming the core id or core. prefix", () => {
+    const mk = (id: string, toolId: string): Uint8Array => zipOf({
+      "manifest.json": strToU8(JSON.stringify({ id, name: id, version: 1, tools: [{ id: toolId, renderer: "solid" }] })),
+    });
+    expect(() => importGtoolkit(mk("core", "core.x"))).toThrow(/reserved pack id/);
+    expect(() => importGtoolkit(mk("ext", "core.x"))).toThrow(/core\./);
+    expect(() => importGtoolkit(mk("ext", "ext.ok"))).not.toThrow();
+  });
+  it("rejects proto / non-png asset entries", () => {
+    const manifest = strToU8(JSON.stringify({ id: "ext", name: "Ext", version: 1, tools: [{ id: "ext.dot", renderer: "solid" }] }));
+    expect(() => importGtoolkit(zipOf({ "manifest.json": manifest, "assets/__proto__.png": strToU8("x") })))
+      .toThrow(/bad asset entry/);
+    expect(() => importGtoolkit(zipOf({ "manifest.json": manifest, "assets/foo.txt": strToU8("x") })))
+      .toThrow(/bad asset entry/);
+  });
+  it("boundedUnzip caps expanded bytes and entry count", () => {
+    const fat = zipOf({ "big.bin": new Uint8Array(200_000) });
+    expect(() => boundedUnzip(fat, 1024, 500, "t")).toThrow(/expands beyond/);
+    expect(boundedUnzip(fat, 1_000_000, 500, "t")["big.bin"]).toHaveLength(200_000);
+    const many: Record<string, Uint8Array> = {};
+    for (let i = 0; i < 501; i++) many[`f${i}`] = strToU8("x");
+    expect(() => boundedUnzip(zipOf(many), 10_000_000, 500, "t")).toThrow(/more than 500/);
   });
 });

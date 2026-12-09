@@ -3,7 +3,7 @@ import http from "node:http";
 import { AddressInfo } from "node:net";
 import {
   WebDavClient, WebDavError, GoogleDriveClient, DriveError,
-  buildDriveAuthUrl, parseDriveTokenFromHash,
+  buildDriveAuthUrl, parseDriveTokenFromHash, escapeDriveQuote, constantTimeEqual,
   StorageConfigStore, MemoryStore, defaultStorageConfig, newStorageId,
   zipEntries,
 } from "@gutterpen/engine";
@@ -233,5 +233,26 @@ describe("zipEntries", () => {
     const z2 = zipEntries({ a: new Uint8Array([1]), b: new Uint8Array([2]) });
     expect(z1).toEqual(z2);
     expect(z1[0]).toBe(0x50); // zip magic PK
+  });
+});
+
+describe("SEC-05 Drive OAuth state + query escaping", () => {
+  it("buildDriveAuthUrl carries the state nonce and parse verifies it", () => {
+    const url = buildDriveAuthUrl("cid", "https://app.example/cb", undefined, "nonce-42");
+    expect(url).toContain("state=nonce-42");
+    const hash = "#access_token=tok&expires_in=60&state=nonce-42";
+    expect(parseDriveTokenFromHash(hash, "nonce-42")?.accessToken).toBe("tok");
+    expect(parseDriveTokenFromHash(hash, "nonce-99")).toBeNull();
+    expect(parseDriveTokenFromHash("#access_token=tok&expires_in=60", "nonce-42")).toBeNull();
+    expect(parseDriveTokenFromHash(hash)?.accessToken).toBe("tok"); // no expectation = legacy
+  });
+  it("escapeDriveQuote escapes backslashes before quotes", () => {
+    expect(escapeDriveQuote("My\\Comic's")).toBe("My\\\\Comic\\'s");
+    expect(escapeDriveQuote("plain")).toBe("plain");
+  });
+  it("constantTimeEqual is exact-length equality", () => {
+    expect(constantTimeEqual("abc", "abc")).toBe(true);
+    expect(constantTimeEqual("abc", "abd")).toBe(false);
+    expect(constantTimeEqual("abc", "abcd")).toBe(false);
   });
 });

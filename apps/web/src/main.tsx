@@ -67,10 +67,12 @@ function App({ store }: { store: PageStore }) {
 const isGdrivePopup = (() => {
   const params = new URLSearchParams(location.search);
   if (!params.has("gdrive-callback") || !window.opener) return false;
-  const tok = parseDriveTokenFromHash(location.hash);
+  // SEC-05: the fragment's state must match the nonce we put in the redirect
+  const tok = parseDriveTokenFromHash(location.hash, params.get("gdrive-state") ?? undefined);
   if (tok) {
+    const state = new URLSearchParams(location.hash.slice(1)).get("state") ?? undefined;
     window.opener.postMessage(
-      { type: "gdrive-token", cfgId: params.get("gdrive-callback"), accessToken: tok.accessToken },
+      { type: "gdrive-token", cfgId: params.get("gdrive-callback"), accessToken: tok.accessToken, state },
       location.origin,
     );
   }

@@ -96,3 +96,15 @@ describe("gpen v0 validation", () => {
     expect(() => saveBook(book)).toThrowError(/coverPageId/);
   });
 });
+
+describe("SEC-04 .gpen zip bounds", () => {
+  it("rejects books with more than 500 zip entries", () => {
+    const pages = Array.from({ length: 501 }, (_, i) => page(`p${i}`));
+    const bytes = saveBook({
+      id: "bomb", title: "Bomb", rtl: false, coverPageId: "p0",
+      pageOrder: pages.map((p) => p.id), pages,
+      createdAt: "2026-12-08T00:00:00.000Z", updatedAt: "2026-12-08T00:00:00.000Z",
+    });
+    expect(() => loadBook(bytes)).toThrow(/more than 500/);
+  });
+});

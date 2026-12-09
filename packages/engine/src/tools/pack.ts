@@ -55,7 +55,8 @@ function num(v: unknown, fallback: number, min: number, max: number, what: strin
 function range(v: unknown, fallback: [number, number], what: string): [number, number] {
   if (v === undefined) return fallback;
   if (!Array.isArray(v) || v.length !== 2 ||
-      typeof v[0] !== "number" || typeof v[1] !== "number" || v[0] > v[1])
+      typeof v[0] !== "number" || typeof v[1] !== "number" ||
+      !Number.isFinite(v[0]) || !Number.isFinite(v[1]) || v[0] > v[1])
     throw new PackError(`${what}: expected [min, max] with min <= max, got ${JSON.stringify(v)}`);
   return [v[0], v[1]];
 }
@@ -63,10 +64,38 @@ function range(v: unknown, fallback: [number, number], what: string): [number, n
 /** velocityTaper is [startPxMs, minMultiplier] — NOT an ordered pair. */
 function taperPair(v: unknown, what: string): [number, number] {
   if (!Array.isArray(v) || v.length !== 2 || typeof v[0] !== "number" || typeof v[1] !== "number" ||
+      !Number.isFinite(v[0]) || !Number.isFinite(v[1]) ||
       v[0] <= 0 || v[1] < 0 || v[1] > 1)
     throw new PackError(`${what}: expected [startPxMs > 0, minMultiplier 0..1], got ${JSON.stringify(v)}`);
   return [v[0], v[1]];
 }
+
+/** SEC-04: bounded unzip — cap entry count and total expanded bytes before
+ *  allocating (zip-bomb DoS guard). fflate consults `filter` per entry from
+ *  the central directory, so throwing there happens before decompression. */
+export function boundedUnzip(
+  bytes: Uint8Array, maxBytes: number, maxEntries: number, what: string,
+): Record<string, Uint8Array> {
+  let entries = 0;
+  let total = 0;
+  try {
+    return unzipSync(bytes, {
+      filter: (f) => {
+        if (++entries > maxEntries) throw new PackError(`${what}: zip has more than ${maxEntries} entries`);
+        total += f.originalSize ?? 0;
+        if (total > maxBytes) throw new PackError(`${what}: zip expands beyond ${maxBytes} bytes`);
+        return true;
+      },
+    });
+  } catch (e) {
+    if (e instanceof PackError) throw e;
+    throw new PackError(`${what}: corrupt zip: ${(e as Error).message}`);
+  }
+}
+
+/** SEC-04: asset ids and stamp refs are plain file-safe tokens. */
+const SAFE_ASSET_ID = /^[A-Za-z0-9_.-]+$/;
+const RESERVED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 /** Validate + fill defaults. Throws PackError on anything malformed. */
 export function compilePack(manifest: ToolPackManifest): ToolSpec[] {
@@ -89,8 +118,13 @@ export function compilePack(manifest: ToolPackManifest): ToolSpec[] {
     };
     const color = t.color ?? { r: 16, g: 16, b: 20 };
     for (const [k, v] of Object.entries(color)) {
-      if (typeof v !== "number" || v < 0 || v > 255) throw new PackError(`${where} color.${k}: expected 0..255`);
+      // SEC-04: NaN passes typeof + < / > checks, so require finiteness
+      if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > 255)
+        throw new PackError(`${where} color.${k}: expected 0..255`);
     }
+    if (t.stamp?.assetId !== undefined &&
+        (!SAFE_ASSET_ID.test(t.stamp.assetId) || RESERVED_KEYS.has(t.stamp.assetId)))
+      throw new PackError(`${where} stamp.assetId: unsafe id ${JSON.stringify(t.stamp.assetId)}`);
     const spec: ToolSpec = {
       id: t.id,
       name: typeof t.name === "string" && t.name ? t.name : t.id,
@@ -186,7 +220,8 @@ export function importGtoolkit(bytes: Uint8Array): GtoolkitFile {
     throw new PackError("not a .gtoolkit file (bad zip magic)");
   let files: Record<string, Uint8Array>;
   try {
-    files = unzipSync(bytes);
+    // SEC-04: bounded unzip (32 MB expanded, 500 entries) before allocating
+    files = boundedUnzip(bytes, 32 * 1024 * 1024, 500, "gtoolkit");
   } catch (e) {
     throw new PackError(`corrupt zip: ${(e as Error).message}`);
   }
@@ -198,13 +233,21 @@ export function importGtoolkit(bytes: Uint8Array): GtoolkitFile {
   } catch (e) {
     throw new PackError(`invalid manifest JSON: ${(e as Error).message}`);
   }
+  // SEC-04: "core" and the "core." tool prefix belong to the built-in seed
+  if (manifest.id === "core")
+    throw new PackError("external packs may not use the reserved pack id \"core\"");
+  if (Array.isArray(manifest.tools) &&
+      manifest.tools.some((t) => typeof t?.id === "string" && t.id.startsWith("core.")))
+    throw new PackError("external packs may not define tools with the reserved \"core.\" prefix");
   // compile once here so import fails fast on bad manifests
   compilePack(manifest);
-  const assets: Record<string, Uint8Array> = {};
+  const assets: Record<string, Uint8Array> = Object.create(null); // proto-safe
   for (const [name, data] of Object.entries(files)) {
     if (!name.startsWith(ASSET_PREFIX)) continue;
+    if (!name.endsWith(".png")) throw new PackError(`bad asset entry (not .png): ${name}`);
     const id = name.slice(ASSET_PREFIX.length, -4); // strip "assets/" + ".png"
-    if (!id || id.includes("/")) throw new PackError(`bad asset entry: ${name}`);
+    if (!id || id.includes("/") || !SAFE_ASSET_ID.test(id) || RESERVED_KEYS.has(id))
+      throw new PackError(`bad asset entry: ${name}`);
     assets[id] = data;
   }
   return { manifest, assets };

@@ -6,7 +6,7 @@
  */
 import { createServer, type Server } from "node:http";
 import { readFile, stat } from "node:fs/promises";
-import { join, normalize, extname } from "node:path";
+import { join, resolve, sep, extname } from "node:path";
 import { type AddressInfo } from "node:net";
 
 const MIME: Record<string, string> = {
@@ -35,16 +35,22 @@ export interface StaticServer {
 export async function startStaticServer(
   rootDir: string, host = "127.0.0.1", server?: Server,
 ): Promise<StaticServer> {
-  const root = normalize(rootDir);
+  const root = resolve(rootDir);
   const http = createServer(async (req, res) => {
     try {
       const urlPath = decodeURIComponent((req.url ?? "/").split("?")[0]);
-      let filePath = normalize(join(root, urlPath));
-      if (!filePath.startsWith(root)) { res.writeHead(403).end("forbidden"); return; }
+      if (urlPath.includes("\0")) { res.writeHead(403).end("forbidden"); return; }
+      // SEC-01: resolve against the root and require a real path-separator
+      // boundary, so a sibling dir sharing the root's prefix ("dist-secrets"
+      // next to "dist") cannot slip through a bare startsWith check.
+      let filePath = resolve(root, "." + urlPath);
+      if (filePath !== root && !filePath.startsWith(root + sep)) { res.writeHead(403).end("forbidden"); return; }
       let st = await stat(filePath).catch(() => null);
       if (st?.isDirectory()) {
-        filePath = join(filePath, "index.html");
-        st = await stat(filePath).catch(() => null);
+        const index = resolve(filePath, "index.html");
+        if (index !== root && !index.startsWith(root + sep)) { res.writeHead(403).end("forbidden"); return; }
+        st = await stat(index).catch(() => null);
+        if (st) filePath = index;
       }
       if (!st) { // SPA fallback: unknown paths serve the app shell
         filePath = join(root, "index.html");
