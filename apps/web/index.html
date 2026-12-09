@@ -104,6 +104,11 @@
     background:#2a2f3a; border:1px solid #39414e; border-radius:6px; cursor:pointer; }
   #selection-bar button:hover { background:#343b48; }
   #selection-bar button:disabled { opacity:.4; cursor:default; }
+  /* the recolor colour chooser (§6.38b) styled as a toolbar button */
+  #selection-color { width:30px; height:28px; padding:2px; background:#2a2f3a;
+    border:1px solid #39414e; border-radius:6px; cursor:pointer; }
+  #selection-color::-webkit-color-swatch-wrapper { padding:0; }
+  #selection-color::-webkit-color-swatch { border:none; border-radius:3px; }
   #side { grid-area:side; width:170px; flex:none; background:#14171c; border-right:1px solid #262b33;
     display:flex; flex-direction:column; overflow:hidden; }
   #side-list { flex:1; min-height:0; overflow-y:auto; padding:8px; display:flex; flex-direction:column; gap:12px; }

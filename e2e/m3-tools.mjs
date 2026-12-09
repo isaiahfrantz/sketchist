@@ -301,6 +301,11 @@ export async function runSpec({ url }) {
     await page.evaluate(() => window.__gpen.viewReset());
     await page.click('[data-tool="core.pen"]');
     stroke(line(P(600, 900), P(1000, 1300)));
+    await page.waitForTimeout(100); // the rAF loop swaps the cursor on tool change
+    const penCursor = await page.evaluate(
+      () => getComputedStyle(document.getElementById("view")).cursor);
+    check("the tool icon is the mouse cursor (pen)",
+      penCursor.includes("data:image/svg"), penCursor.slice(0, 60));
     const inkCount = () => page.evaluate(() => {
       const c = document.getElementById("view");
       const img = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
@@ -317,14 +322,31 @@ export async function runSpec({ url }) {
     await page.mouse.click(...MV(800, 1100));
     check("magic click selects the drawn ink (content-aware)",
       await page.evaluate(() => !!window.__gpen.editor.selectionMask));
-    // status-line feedback + tool-icon cursor (§6.37c)
+    // status-line feedback (§6.37c) + the wand's normal-pointer cursor (§6.38b)
     const msgText = await page.textContent("#msg");
     check("magic select reports feedback on the status line",
       /ink selected/.test(msgText ?? ""), `msg=${msgText}`);
-    const cursorCss = await page.evaluate(
+    const wandCursor = await page.evaluate(
       () => getComputedStyle(document.getElementById("view")).cursor);
-    check("the tool icon is the mouse cursor",
-      cursorCss.includes("data:image/svg"), cursorCss.slice(0, 60));
+    check("the wand uses the normal pointer cursor",
+      wandCursor === "default" || wandCursor === "auto", wandCursor);
+    // the colour chooser recolors the selected ink (§6.38b)
+    await page.evaluate(() => {
+      const inp = document.getElementById("selection-color");
+      const set = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype, "value").set;
+      set.call(inp, "#ff0000"); // native setter bypasses React's value tracker
+      inp.dispatchEvent(new Event("input", { bubbles: true }));
+      inp.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.waitForTimeout(150);
+    const redPix = await page.evaluate(() => {
+      const p = window.__gpen.editor.surface.page.grid.getPixel(800, 1100);
+      return p ? [p[0], p[1], p[2], p[3]] : null;
+    });
+    check("the colour chooser recolors the selected ink",
+      !!redPix && redPix[0] > 200 && redPix[1] < 80 && redPix[2] < 80 && redPix[3] > 0,
+      JSON.stringify(redPix));
     // copy it, move the cursor elsewhere, paste → ink duplicated
     await page.keyboard.press("Control+c");
     await page.mouse.move(...MV(1200, 1600));

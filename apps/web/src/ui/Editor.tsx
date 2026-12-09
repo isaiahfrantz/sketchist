@@ -693,8 +693,11 @@ function SelectionBar({ editor, color, bump, setMsg }: {
     <div id="selection-bar" data-selection-bar>
       <button title="Grow the selection" onClick={() => run("grew selection", () => growSelection(editor))}>⤢</button>
       <button title="Shrink the selection" onClick={() => run("shrank selection", () => shrinkSelection(editor))}>⤡</button>
-      <button title="Recolor with the current tool colour" disabled={!color}
-        onClick={() => { if (color) run("recolored", () => recolorSelection(editor, color)); }}>🎨</button>
+      {/* colour chooser (§6.38b): opens the native picker; recolors on confirm */}
+      <input id="selection-color" type="color"
+        title="Choose the colour to recolor the selection with"
+        value={color ? rgbHex(color) : "#000000"}
+        onChange={(e) => run("recolored", () => recolorSelection(editor, hexRgb(e.target.value)))} />
       <button title="Invert colours" onClick={() => run("inverted", () => invertSelection(editor))}>◐</button>
       <button title="Flip horizontal" onClick={() => run("flipped horizontally", () => flipSelection(editor, "h"))}>⇄</button>
       <button title="Flip vertical" onClick={() => run("flipped vertically", () => flipSelection(editor, "v"))}>⇅</button>

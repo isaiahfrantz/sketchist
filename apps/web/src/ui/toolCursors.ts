@@ -76,11 +76,8 @@ const GLYPHS: Record<string, Glyph> = {
       + '<path d="M10.5 13a1.5 1.5 0 0 1 3 0c0 2-1 2.5-1 4" stroke="currentColor"/>',
     hot: [12, 20],
   },
-  "core.magic": {
-    inner: '<path d="M5 19L14 10" stroke="currentColor"/>'
-      + '<path d="M17 3l1.2 2.8L21 7l-2.8 1.2L17 11l-1.2-2.8L13 7l2.8-1.2z" fill="currentColor" stroke="none"/>',
-    hot: [5, 19],
-  },
+  // core.magic deliberately has NO glyph: the wand is a selection tool and
+  // the normal pointer reads better than the icon (§6.38b user request)
 };
 
 const cursorSvg = (inner: string) =>
@@ -91,8 +88,11 @@ const cursorSvg = (inner: string) =>
   + `<g color="#20242c" fill="none" stroke="#20242c" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${inner}</g>`
   + "</svg>";
 
-/** CSS `cursor` value for a tool: its icon (with hotspot), `crosshair` fallback. */
+/** CSS `cursor` value for a tool: its icon (with hotspot), `crosshair`
+ *  fallback. The wand gets the NORMAL pointer (§6.38b): selection tools read
+ *  better with the system arrow than with a custom glyph. */
 export function toolCursorCss(toolId: string | null | undefined): string {
+  if (toolId === "core.magic") return "default";
   const g = toolId ? GLYPHS[toolId] : undefined;
   if (!g) return "crosshair";
   const url = `data:image/svg+xml,${encodeURIComponent(cursorSvg(g.inner))}`;
