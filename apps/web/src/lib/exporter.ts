@@ -4,7 +4,6 @@
  * the screen exactly — paint clipped to cells, cell canvases transformed,
  * lettering topmost. Open live surfaces win over disk (authoritative grid).
  */
-import { PDFDocument } from "pdf-lib";
 import { makeCbz, PagePersistence, cellDocId, pageDocId, type Cell } from "@gutterpen/engine";
 import { paintPage } from "./compositor";
 import { PAGE_W, PAGE_H, type BookEditor } from "./editor";
@@ -102,6 +101,9 @@ export interface PdfOptions {
 export async function exportBookPdfBytes(ed: BookEditor, opts: PdfOptions = {}): Promise<Uint8Array> {
   const dpi = opts.dpi ?? 150;
   const scale = dpi / BASE_DPI;
+  // PERF-05: code-split pdf-lib (~550 kB) so the initial web bundle stays
+  // under Vite's 500 kB warning threshold
+  const { PDFDocument } = await import("pdf-lib");
   const pdf = await PDFDocument.create();
   // physical size from the working raster at BASE_DPI (constant across dpi)
   const pageW = PAGE_W * PT_PER_PX, pageH = PAGE_H * PT_PER_PX;

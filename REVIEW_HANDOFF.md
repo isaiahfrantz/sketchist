@@ -126,6 +126,7 @@ Out of **33** items in Round 1:
 ---
 
 #### - [ ] `BUG-03`, `BUG-05`, `BUG-07`, `BUG-08`, `BUG-14`, `BUG-15` (Medium — Missing Regression Tests): Lock in Phase-3 fixes with real tests
+NOTE (round 4): BUG-05 stays open — an in-evaluate cell-canvas seed misses the cell doc-id convention the exporter reads; the test needs a UI-driven stroke variant. BUG-14 delete pair and BUG-16 remount also stay open with diagnostics recorded in DESIGN §11 (round 4).
 NOTE (round 3): BUG-03/07/08 tested in e2e/r2-lock.mjs; BUG-15 offset logic unit-tested via canvasLocalSample; BUG-05 export-parity and the BUG-14 delete-children pair remain open.
 - **Re-review finding:** The code changes in `65df175` look structurally sound, **but zero tests were written for any of them**. Add the required regression tests:
   1. **`BUG-03` test** (`e2e/m4-letter.mjs`): Create a wide (`400×140`) opaque balloon rotated `45°` (`Math.PI / 4`) over a dark background and assert pixels along the 45° diagonal are balloon-white while pixels at 90° outside the 45° ellipse are dark (proving no `2×` rotation); plus enable `containInCell: true` on balloon 1 and assert balloon 2 still renders at its expected page position (proving balanced `save`/`restore`).
@@ -230,7 +231,7 @@ NOTE (round 3): Editor unmount now flushes saveAll (hash nav fires no pagehide);
 
 ---
 
-#### - [ ] `PERF-05` (Medium): Dynamic-import `pdf-lib` so initial web bundle drops below 500 KB
+#### - [x] `PERF-05` (Medium): Dynamic-import `pdf-lib` so initial web bundle drops below 500 KB — fixed: `await import("pdf-lib")` inside exportBookPdfBytes; build warning gone, m5 e2e green
 - **Where:** `apps/web/src/lib/exporter.ts:7`, `102-120`.
 - **Required fix:** Remove top-level `import { PDFDocument } from "pdf-lib"` and use `const { PDFDocument } = await import("pdf-lib");` inside `exportBookPdfBytes`.
 - **Verification test:** `pnpm build` completes with **zero** Vite >500 kB chunk warnings (`dist/assets/index-*.js` drops from ~858 KB to ~310 KB), and `e2e/m5-export.mjs` passes.
