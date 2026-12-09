@@ -1177,6 +1177,10 @@ function AddCellModal({ editor, pageId, onClose, onCreated, onOpenBuilder }: {
     const cell = makeCell(newCellId(), centerShape(shape, PAGE_W / 2 + (n % 5) * 24, PAGE_H / 2 + (n % 5) * 24));
     editor.setCells(pageId, [...editor.cellsOf(pageId), cell]);
     editor.selectedCellId = cell.id;
+    // land in the cells designer so the new cell is visibly selected and
+    // draggable right away (§6.38c — user report: "created a cell but I
+    // can't select and move it"; in draw mode a drag only paints)
+    editor.mode = "cells";
     editor.commitVector(pageId, "cells", before,
       { cells: editor.cellsOf(pageId), objects: editor.objectsOf(pageId) });
     void editor.saveBook();

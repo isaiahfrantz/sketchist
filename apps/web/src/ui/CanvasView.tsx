@@ -433,6 +433,9 @@ export function CanvasView({ editor, requestRerender, notify }: Props) {
     const tryMagicSelect = (e: PointerEvent): boolean => {
       const s = surface();
       if (s.page.tool.id !== "core.magic") return false;
+      // the cells designer and lettering own the pointer in their modes
+      // (§6.38c): a wand click there must not block cell/object gestures
+      if (editor.mode === "cells" || editor.mode === "letter") return false;
       const pm = pagePoint(e);
       clipboard.setCursorHint(pm);
       const m = floodSelect(s.page.grid, Math.floor(pm.x), Math.floor(pm.y));
@@ -494,7 +497,10 @@ export function CanvasView({ editor, requestRerender, notify }: Props) {
 
       const s = surface();
       if (s.kind === "cell") {
-        // drawing inside the cell canvas
+        // drawing inside the cell canvas — the wand never paints there
+        // (§6.37); in cells/letter modes its pointer falls through to the
+        // mode's own gestures instead (§6.38c)
+        if (s.page.tool.id === "core.magic") return;
         if (drawPointer === null) { drawPointer = e.pointerId; s.page.beginStroke(toSample(e)); }
         return;
       }

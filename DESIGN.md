@@ -647,6 +647,30 @@ User request: "the app should be centered in the page with the controls wrapped 
   to `default`; driving the colour input recolors the ink at the stroke to
   red on the grid).
 
+### 6.38c Cell creation lands in the designer; the wand stops blocking cell gestures (2026-12-08)
+
+- **User report**: "I created a cell on the third page but I can't select and
+  move it." Two compounding causes, both fixed:
+  1. **Add-cell left the mode alone**: `AddCellModal.add()` set
+     `selectedCellId` but the editor stayed in **draw** mode — where the
+     selection chrome never renders (it is cells-mode-only) and a drag only
+     paints. Creating a cell now switches to **cells** mode, so the new cell
+     is visibly selected and draggable immediately.
+  2. **The wand swallowed the designer's pointer**: the page tool persists
+     across modes (the tool grid is draw-mode/cell-canvas-only by design), so
+     with the wand active from magic-select testing, every pointerdown in
+     cells mode hit the magic intercept before `beginCellsInteraction` —
+     cells could not be moved even in the right mode. `tryMagicSelect` now
+     returns false in cells/letter modes (the mode's own gestures win), and
+     the cell-canvas branch got an explicit "the wand never paints" guard.
+- **Repro notes**: the magic intercept runs before the mode dispatch in
+  `onDown` (both mouse and touch paths); hit-testing a drag needs
+  `viewReset()` first (fit-width leaves a different scale — the debug
+  harnesses kept tripping on this).
+- **Lock-in**: `e2e/cells-manage.mjs` +2 (adding a cell lands in cells mode;
+  with the wand as the persisted tool a touch drag still moves the cell
+  exactly +100px). 14→16 checks.
+
 ---
 
 ## 7. Testing & quality (kept current per AGENTS.md)
@@ -744,3 +768,4 @@ Recorded device traces from the iPad (M6) get committed as regression fixtures.
 - 2026-12-08 (magic-select visibility + tool cursors) — user on a laptop touchpad reports magic select "isnt doing anything"; headless repro with real mouse events works (selection state + outline screenshot-verified), so the residual gap is input-type + diagnosability: some Linux touchpad/driver configs deliver taps as pointerType "touch" (BTN_TOUCH), which the pre-6.37b build panned on instead of selecting. Shipped: (1) status-line feedback via a new CanvasView `notify` prop so every magic click reports what happened; (2) marching-ants perimeter (animated lineDashOffset over a white halo) so a live selection is unmistakable, and the wand now selects the cell being edited from inside a cell canvas; (3) tool-icon mouse cursors — new `toolCursors.ts` renders each tool glyph as a 24x24 SVG data-URI cursor (white halo + dark ink, per-tool hotspot at the contact point), swapped on the canvas when the tool changes; SVG cursors are Chromium/Firefox-only so the CSS falls back to `crosshair` for Safari. m3 +2. See 6.37c.
 - 2026-12-08 (content-aware magic select + selection effects) — user clarified the wand must select the drawn ink (the house), not the panel: "it should select the perimeter of the drawn line/object inside of the cell… let me copy, paste, and apply effects (shrink, grow, change color, stretch, invert, rotate, flip) to the selected object". Shipped GIMP fuzzy-select parity: new engine raster/selection.ts — SelMask (page-space pixel mask + tight bounds + precomputed boundary pixels for marching ants), floodSelect (seeded 8-connected BFS over seed-colour ink at tolerance 48 + gap bridging that crosses empty gaps <= 6px and then follows contiguous same-colour ink indefinitely, so a house drawn in near-touching strokes selects as one object), grow/shrink morphology, and extract/erase/recolor (alpha-preserving)/invert/flip/rotate/stretch pixel ops, all dirty-rect tracked. App: editor.selectionMask; wand click floods the grid under the pointer; copy/cut/paste/Delete/Escape route through the mask; new floating #selection-bar toolbar with every effect + clear. Three bugs found and fixed while locking in: grow/shrink returned scratch-coordinate masks (positions jumped to the page corner — unit tests now pin positions and the dilation scan is full-range); the m3 harness lacked the canvas-rect offset for mouse clicks (the old shape-based check had passed by luck); the Delete check now asserts grid alpha because marching ants pollute a canvas ink count. DESIGN 6.38.
 - 2026-12-08 (selection colour chooser + wand cursor) — two user follow-ups on the selection toolbar: the recolor button silently applied the current tool colour with no way to choose, and the wand's icon cursor should be the normal pointer instead. Shipped: the 🎨 button is now a native `<input type="color">` styled as a toolbar button (swatch = active tool colour) that recolors the selection on confirm (alpha-preserving); `toolCursors.ts` drops the magic glyph so `core.magic` resolves to `default` — selection tools get the system arrow, painting tools keep icon cursors. m3 +2 (49). DESIGN 6.38b.
+- 2026-12-08 (cell creation + wand blocking) — user: "I created a cell on the third page but I can't select and move it". Two compounding causes: (1) AddCellModal set selectedCellId but left the mode at draw, where the selection chrome never renders and drags only paint — creating a cell now switches to cells mode so it is immediately selectable/movable; (2) the page tool persists across modes (the tool grid is draw/cell-canvas-only by design), so with the wand active from magic-select testing every pointerdown in cells mode hit the magic intercept before beginCellsInteraction — tryMagicSelect now yields in cells/letter modes and the cell-canvas branch guards against the wand painting. Lock-in: cells-manage +2 (lands-in-cells-mode; wand-persisted touch drag still moves +100px). DESIGN 6.38c.

@@ -81,6 +81,11 @@ export async function runSpec({ url }) {
     check("picking a stock shape adds + selects a cell",
       (await cellCount()) === n0 + 1
       && await page.evaluate(() => window.__gpen.editor.selectedCellId !== null));
+    // the designer opens with the cell ready to place (§6.38c user report:
+    // "created a cell but I can't select and move it" — in draw mode a drag
+    // only paints, and the selection chrome never shows)
+    check("adding a cell lands in cells mode",
+      await page.evaluate(() => window.__gpen.editor.mode === "cells"));
 
     // ---------- 3. duplicate + delete ----------
     const n1 = await cellCount();
@@ -122,6 +127,34 @@ export async function runSpec({ url }) {
     const after = await page.evaluate(() => window.__gpen.editor.cellsOf(window.__gpen.editor.activePageId)[0].shape.points[0].x);
     check("touch drag moves a cell (not a view pan)", Math.abs(after - before - 100) < 1,
       `dx=${after - before}`);
+
+    // ---------- 4b. the wand must not block cell gestures (§6.38c) ----------
+    // the page tool persists across modes: pick the wand in draw mode, go
+    // back to the designer, and the cell must still move (before the fix the
+    // magic intercept swallowed every pointerdown, cells mode or not)
+    await page.click("text=✏️ Draw");
+    await page.click('[data-tool="core.magic"]');
+    await page.click("text=▦ Cells");
+    const toolNow = await page.evaluate(() => window.__gpen.editor.surface.page.tool.id);
+    const bx2 = await page.evaluate(() => window.__gpen.editor.cellsOf(window.__gpen.editor.activePageId)[0].shape.points[0].x);
+    await page.evaluate(() => {
+      const canvas = document.getElementById("view");
+      const rect = canvas.getBoundingClientRect();
+      // cell-t now spans (400,300)-(800,600): grab its centre (600,450)
+      const sx = rect.left + 20 + 0.35 * 600;
+      const sy = rect.top + 20 + 0.35 * 450;
+      const ev = (type, x, last) => new PointerEvent(type, {
+        pointerId: 11, pointerType: "touch", isPrimary: true, button: 0,
+        buttons: last ? 0 : 1, pressure: last ? 0 : 0.5,
+        clientX: x, clientY: sy, bubbles: true, cancelable: true,
+      });
+      canvas.dispatchEvent(ev("pointerdown", sx, false));
+      canvas.dispatchEvent(ev("pointermove", sx + 35, false));
+      canvas.dispatchEvent(ev("pointerup", sx + 35, true));
+    });
+    const ax2 = await page.evaluate(() => window.__gpen.editor.cellsOf(window.__gpen.editor.activePageId)[0].shape.points[0].x);
+    check("the wand does not block moving a cell (tool persists across modes)",
+      toolNow === "core.magic" && Math.abs(ax2 - bx2 - 100) < 1, `dx=${ax2 - bx2}`);
 
     // ---------- 5. gap line: offset outline stroked on the behind cell ----------
     await page.evaluate(() => {
