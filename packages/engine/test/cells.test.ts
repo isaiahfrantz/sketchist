@@ -5,7 +5,7 @@ import {
   defaultBorder, identityTransform, makeCell, newCellId,
   pageContentBounds, clampPointToBox, clampShapeToBox, PAGE_MARGIN_FRAC,
   LibraryStore, MemoryStore, pageDocId,
-  buildRepeatCell, unitProfile, REPEAT_SAMPLES, offsetPolygon,
+  buildRepeatCell, unitProfile, REPEAT_SAMPLES, offsetPolygon, rotateCellShape, ELLIPSE_SEGMENTS,
   type Cell, type CellShape,
 } from "@gutterpen/engine";
 
@@ -354,5 +354,40 @@ describe("offsetPolygon (cell gap geometry, §6.31)", () => {
       expect(near.length).toBeGreaterThanOrEqual(3);
       for (const p of near) expect(Math.hypot(p.x - c.x, p.y - c.y)).toBeCloseTo(12, 6);
     }
+  });
+});
+
+describe("rotateCellShape (§6.38e)", () => {
+  it("rect becomes its four rotated corners; 90° swaps the bbox dims", () => {
+    const r = rotateCellShape(rect(0, 0, 40, 20), Math.PI / 2, { x: 20, y: 10 });
+    expect(r.kind).toBe("freehand");
+    expect(r.points.length).toBe(4);
+    const b = shapeBounds(r);
+    expect(Math.round(b.w)).toBe(20);
+    expect(Math.round(b.h)).toBe(40);
+    // the centroid stays on the pivot
+    const cx = r.points.reduce((a, p) => a + p.x, 0) / 4;
+    const cy = r.points.reduce((a, p) => a + p.y, 0) / 4;
+    expect(cx).toBeCloseTo(20, 6);
+    expect(cy).toBeCloseTo(10, 6);
+  });
+  it("polygon rotates about the pivot", () => {
+    const tri: CellShape = { kind: "polygon", points: [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 0, y: 10 }] };
+    const r = rotateCellShape(tri, Math.PI, { x: 0, y: 0 });
+    expect(r.kind).toBe("polygon");
+    // sin(π) is ~1e-16, not exactly 0 — compare numerically
+    expect(r.points[1].x).toBeCloseTo(-10, 9);
+    expect(r.points[1].y).toBeCloseTo(0, 9);
+    expect(r.points[2].x).toBeCloseTo(0, 9);
+    expect(r.points[2].y).toBeCloseTo(-10, 9);
+  });
+  it("ellipse samples out to a rotated freehand outline", () => {
+    const e: CellShape = { kind: "ellipse", points: [{ x: 0, y: 0 }, { x: 40, y: 20 }] };
+    const r = rotateCellShape(e, 0.5, { x: 20, y: 10 });
+    expect(r.kind).toBe("freehand");
+    expect(r.points.length).toBe(ELLIPSE_SEGMENTS);
+    const b = shapeBounds(r);
+    // tilting a wide ellipse grows its bbox height (width narrows slightly)
+    expect(b.h).toBeGreaterThan(20);
   });
 });

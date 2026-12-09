@@ -346,6 +346,16 @@ export function cellRotateHandlePos(cell: Cell, viewScale: number): Pt {
   return { x: b.x + b.w / 2, y: b.y - 36 / viewScale };
 }
 
+/**
+ * Shape-rotate handle (§6.38e): beyond the top-right corner, orange ring —
+ * distinct from the blue top-centre handle, which turns the cell's VIEW.
+ * Dragging this one rotates the cell SHAPE about its centre.
+ */
+export function cellShapeRotateHandlePos(cell: Cell, viewScale: number): Pt {
+  const b = shapeBounds(cell.shape);
+  return { x: b.x + b.w + 22 / viewScale, y: b.y - 22 / viewScale };
+}
+
 function drawSelection(ctx: CanvasRenderingContext2D, cell: Cell, viewScale: number) {
   ctx.save();
   ctx.strokeStyle = "#3a86ff";
@@ -366,6 +376,37 @@ function drawSelection(ctx: CanvasRenderingContext2D, cell: Cell, viewScale: num
   ctx.beginPath();
   ctx.arc(hp.x, hp.y, 7 / viewScale, 0, Math.PI * 2);
   ctx.fill();
+  // corner resize handles (§6.38e): rect/ellipse get visible corner squares —
+  // polygon/freehand vertices come from the designVertex pass
+  if (cell.shape.kind === "rect" || cell.shape.kind === "ellipse") {
+    const hs = 6 / viewScale;
+    ctx.fillStyle = "#fff";
+    ctx.strokeStyle = "#3a86ff";
+    ctx.lineWidth = Math.max(1, 1.5 / viewScale);
+    for (const [hx, hy] of [
+      [b.x, b.y], [b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [b.x, b.y + b.h],
+    ]) {
+      ctx.beginPath();
+      ctx.rect(hx - hs, hy - hs, hs * 2, hs * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+  // shape-rotate handle (§6.38e): orange disc beyond the top-right corner
+  const sp = cellShapeRotateHandlePos(cell, viewScale);
+  ctx.strokeStyle = "#f4a261";
+  ctx.lineWidth = Math.max(1, 1.5 / viewScale);
+  ctx.beginPath();
+  ctx.moveTo(b.x + b.w, b.y);
+  ctx.lineTo(sp.x, sp.y);
+  ctx.stroke();
+  ctx.fillStyle = "#f4a261";
+  ctx.beginPath();
+  ctx.arc(sp.x, sp.y, 7 / viewScale, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "#fff";
+  ctx.lineWidth = Math.max(1, 1 / viewScale);
+  ctx.stroke();
   ctx.restore();
 }
 

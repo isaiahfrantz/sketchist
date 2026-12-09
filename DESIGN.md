@@ -704,6 +704,37 @@ Four user requests in one pass:
   the viewport centre; the section restores viewReset for the pixel-scanning
   sections that follow).
 
+### 6.38e Deterministic row navigation; visible resize corners; shape-rotate handle (2026-12-08)
+
+- **User reports**: "scrolling to a page or cell using the buttons in the list
+  is pretty flakey" + "I still dont see how to resize a cell or rotate it".
+- **Navigation**: (1) `BookEditor.openPage`/`openCellCanvas` now take an
+  `openSeq` generation — rapid successive row clicks land on the LAST clicked
+  page, not whichever load finished last, and both return a boolean so callers
+  bail out when superseded. (2) A **page** row click now `fitWidth()`s after
+  opening (deterministic full-width landing) instead of keeping whatever pan
+  the previous page had. (3) A **cell** row click fits first, then centres the
+  cell (`centerOnPageRect`), so the landing is reproducible.
+- **Resize, visible**: selected rect/ellipse cells now draw **four white corner
+  squares** (polygon/freehand vertices were already drawn by the
+  designVertex pass). A grab on the selected rect/ellipse's corner/edge now
+  resizes **even when the point sits exactly on the outline** —
+  `pointInShape` is ambiguous at the boundary and the corner handles are drawn
+  centred on it; without the `nearCellEdge` fallback for the selected cell,
+  grabbing a corner spawned a stray freehand cell instead (found by the new
+  e2e check, which grabs the exact corner).
+- **Rotate, real**: the blue top-centre handle turns the cell's VIEW (the
+  drawing inside the panel — kept, m2 depends on it). The new **orange disc
+  beyond the top-right corner** rotates the cell SHAPE about its centre
+  (engine `rotateCellShape`; rect → its four rotated corners, ellipse → a
+  sampled rotated outline, polygon/freehand → rotated points; Shift snaps to
+  15°; the gesture rides the `cellDrag` system so it commits one undo step
+  and saves like the others).
+- **Lock-in**: engine cells.test.ts +3 (rotateCellShape rect/polygon/ellipse);
+  cells-manage e2e +2 (corner-handle drag resizes exactly +100/+100; orange
+  handle rotates the rect into 4 freehand corners with the centroid pinned to
+  the pivot). 18→20 checks.
+
 ---
 
 ## 7. Testing & quality (kept current per AGENTS.md)
@@ -803,3 +834,4 @@ Recorded device traces from the iPad (M6) get committed as regression fixtures.
 - 2026-12-08 (selection colour chooser + wand cursor) — two user follow-ups on the selection toolbar: the recolor button silently applied the current tool colour with no way to choose, and the wand's icon cursor should be the normal pointer instead. Shipped: the 🎨 button is now a native `<input type="color">` styled as a toolbar button (swatch = active tool colour) that recolors the selection on confirm (alpha-preserving); `toolCursors.ts` drops the magic glyph so `core.magic` resolves to `default` — selection tools get the system arrow, painting tools keep icon cursors. m3 +2 (49). DESIGN 6.38b.
 - 2026-12-08 (cell creation + wand blocking) — user: "I created a cell on the third page but I can't select and move it". Two compounding causes: (1) AddCellModal set selectedCellId but left the mode at draw, where the selection chrome never renders and drags only paint — creating a cell now switches to cells mode so it is immediately selectable/movable; (2) the page tool persists across modes (the tool grid is draw/cell-canvas-only by design), so with the wand active from magic-select testing every pointerdown in cells mode hit the magic intercept before beginCellsInteraction — tryMagicSelect now yields in cells/letter modes and the cell-canvas branch guards against the wand painting. Lock-in: cells-manage +2 (lands-in-cells-mode; wand-persisted touch drag still moves +100px). DESIGN 6.38c.
 - 2026-12-08 (cell-row navigation + shape presets + builder tiling) — four user requests: child cell rows show just the cell number (no page label); clicking a cell row opens its page, enters cells mode, selects and centres the cell (ready to move/resize/edit borders — the cell canvas stays one double-click away); the add-cell popup gains triangle + trapezoid presets; and the custom-segment builder "wasn't laying them end to end, it was doing a strange wrapping" — root cause: unitProfile normalised the deviation by the drawn bbox HEIGHT, so tiling amplified it by spanX/spanY (a gentle 10:1 wave became a +/-0.5-tile zigzag tangle). It now normalises by the drawn WIDTH (clamped +/-0.5) so tiles keep the drawn aspect, plus an edges selector for rect cells (all four, the 6.34 default, or top-only closed with straight sides). Lock-in: engine +2 (aspect regression, edges=1 geometry), repeat-cell +2 (selector + top-only creation), cells-manage +2 (row label, row-click navigation/centring); m2 section 9 rewritten for the new row contract, with viewReset + a Draw-button click so the fixed-coordinate sections after it stay deterministic. DESIGN 6.38d.
+- 2026-12-08 (navigation determinism + resize/rotate handles) — user: row-button navigation is "pretty flakey" and they still can't see how to resize or rotate a cell. Fixes: openPage/openCellCanvas take an openSeq generation so rapid row clicks land on the LAST clicked page (and callers bail when superseded); page rows fitWidth after opening; cell rows fit + centre deterministically. Resize became visible: selected rect/ellipse cells draw four white corner squares, and a grab on the selected cell's corner/edge resizes even exactly on the outline (pointInShape is boundary-ambiguous — without the nearCellEdge fallback, grabbing a corner spawned a stray freehand cell; the new e2e grabs the exact corner and caught it). Rotate became real: the blue top-centre handle still turns the cell VIEW, and a new orange disc beyond the top-right corner rotates the cell SHAPE via engine rotateCellShape (rect/ellipse convert to freehand polygons; Shift snaps 15°; rides the cellDrag undo/save path). Lock-in: engine +3, cells-manage +2 (284 e2e). DESIGN 6.38e.

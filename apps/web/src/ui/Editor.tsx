@@ -1410,19 +1410,26 @@ function DrawingsMenu({ editor, version, bump, onDeleteCell, onDuplicateCell, on
   }[] = [];
   for (const pid of editor.book.pageOrder) {
     const label = pageLabel(editor.book, pid);
-    items.push({ docId: `${editor.book.meta.id}--${pid}`, label, open: () => editor.openPage(pid), kind: "page", pageId: pid });
+    items.push({ docId: `${editor.book.meta.id}--${pid}`, label,
+      // §6.38e: a row click always brings the page into view (deterministic
+      // full-width landing) instead of keeping whatever pan the last page had
+      open: async () => { if (await editor.openPage(pid)) fitWidth(); },
+      kind: "page", pageId: pid });
     editor.cellsOf(pid).forEach((c, ci) => {
       items.push({
         docId: `${editor.book.meta.id}--${pid}--${c.id}`,
         // child rows show just the cell number (§6.38d user request)
         label: `cell ${ci + 1}`,
         // §6.38d: open the page, select the cell and centre it — ready to
-        // move/resize/edit; double-click on the canvas still opens the
-        // cell's own drawing canvas
+        // move/resize/edit vertices and borders; double-click on the canvas
+        // still opens the cell's own drawing canvas. §6.38e: fit the view
+        // first so the landing is deterministic, and bail out when a newer
+        // row click took over while the page was loading.
         open: async () => {
-          await editor.openPage(pid);
+          if (!(await editor.openPage(pid))) return;
           editor.mode = "cells";
           editor.selectedCellId = c.id;
+          fitWidth();
           const b = shapeBounds(c.shape);
           centerOnPageRect(b.x, b.y, b.w, b.h);
         },

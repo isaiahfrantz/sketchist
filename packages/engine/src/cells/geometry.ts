@@ -243,3 +243,36 @@ export function polygonFlatPoints(poly: Pt[]): number[] {
   for (const p of poly) { out.push(p.x, p.y); }
   return out;
 }
+
+/**
+ * Rotate a cell's shape about a pivot (§6.38e — the shape-rotate handle).
+ * rect/ellipse are axis-aligned by definition, so they convert to freehand
+ * polygons: a rect becomes its four rotated corners, an ellipse a sampled
+ * rotated outline. polygon/freehand rotate their points as-is. The result
+ * stays vertex-editable like any other cell.
+ */
+export function rotateCellShape(shape: CellShape, angle: number, cp: Pt): CellShape {
+  const c = Math.cos(angle), s = Math.sin(angle);
+  const rot = (p: Pt): Pt => {
+    const dx = p.x - cp.x, dy = p.y - cp.y;
+    return { x: cp.x + dx * c - dy * s, y: cp.y + dx * s + dy * c };
+  };
+  if (shape.kind === "rect" || shape.kind === "ellipse") {
+    const b = shapeBounds(shape);
+    const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+    if (shape.kind === "rect") {
+      const corners: Pt[] = [
+        { x: b.x, y: b.y }, { x: b.x + b.w, y: b.y },
+        { x: b.x + b.w, y: b.y + b.h }, { x: b.x, y: b.y + b.h },
+      ];
+      return { kind: "freehand", points: corners.map(rot) };
+    }
+    const pts: Pt[] = [];
+    for (let i = 0; i < ELLIPSE_SEGMENTS; i++) {
+      const th = (2 * Math.PI * i) / ELLIPSE_SEGMENTS;
+      pts.push(rot({ x: cx + (b.w / 2) * Math.cos(th), y: cy + (b.h / 2) * Math.sin(th) }));
+    }
+    return { kind: "freehand", points: pts };
+  }
+  return { ...shape, points: shape.points.map(rot) };
+}

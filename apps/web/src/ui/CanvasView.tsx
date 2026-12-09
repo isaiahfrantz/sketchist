@@ -13,8 +13,8 @@ import { useEffect, useRef, useState } from "react";
 import {
   shapeBounds, withMovedVertex, withResizedBox, pointInShape, newCellId, makeCell,
   cellDocId, PagePersistence, pageToCanvas, rotateCellView, wrapText,
-  pageContentBounds, clampPointToBox, clampShapeToBox, floodSelect,
-  type Cell, type CellTransform, type StylusSample, type TopObject, type TileGrid,
+  pageContentBounds, clampPointToBox, clampShapeToBox, floodSelect, rotateCellShape,
+  type Cell, type CellTransform, type StylusSample, type TopObject, type TileGrid, type Pt,
 } from "@gutterpen/engine";
 import { PAGE_W, PAGE_H, type BookEditor } from "../lib/editor";
 import { view, setViewportSize, fitWidth, subscribeView, notifyView, viewReset } from "../lib/view";
@@ -22,7 +22,7 @@ import { subscribeRotation } from "../lib/orientation";
 import { clipboard } from "../lib/clipboard";
 import { toolCursorCss } from "./toolCursors";
 import {
-  drawFrame, hitTestCells, nearCellEdge, screenToPage, cellRotateHandlePos,
+  drawFrame, hitTestCells, nearCellEdge, screenToPage, cellRotateHandlePos, cellShapeRotateHandlePos,
   hitTestTopObjects, resizeBalloonCorner, rotateBalloonTo,
 } from "../lib/compositor";
 import { exportPagePngBytes, exportBookCbzBytes, exportBookPdfBytes, exportBookWebtoonBytes } from "../lib/exporter";
@@ -252,6 +252,7 @@ export function CanvasView({ editor, requestRerender, notify }: Props) {
       | { kind: "move"; cellId: string; start: { x: number; y: number }; orig: Cell["shape"] }
       | { kind: "resize"; cellId: string; anchor: { x: number; y: number } }
       | { kind: "vertex"; cellId: string; index: number }
+      | { kind: "rotshape"; cellId: string; cp: Pt; angle0: number; origShape: Cell["shape"] }
       | { kind: "newfreehand"; points: { x: number; y: number }[] };
     let cellDrag: CellDrag | null = null;
 
@@ -396,6 +397,23 @@ export function CanvasView({ editor, requestRerender, notify }: Props) {
         }
       }
       vecBefore = { pageId: s.pageId, ...editor.snapshotScene(s.pageId) };
+      // shape-rotate handle (§6.38e): the orange disc beyond the top-right
+      // corner turns the cell SHAPE about its centre (the blue top-centre
+      // handle above turns the cell's VIEW instead). Checked before the
+      // vertex/edge tests so the handle always wins.
+      if (selForRotate) {
+        const sp = cellShapeRotateHandlePos(selForRotate, view.scale);
+        const sb = shapeBounds(selForRotate.shape);
+        const cp = { x: sb.x + sb.w / 2, y: sb.y + sb.h / 2 };
+        if (Math.hypot(sp.x - p.x, sp.y - p.y) <= 14 / view.scale) {
+          cellDrag = {
+            kind: "rotshape", cellId: selForRotate.id, cp,
+            angle0: Math.atan2(p.y - cp.y, p.x - cp.x),
+            origShape: JSON.parse(JSON.stringify(selForRotate.shape)) as Cell["shape"],
+          };
+          return true;
+        }
+      }
       const cells = editor.cellsOf(s.pageId);
       const hit = hitTestCells(cells, p, view.scale, editor.selectedCellId);
       if (hit && hit.vertexIndex >= 0) {
@@ -414,6 +432,21 @@ export function CanvasView({ editor, requestRerender, notify }: Props) {
         } else {
           cellDrag = { kind: "move", cellId: cell.id, start: p, orig: cell.shape };
         }
+        requestRerender();
+        return true;
+      }
+      // §6.38e: a grab on the SELECTED rect/ellipse's corner or edge resizes
+      // even when the point sits exactly on the outline — pointInShape is
+      // ambiguous at the boundary, and the visible corner handles are drawn
+      // centred on it (without this, grabbing a corner spawned a stray
+      // freehand cell instead of resizing)
+      const selForEdge = selectedCellForGesture();
+      if (selForEdge && (selForEdge.shape.kind === "rect" || selForEdge.shape.kind === "ellipse")
+          && nearCellEdge(selForEdge, p, view.scale)) {
+        const b = shapeBounds(selForEdge.shape);
+        const fx = p.x < b.x + b.w / 2 ? b.x + b.w : b.x;
+        const fy = p.y < b.y + b.h / 2 ? b.y + b.h : b.y;
+        cellDrag = { kind: "resize", cellId: selForEdge.id, anchor: { x: fx, y: fy } };
         requestRerender();
         return true;
       }
@@ -689,6 +722,12 @@ export function CanvasView({ editor, requestRerender, notify }: Props) {
       } else if (drag.kind === "vertex" && idx >= 0) {
         cells[idx] = { ...cells[idx], shape: withMovedVertex(cells[idx].shape, drag.index, clampPointToBox(p, contentBox)) };
         editor.setCells(s.pageId, cells);
+      } else if (drag.kind === "rotshape" && idx >= 0) {
+        // rotate from the gesture-start shape (no drift); Shift snaps to 15°
+        let d = Math.atan2(p.y - drag.cp.y, p.x - drag.cp.x) - drag.angle0;
+        if (e.shiftKey) { const step = Math.PI / 12; d = Math.round(d / step) * step; }
+        cells[idx] = { ...cells[idx], shape: rotateCellShape(drag.origShape, d, drag.cp) };
+        editor.setCells(s.pageId, cells);
       } else if (drag.kind === "newfreehand") {
         const last = drag.points[drag.points.length - 1];
         if (Math.hypot(p.x - last.x, p.y - last.y) > 6 / view.scale) drag.points.push(clampPointToBox(p, contentBox));
@@ -826,6 +865,10 @@ export function CanvasView({ editor, requestRerender, notify }: Props) {
         if (s.kind !== "page" || !editor.selectedCellId) return null;
         const c = editor.cellsOf(s.pageId).find((x) => x.id === editor.selectedCellId);
         return c ? cellRotateHandlePos(c, view.scale) : null;
+      },
+      cellShapeRotateHandlePos: (cellId: string) => {
+        const c = editor.cellsOf(editor.activePageId).find((x) => x.id === cellId);
+        return c ? cellShapeRotateHandlePos(c, view.scale) : null;
       },
     };
 

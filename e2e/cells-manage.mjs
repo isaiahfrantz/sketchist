@@ -184,6 +184,53 @@ export async function runSpec({ url }) {
     await page.evaluate(() => window.__gpen.viewReset());
     await page.waitForTimeout(150);
 
+    // ---------- 4d. visible corner handles resize; the orange handle rotates (§6.38e) ----------
+    // cell-t spans (500,300)-(900,600) after the two +100 drags
+    const dragPen = (pts, shift) => page.evaluate(([pts, shift]) => {
+      const canvas = document.getElementById("view");
+      const rect = canvas.getBoundingClientRect();
+      const ev = (type, x, y, last) => new PointerEvent(type, {
+        pointerId: 15, pointerType: "pen", isPrimary: true, button: 0,
+        buttons: last ? 0 : 1, pressure: last ? 0 : 0.6, shiftKey: shift,
+        clientX: rect.left + 20 + 0.35 * x, clientY: rect.top + 20 + 0.35 * y,
+        bubbles: true, cancelable: true,
+      });
+      canvas.dispatchEvent(ev("pointerdown", pts[0][0], pts[0][1], false));
+      for (let i = 1; i < pts.length; i++) canvas.dispatchEvent(ev("pointermove", pts[i][0], pts[i][1], false));
+      canvas.dispatchEvent(ev("pointerup", pts[pts.length - 1][0], pts[pts.length - 1][1], true));
+    }, [pts, shift]);
+    // (a) grab the bottom-right corner (900,600) and pull +100/+100
+    await dragPen([[900, 600], [1000, 700]], false);
+    await page.waitForTimeout(150);
+    const afterResize = await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const c = ed.cellsOf(ed.activePageId).find((x) => x.id === "cell-t");
+      return { x1: c.shape.points[1].x, y1: c.shape.points[1].y, kind: c.shape.kind };
+    });
+    check("dragging a corner handle resizes the cell",
+      afterResize.kind === "rect"
+      && Math.abs(afterResize.x1 - 1000) < 2 && Math.abs(afterResize.y1 - 700) < 2,
+      JSON.stringify(afterResize));
+    // (b) the orange shape-rotate handle (beyond the top-right corner) turns
+    // the shape about its centre: rect (500,300)-(1000,700) → 4 freehand corners
+    const handle = await page.evaluate(() => window.__gpen.cellShapeRotateHandlePos("cell-t"));
+    await dragPen([[handle.x, handle.y], [750, 200]], true);
+    await page.waitForTimeout(150);
+    const rot = await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const c = ed.cellsOf(ed.activePageId).find((x) => x.id === "cell-t");
+      const xs = c.shape.points.map((p) => p.x), ys = c.shape.points.map((p) => p.y);
+      return {
+        kind: c.shape.kind, n: c.shape.points.length,
+        cx: xs.reduce((a, v) => a + v, 0) / xs.length,
+        cy: ys.reduce((a, v) => a + v, 0) / ys.length,
+      };
+    });
+    check("the orange handle rotates the cell shape about its centre",
+      rot.kind === "freehand" && rot.n === 4
+      && Math.abs(rot.cx - 750) < 3 && Math.abs(rot.cy - 500) < 3,
+      JSON.stringify(rot));
+
     // ---------- 5. gap line: offset outline stroked on the behind cell ----------
     await page.evaluate(() => {
       const ed = window.__gpen.editor;

@@ -214,22 +214,32 @@ export class BookEditor {
     await this.saveBook();
   }
 
-  async openPage(pageId: string) {
+  /** Open-request sequence: rapid successive row clicks must land on the
+   *  LAST clicked page, not the last one whose load finished (§6.38e). */
+  private openSeq = 0;
+
+  async openPage(pageId: string): Promise<boolean> {
+    const seq = ++this.openSeq;
     const docId = pageDocId(this.book.meta.id, pageId);
     await this.ensureSurface(docId);
+    if (seq !== this.openSeq) return false; // a newer open request took over
     this.activeDocId = docId;
     this.mode = "draw";
     this.selectedCellId = null;
     this.selectedObjectId = null;
     this.hooks.onSurfacesChanged?.();
+    return true;
   }
 
   /** Enter a cell's own canvas (full-size edit mode). */
-  async openCellCanvas(pageId: string, cellId: string) {
+  async openCellCanvas(pageId: string, cellId: string): Promise<boolean> {
+    const seq = ++this.openSeq;
     const docId = cellDocId(this.book.meta.id, pageId, cellId);
     await this.ensureSurface(docId, pageId, cellId);
+    if (seq !== this.openSeq) return false;
     this.activeDocId = docId;
     this.hooks.onSurfacesChanged?.();
+    return true;
   }
 
   get surface(): Surface {
