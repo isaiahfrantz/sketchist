@@ -35,7 +35,7 @@
 
 ---
 
-### - [ ] `BUG-02` (Critical): `GoogleDriveClient` hits nonexistent Drive v3 URLs (guaranteed HTTP 404 in production)
+### - [x] `BUG-02` (Critical): `GoogleDriveClient` hits nonexistent Drive v3 URLs (guaranteed HTTP 404 in production) — fixed in `3d02acf`; tests: packages/engine/test/storage.test.ts (exact Drive URLs + {user:{emailAddress}})
 - **Where:** `packages/engine/src/storage/gdrive.ts:13`, `39-58`, `94-98`; `packages/engine/test/storage.test.ts`.
 - **Root cause:**
   1. `DRIVE_API` is `"https://www.googleapis.com/drive/v3"` and `req(path)` fetches `${DRIVE_API}${path}`.
@@ -62,7 +62,7 @@
 
 ---
 
-### - [ ] `BUG-04` (High): Content-aware magic select (`floodSelect`) gap-bridging wavefront leaks arbitrarily far across empty paper
+### - [x] `BUG-04` (High): Content-aware magic select (`floodSelect`) gap-bridging wavefront leaks arbitrarily far across empty paper — fixed in `3d02acf`; tests: packages/engine/test/selection.test.ts (4px gap onto 206px stroke; far dot excluded)
 - **Where:** `packages/engine/src/raster/selection.ts:126-165`.
 - **Root cause:**
   1. Pass 2 expands `frontier` by 1 px per step through **all** pixels (empty paper and ink alike) and resets a single global `idle = absorbed ? 0 : idle + 1` whenever *any* pixel anywhere on `ring` matches the seed color.
@@ -89,7 +89,7 @@
 
 ---
 
-### - [ ] `BUG-06` (High): `PagePersistence.saveNow()` permanently loses dirty tile snapshots when a write fails, and `OpfsStore.read()` masks I/O errors as missing files
+### - [x] `BUG-06` (High): `PagePersistence.saveNow()` permanently loses dirty tile snapshots when a write fails, and `OpfsStore.read()` masks I/O errors as missing files — fixed in `3d02acf`; tests: packages/engine/test/storage.test.ts (failed write stays pending, retry writes it)
 - **Where:** `packages/engine/src/storage/persistence.ts:98-128`; `apps/web/src/lib/store.ts:25-33`.
 - **Root cause:**
   1. `saveNow()` copies `this.pending` into `queue` and immediately calls `this.pending.clear()` (line 106) *before* encoding or writing. If `codec.encode()` or `store.write()` rejects, `saveNow()` catches and sets status `"error"`, but `this.pending` is now empty — a subsequent retry or `Ctrl+S` writes `meta.json` and reports `"saved"` without ever writing the lost tiles.
@@ -131,7 +131,7 @@
 
 ---
 
-### - [ ] `BUG-10` (Medium): Balloon `"rounded"` and `"shout"` tails self-intersect into bowties, and `fitFontSize` ignores horizontal word overflow
+### - [x] `BUG-10` (Medium): Balloon `"rounded"` and `"shout"` tails self-intersect into bowties, and `fitFontSize` ignores horizontal word overflow — fixed in `3d02acf`; tests: packages/engine/test/objects.test.ts (tail monotonic walk; fitFontSize width)
 - **Where:** `packages/engine/src/objects/geometry.ts:83-101`, `119-134`, `165-178`.
 - **Root cause:**
   1. `"rounded"` tail (lines 93–98): `q1`/`q2` interpolate from `a` (`t = 0`) to `p2` (`t = 1`), but the loop runs `for (let i = N - 1; i >= 1; i--)`, emitting `B(11/12)` (at `p2`) right after `a`, walking *backward* toward `a` (`B(1/12)`), and then jumping back to `p2` (`pts.push(p2, p1)`). Also, both sides share the exact same single midpoint `ctrl`, collapsing tail thickness near the tip; offset `ctrl` slightly toward `p1`/`p2` (or iterate `i = 1; i < N; i++` with distinct side control points) so the tail tapers smoothly without self-crossing.
@@ -142,7 +142,7 @@
 
 ---
 
-### - [ ] `BUG-11` (Medium): `growMask` near top/left page border produces negative coords that corrupt packed `Uint32Array` edges
+### - [x] `BUG-11` (Medium): `growMask` near top/left page border produces negative coords that corrupt packed `Uint32Array` edges — fixed in `3d02acf`; tests: packages/engine/test/selection.test.ts (grow at (1,1): non-negative bounds, clean edge packing)
 - **Where:** `packages/engine/src/raster/selection.ts:35-47`, `172-196`.
 - **Root cause:** `growMask(m, r)` returns `tighten(m.ox - pad, m.oy - pad, w, h, cur)` without clamping to `>= 0` (or page width/height), and assumes `r` is a positive integer (`const pad = r` — fractional `r` breaks `Uint8Array(w * h)` indexing). When `m.ox < pad` or `m.oy < pad`, `px` or `py` is negative; in `edgesOf()`, `((px << 16) | py) >>> 0` bitwise-ORs a negative signed 32-bit `py` (`0xffff_fffe`), wiping out `px` in the upper 16 bits (`x` decodes as `65535`).
 - **Required fix:** `r = Math.floor(r)`; clamp dilated mask bounds to `[0, pageW) × [0, pageH)` (pass optional grid bounds or clamp `ox >= 0, oy >= 0`), and mask `((px & 0xffff) << 16) | (py & 0xffff)` in `edgesOf`.
@@ -161,7 +161,7 @@
 
 ---
 
-### - [ ] `BUG-13` (Medium): Deleting books, pages, or cells leaks raster tile files in storage & bloats backups; undoing after `removePage` resurrects zombie pages
+### - [x] `BUG-13` (Medium): Deleting books, pages, or cells leaks raster tile files in storage & bloats backups; undoing after `removePage` resurrects zombie pages — fixed in `3d02acf`; tests: e2e/m2-books-cells.mjs (page removal purges docs, undo drops entries) + deleteBook purge in library.ts
 - **Where:** `packages/engine/src/library.ts:50-53`; `apps/web/src/lib/editor.ts:92-114`, `181-193`; `apps/web/src/ui/Editor.tsx:70-77`, `384-393`; `packages/engine/src/storage/persistence.ts:94-99`.
 - **Root cause:**
   1. `LibraryStore.deleteBook(id)` removes only `books/<id>/book.json` and the index entry — **never** `docs/<id>--*/...`! Likewise `BookEditor.removePage` and `deleteCellAt`/`removeSelected` never remove `docs/<bookId>--<pageId>*` (or `--<cellId>`) from `store`, nor cancel any pending 700 ms debounce timer on `PagePersistence` (which can fire *after* deletion and write tiles back to disk!). `backupBytes()` zips `store.list("")`, so every deleted book/page/cell remains in OPFS/IDB and every backup zip forever. (Note: for cell delete, since cell delete is vector-undoable in session, either purge orphaned cell docs when the book closes / is deleted, or keep cell tiles until book/page delete — at minimum `deleteBook` and `removePage` MUST purge their `docs/` trees and cancel `PagePersistence` timers!)
@@ -221,7 +221,7 @@
 
 ---
 
-### - [ ] `BUG-18` (Low/Medium): `PngCodec` 8-bit premultiplied-alpha degradation across save/reload cycles
+### - [x] `BUG-18` (Low/Medium): `PngCodec` 8-bit premultiplied-alpha degradation across save/reload cycles — fixed in `3d02acf`; tests: packages/engine/test/pngStraight.test.ts (bit-exact round-trip incl. every alpha 1..254)
 - **Where:** `apps/web/src/lib/store.ts:115-132`.
 - **Root cause:** `TileGrid` stores **straight (non-premultiplied)** RGBA. `PngCodec.encode` uses Canvas2D `putImageData` → `convertToBlob`, and `PngCodec.decode` uses `createImageBitmap` → Canvas2D `drawImage` → `getImageData`. Canvas2D backing stores hold 8-bit **premultiplied** RGBA, so every encode/decode cycle quantizes RGB channels of low-alpha pixels (`airbrush`, `soft brush`, `pastel`, `chalk`, soft rims). Also check `createImageBitmap(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none" })` or pure PNG encode/decode (note: `fflate` is already a dependency of `@gutterpen/engine` — a tiny pure-TS PNG encoder/decoder using `fflate` `zlibSync`/`unzlibSync` is ~60 lines, 100% lossless on straight-alpha 8-bit RGBA, zero `OffscreenCanvas` allocations, works in Node tests AND Safari 16.0+!).
 - **Required fix:** Replace `OffscreenCanvas` 2D round-tripping in `PngCodec` (at least for `TileCodec` 256×256 RGBA tiles, or via a lossless straight-alpha PNG codec in `@gutterpen/engine` using `fflate`) so `decode(await encode(tile))` is **bit-exact** for all `[r, g, b, a]` values including `a = 1..254`!
@@ -235,7 +235,7 @@
   2. **`BookEditor.duplicatePage` sets stale `canvasDocId`** (`apps/web/src/lib/editor.ts:200-202`): `const newId = newCellId(); return { ...c, id: newId, canvasDocId: newId + "-canvas" };` (currently uses old `c.id + "-canvas"`).
   3. **`BookEditor.ensureSurface` concurrent-load race** (`apps/web/src/lib/editor.ts:251-282`): deduplicate concurrent calls for the same `docId` using an `inFlight = new Map<string, Promise<void>>()` so two overlapping awaits don't instantiate two `Surface` objects for one `docId`.
   4. **`StampEditor` invisible checkerboard & invalid scratch tools** (`apps/web/src/ui/StampEditor.tsx:41-46`, `133`): `ctx.putImageData` overwrites the checkerboard drawn onto `ctx` with transparent `(0,0,0,0)` pixels (making the checkerboard invisible — composite via an offscreen canvas + `drawImage`, or style the `<canvas>` CSS background with a repeating checkerboard gradient!), and filter `core.magic` and `core.stamp` out of `stampTools`.
-  5. **`IncrementalDabber` vs `samplesToDabs` first-dab `angle` mismatch** (`packages/engine/src/raster/stroke.ts:52-55` vs `73-75`): `IncrementalDabber.push` emits dab 0 with `angle: undefined` (`0`), whereas `samplesToDabs(..., false)` (used by `Page` redo!) sets dab 0's `angle` to `atan2(samples[1] - samples[0])`. Make `samplesToDabs(..., false)` match `IncrementalDabber` (or defer dab 0 for angle-dependent brushes) so live == redo is pixel-exact even for diagonal `ribbon` and `smudge` strokes!
+  5. **`IncrementalDabber` vs `samplesToDabs` first-dab `angle` mismatch** (`packages/engine/src/raster/stroke.ts:52-55` vs `73-75`): `IncrementalDabber.push` emits dab 0 with `angle: undefined` (`0`), whereas `samplesToDabs(..., false)` (used by `Page` redo!) sets dab 0's `angle` to `atan2(samples[1] - samples[0])`. Make `samplesToDabs(..., false)` match `IncrementalDabber` (or defer dab 0 for angle-dependent brushes) so live == redo is pixel-exact even for diagonal `ribbon` and `smudge` strokes! — fixed in `3d02acf` (dab 0 carries no angle; live == redo)
   6. **Stuck `spaceDown` pan lock** (`apps/web/src/ui/CanvasView.tsx:236-240`): ignore `Space` `keydown` when target is an `INPUT`/`TEXTAREA`/`SELECT`, and reset `spaceDown = false` on `window` `blur`.
   7. **Remove accidental tracked 0-byte file `[`** at repo root (`/home/isaiah/dev/gutterpen/[`): `git rm '['` — done in `d4e20df`.
 
@@ -375,7 +375,7 @@
 
 ---
 
-### - [ ] `IMP-02`: Replace `unknown[]` in `BookFile` / `PageVector` / `UserTemplate` with real domain types & collision-proof IDs
+### - [x] `IMP-02`: Replace `unknown[]` in `BookFile` / `PageVector` / `UserTemplate` with real domain types & collision-proof IDs — fixed in `3d02acf`; tests: library.ts typed PageVector + randomUUID ids; casts removed across apps/web
 - **Where:** `packages/engine/src/library.ts:12-17`, `33`, `75-83`; `apps/web/src/ui/StampEditor.tsx:117`; `apps/web/src/ui/RepeatCellBuilder.tsx:165`.
 - **Details:**
   - Type `PageVector.cells` and `UserTemplate.cells` as `Cell[]` and `PageVector.objects` as `TopObject[]` in `@gutterpen/engine` (eliminating `as Cell[]` / `as TopObject[]` / `as never` casts across `apps/web`).
@@ -383,7 +383,7 @@
 
 ---
 
-### - [ ] `IMP-03`: Unify `PageStore.list(dir)` semantics across `MemoryStore`, `IdbStore`, and `OpfsStore`
+### - [x] `IMP-03`: Unify `PageStore.list(dir)` semantics across `MemoryStore`, `IdbStore`, and `OpfsStore` — fixed in `3d02acf`; tests: packages/engine/test/storage.test.ts (list contract: "", dir, dir/, sibling isolation)
 - **Where:** `packages/engine/src/storage/persistence.ts:37`; `apps/web/src/lib/store.ts:42-52`, `99-112`.
 - **Details:**
   - Currently `OpfsStore.list("docs")` (without trailing slash) concatenates `"docs" + name` → `"docsfoo"` (missing `/`), whereas `IdbStore.list("docs")` normalizes slashes and returns `"docs/..."`, and `MemoryStore.list("docs")` matches prefix `"docs"` (which also matches `"docs-other/..."`!).
