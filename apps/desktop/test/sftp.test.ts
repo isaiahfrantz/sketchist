@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   sftpMkdirp, sftpTest, sftpWrite, isExistsError, joinRemote,
-  verifyHostKeyPinned, hostKeyFingerprint, makeFileKnownHosts,
+  verifyHostKeyPinned, hostKeyFingerprint, makeFileKnownHosts, defaultKnownHosts,
   type KnownHostsStore, type SftpSession, type SftpConfig,
 } from "../src/sftp";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -145,5 +145,13 @@ describe("SEC-03 known-hosts file persistence", () => {
       const swap = verifyHostKeyPinned(store2, "nas.local:22", "keyB");
       expect(swap.ok).toBe(false);
     } finally { cleanup(); }
+  });
+  it("defaultKnownHosts never touches a predictable /tmp file", () => {
+    // no setKnownHostsPath() in this process: the fallback is in-memory
+    const store = defaultKnownHosts();
+    expect(store.get("h:22")).toBeUndefined();
+    store.set("h:22", "SHA256:x");
+    expect(existsSync(path.join(tmpdir(), "gpen-known-hosts.json"))).toBe(false);
+    expect(defaultKnownHosts()).toBe(store); // process-scoped singleton
   });
 });

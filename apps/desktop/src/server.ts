@@ -38,7 +38,9 @@ export async function startStaticServer(
   const root = resolve(rootDir);
   const http = createServer(async (req, res) => {
     try {
-      const urlPath = decodeURIComponent((req.url ?? "/").split("?")[0]);
+      let urlPath: string;
+      try { urlPath = decodeURIComponent((req.url ?? "/").split("?")[0]); }
+      catch { res.writeHead(400).end("bad percent-encoding"); return; } // SEC-02: no 500s
       if (urlPath.includes("\0")) { res.writeHead(403).end("forbidden"); return; }
       // SEC-01: resolve against the root and require a real path-separator
       // boundary, so a sibling dir sharing the root's prefix ("dist-secrets"

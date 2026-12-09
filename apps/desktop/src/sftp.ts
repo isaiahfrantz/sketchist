@@ -8,7 +8,6 @@ import { Client as SshClient } from "ssh2";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { tmpdir } from "node:os";
 
 export interface SftpConfig {
   host: string;
@@ -47,6 +46,8 @@ export interface KnownHostsStore {
 }
 
 let knownHostsPath: string | null = null;
+/** SEC-03: process-scoped in-memory fallback (no /tmp file — see below). */
+let memoryHosts: KnownHostsStore | null = null;
 /** Point the TOFU store at a file (Electron userData in the desktop shell). */
 export function setKnownHostsPath(p: string): void { knownHostsPath = p; }
 
@@ -71,7 +72,14 @@ export function makeFileKnownHosts(path: string): KnownHostsStore {
 }
 
 export function defaultKnownHosts(): KnownHostsStore {
-  return makeFileKnownHosts(knownHostsPath ?? join(tmpdir(), "gpen-known-hosts.json"));
+  if (knownHostsPath) return makeFileKnownHosts(knownHostsPath);
+  // SEC-03 (round 2): never a predictable /tmp file (symlink/pre-seeding in a
+  // world-writable dir) — fall back to a process-scoped in-memory store
+  if (!memoryHosts) {
+    const m = new Map<string, string>();
+    memoryHosts = { get: (k) => m.get(k), set: (k, v) => { m.set(k, v); } };
+  }
+  return memoryHosts;
 }
 
 export interface HostKeyVerdict {

@@ -162,5 +162,21 @@ export async function stampPngToMask(codec: TileCodec, png: Uint8Array): Promise
   try {
     const { width, height, data } = await codec.decode(png);
     return { width, height, data };
-  } catch { return null; }
+  } catch (e) {
+    // NEW-01 (round 2): third-party packs ship RGB/grayscale/palette PNGs —
+    // the lossless straight-alpha codec only reads colorType 6; fall back to
+    // the browser decoder (dimension-capped) so those stamps still work
+    if (!(e instanceof Error) || !/unsupported PNG format/.test(e.message)) return null;
+    try {
+      const bmp = await createImageBitmap(new Blob([png.slice() as BlobPart], { type: "image/png" }));
+      try {
+        if (bmp.width > 2048 || bmp.height > 2048) return null;
+        const c = new OffscreenCanvas(bmp.width, bmp.height);
+        const ctx = c.getContext("2d")!;
+        ctx.drawImage(bmp, 0, 0);
+        const img = ctx.getImageData(0, 0, bmp.width, bmp.height);
+        return { width: img.width, height: img.height, data: img.data };
+      } finally { bmp.close(); }
+    } catch { return null; }
+  }
 }

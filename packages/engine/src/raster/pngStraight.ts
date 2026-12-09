@@ -64,32 +64,61 @@ export function encodePngStraight(data: Uint8ClampedArray | Uint8Array, width: n
 }
 
 /** Decode an 8-bit RGBA PNG (all five scanline filters supported, so tiles
- *  written by the old Canvas2D codec still read back). */
-export function decodePngStraight(bytes: Uint8Array): { width: number; height: number; data: Uint8ClampedArray } {
+ *  written by the old Canvas2D codec still read back).
+ *  NEW-01/BUG-18: untrusted input (.gtoolkit stamp PNGs) — every chunk length,
+ *  the IHDR shape, the inflated size and the scanline filters are validated
+ *  before allocating, so a bomb or a truncated file cannot OOM or read OOB. */
+export interface PngDecodeOpts {
+  /** reject images wider/taller than this before allocating (default 4096) */
+  maxDim?: number;
+  /** reject IDAT streams larger than this compressed (default 64 MB) */
+  maxCompressed?: number;
+}
+
+export function decodePngStraight(
+  bytes: Uint8Array, opts: PngDecodeOpts = {},
+): { width: number; height: number; data: Uint8ClampedArray } {
+  const maxDim = opts.maxDim ?? 4096;
+  const maxCompressed = opts.maxCompressed ?? 64 * 1024 * 1024;
   if (bytes.length < 8 || SIG.some((b, i) => bytes[i] !== b)) throw new Error("not a PNG");
   let off = 8;
   let width = 0, height = 0;
+  let sawIhdr = false, sawIend = false;
   const idat: Uint8Array[] = [];
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  while (off + 8 <= bytes.length) {
+  while (off + 12 <= bytes.length) {
     const len = dv.getUint32(off);
+    // chunk bound: 8-byte header + payload + 4-byte CRC must all be present
+    if (len > bytes.length - off - 12) throw new Error("truncated PNG chunk");
     const type = String.fromCharCode(bytes[off + 4], bytes[off + 5], bytes[off + 6], bytes[off + 7]);
     const data = bytes.subarray(off + 8, off + 8 + len);
     if (type === "IHDR") {
+      if (sawIhdr || len !== 13) throw new Error("bad IHDR");
       width = dv.getUint32(off + 8);
       height = dv.getUint32(off + 12);
-      if (bytes[off + 16] !== 8 || bytes[off + 17] !== 6) throw new Error("unsupported PNG format");
+      if (data[8] !== 8 || data[9] !== 6 || data[10] !== 0 || data[11] !== 0 || data[12] !== 0)
+        throw new Error("unsupported PNG format");
+      // dimension cap BEFORE the big allocation
+      if (width === 0 || height === 0 || width > maxDim || height > maxDim)
+        throw new Error("PNG dimensions out of bounds");
+      sawIhdr = true;
     } else if (type === "IDAT") idat.push(data);
-    else if (type === "IEND") break;
+    else if (type === "IEND") { sawIend = true; break; }
     off += 12 + len;
   }
-  const raw = unzlibSync(Uint8Array.from(concat(idat)));
+  if (!sawIhdr) throw new Error("missing IHDR");
+  if (!sawIend) throw new Error("missing IEND");
+  const comp = concat(idat);
+  if (comp.length > maxCompressed) throw new Error("IDAT stream too large");
+  const raw = unzlibSync(comp);
   const stride = width * 4;
+  if (raw.length !== height * (1 + stride)) throw new Error("IDAT size mismatch");
   const out = new Uint8ClampedArray(width * height * 4);
   const prev = new Uint8Array(stride);
   let pos = 0;
   for (let y = 0; y < height; y++) {
     const filter = raw[pos++];
+    if (filter > 4) throw new Error("bad scanline filter");
     const line = raw.subarray(pos, pos + stride);
     pos += stride;
     const cur = new Uint8Array(stride);

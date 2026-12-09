@@ -47,6 +47,10 @@ describe("static server", () => {
 });
 
 describe("SEC-01 sibling-prefix traversal", () => {
+  it("400s malformed percent-encoding instead of 500", async () => {
+    const res = await fetch(server.url + "%E0%A4%A");
+    expect(res.status).toBe(400);
+  });
   it("403s a sibling directory that shares the root prefix", async () => {
     // sibling of `dir`: "<tmp>/gpen-static-XXXX" -> "...-sibling"
     const sibling = dir + "-sibling";

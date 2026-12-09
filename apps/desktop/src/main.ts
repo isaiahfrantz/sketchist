@@ -7,6 +7,7 @@ import { app, BrowserWindow } from "electron";
 import { join } from "node:path";
 import { startStaticServer, type StaticServer } from "./server";
 import { registerDesktopIpc } from "./ipc";
+import { isSameOrigin } from "./netguard";
 import { setKnownHostsPath } from "./sftp";
 
 let server: StaticServer | null = null;
@@ -25,14 +26,16 @@ async function createWindow(appOrigin: string): Promise<void> {
       sandbox: true, // SEC-02: renderer gets no Node even if something slips through
     },
   });
-  // SEC-02: navigation stays on the app origin; only the Google OAuth popup
-  // may open a new window.
+  // SEC-02: navigation stays on the app origin (URL-origin equality, not a
+  // startsWith prefix); only the Google OAuth popup may open a new window.
   win.webContents.on("will-navigate", (e, url) => {
-    if (!url.startsWith(origin)) e.preventDefault();
+    if (!isSameOrigin(url, origin)) e.preventDefault();
   });
-  win.webContents.setWindowOpenHandler(({ url }) => ({
-    action: url.startsWith("https://accounts.google.com/") ? "allow" : "deny",
-  }));
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    let allow = false;
+    try { allow = new URL(url).origin === "https://accounts.google.com"; } catch { /* deny */ }
+    return { action: allow ? "allow" : "deny" };
+  });
   await win.loadURL(devUrl ?? server!.url);
   win.on("closed", () => { void server?.close(); server = null; });
 }

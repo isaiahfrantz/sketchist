@@ -42,10 +42,13 @@ export function runGridEdit(editor: BookEditor, label: string, fn: (grid: TileGr
   return true;
 }
 
-/** Dilate the selection by r px (the toolbar's ⤢). */
+/** Dilate the selection by r px (the toolbar's ⤢). BUG-11 (round 2): pass the
+ *  page bounds so grown masks stay inside the page in the live app too. */
 export function growSelection(editor: BookEditor, r = 4): boolean {
   const m = editor.selectionMask;
-  return m ? commit(editor, growMask(m, r)) : false;
+  if (!m) return false;
+  const grid = editor.surface.page.grid;
+  return commit(editor, growMask(m, r, { w: grid.size.width, h: grid.size.height }));
 }
 
 /** Erode the selection by r px (the toolbar's ⤡). */

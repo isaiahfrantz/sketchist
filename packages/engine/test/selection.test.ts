@@ -144,15 +144,31 @@ describe("BUG-04 bounded gap bridging", () => {
 });
 
 describe("BUG-11 growMask stays on-page", () => {
-  it("never yields negative coords or corrupt edge packing", () => {
+  it("clamps exact geometry at both page corners, bounds or not", () => {
     const g = grid(200, 200);
     g.setPixel(1, 1, 10, 10, 10, 255);
     const m = floodSelect(g, 1, 1, { gap: 0 });
     expect(m).toBeTruthy();
-    const grown = growMask(m!, 4, { w: 200, h: 200 });
+    const bounds = { w: 200, h: 200 };
+    const grown = growMask(m!, 4, bounds);
     expect(grown).toBeTruthy();
-    expect(grown!.ox).toBeGreaterThanOrEqual(0);
-    expect(grown!.oy).toBeGreaterThanOrEqual(0);
+    // 1px at (1,1) grown by 4: scratch 9x9 starting at -3 → clipped to 0..5
+    expect(grown!.ox).toBe(0);
+    expect(grown!.oy).toBe(0);
+    expect(grown!.w).toBe(6);
+    expect(grown!.h).toBe(6);
+    // opposite corner clamps at 194..199
+    g.setPixel(198, 198, 10, 10, 10, 255);
+    const m2 = floodSelect(g, 198, 198, { gap: 0 });
+    const grown2 = growMask(m2!, 4, bounds);
+    expect(grown2!.ox).toBe(194);
+    expect(grown2!.oy).toBe(194);
+    expect(grown2!.w).toBe(6);
+    expect(grown2!.h).toBe(6);
+    // without bounds the origin is still never negative
+    const grown3 = growMask(m!, 4);
+    expect(grown3!.ox).toBeGreaterThanOrEqual(0);
+    expect(grown3!.oy).toBeGreaterThanOrEqual(0);
     for (const e of grown!.edge) {
       expect(e >>> 16).toBeLessThan(100);
       expect(e & 0xffff).toBeLessThan(100);

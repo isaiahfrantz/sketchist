@@ -209,21 +209,24 @@ export function growMask(m: SelMask, r: number, bounds?: { w: number; h: number 
     cur = next;
   }
   // the scratch is page coords shifted by the pad — undo the shift (§6.38)
-  let ox = m.ox - pad, oy = m.oy - pad;
-  // BUG-11: clamp into the page so dilated bounds stay inside [0, w) × [0, h)
-  if (bounds) {
-    ox = Math.min(Math.max(0, ox), Math.max(0, bounds.w - 1));
-    oy = Math.min(Math.max(0, oy), Math.max(0, bounds.h - 1));
-    const cw = Math.min(w, bounds.w - ox), ch = Math.min(h, bounds.h - oy);
-    if (cw <= 0 || ch <= 0) return null;
-    const clipped = new Uint8Array(cw * ch);
-    for (let y = 0; y < ch; y++) {
-      clipped.set(cur.subarray((oy - (m.oy - pad) + y) * w + (ox - (m.ox - pad)),
-        (oy - (m.oy - pad) + y) * w + (ox - (m.ox - pad)) + cw), y * cw);
-    }
-    return tighten(ox, oy, cw, ch, clipped);
+  // BUG-11 (round 2): clamp BOTH ends with an explicit shift, so a clipped
+  // scratch never slices `shiftX` px past each row into the next row
+  const rawOx = m.ox - pad, rawOy = m.oy - pad;
+  const x0 = Math.max(0, rawOx); // never negative, bounds or not
+  const y0 = Math.max(0, rawOy);
+  const x1 = bounds ? Math.min(rawOx + w, bounds.w) : rawOx + w;
+  const y1 = bounds ? Math.min(rawOy + h, bounds.h) : rawOy + h;
+  const cw = x1 - x0, ch = y1 - y0;
+  if (cw <= 0 || ch <= 0) return null;
+  const shiftX = x0 - rawOx, shiftY = y0 - rawOy;
+  if (shiftX === 0 && shiftY === 0 && cw === w && ch === h) {
+    return tighten(rawOx, rawOy, w, h, cur);
   }
-  return tighten(ox, oy, w, h, cur);
+  const clipped = new Uint8Array(cw * ch);
+  for (let y = 0; y < ch; y++) {
+    clipped.set(cur.subarray((y + shiftY) * w + shiftX, (y + shiftY) * w + shiftX + cw), y * cw);
+  }
+  return tighten(x0, y0, cw, ch, clipped);
 }
 
 /** Erode the selection by r px (iterated 3×3) — "shrink"; null when it

@@ -4,13 +4,12 @@
 import { ipcMain, dialog, BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import { writeFile } from "node:fs/promises";
 import { sftpTest, sftpWrite, type SftpConfig } from "./sftp";
-
-const DAV_METHODS = new Set(["PROPFIND", "MKCOL", "PUT", "GET", "DELETE", "OPTIONS", "HEAD"]);
+import { isSameOrigin, validateDavFetchRequest } from "./netguard";
 
 export function registerDesktopIpc(appOrigin: string): void {
   const origin = new URL(appOrigin).origin;
   const guard = (e: IpcMainInvokeEvent) => {
-    if ((e.senderFrame?.origin ?? "") !== origin) throw new Error("forbidden IPC sender");
+    if (!isSameOrigin(e.senderFrame?.url ?? "", origin)) throw new Error("forbidden IPC sender");
   };
 
   ipcMain.handle("desktop:sftp-test", async (e, cfg: SftpConfig) => { guard(e); return sftpTest(cfg); });
@@ -48,12 +47,10 @@ export function registerDesktopIpc(appOrigin: string): void {
     url: string; method: string; headers: Record<string, string>; body?: Uint8Array;
   }) => {
     guard(e);
-    let u: URL;
-    try { u = new URL(req.url); } catch { throw new Error("dav-fetch: invalid url"); }
-    // SEC-02: no file:/data: fetch primitive, no arbitrary methods
-    if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error("dav-fetch: http(s) urls only");
+    const bad = validateDavFetchRequest(req);
+    if (bad) throw new Error(bad);
+    const u = new URL(req.url);
     const method = req.method.toUpperCase();
-    if (!DAV_METHODS.has(method)) throw new Error(`dav-fetch: method ${method} not allowed`);
     const res = await fetch(u.toString(), {
       method,
       headers: req.headers,
