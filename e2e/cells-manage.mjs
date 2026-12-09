@@ -457,7 +457,35 @@ export async function runSpec({ url }) {
     });
     check("config page resets gap to default 10",
       saved2?.gap === 10 && (await page.inputValue("[data-cells-gap]")) === "10", JSON.stringify(saved2));
-    await ctx.close();
+  // ---------- 8. §6.38h: long-press a page thumb / Add page = template popup ----------
+  await page.goBack(); // section 7 pushed #/settings onto the hash history
+  await page.waitForSelector("#editor", { timeout: 8000 });
+  const lp = async (sel) => {
+    const box = await (await page.$(sel)).boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(600); // the 450ms long-press fires
+    await page.mouse.up();
+    await page.waitForTimeout(200);
+  };
+  await lp("#thumbs button");
+  check("long-press on Add page opens the template popup",
+    (await page.locator("[data-page-template-popup]").count()) === 1);
+  await page.click('[data-page-template="grid-3x3"]');
+  await page.waitForTimeout(300);
+  const pg = await page.evaluate(() => {
+    const ed = window.__gpen.editor;
+    return { pages: ed.book.pageOrder.length, cells: ed.cellsOf(ed.activePageId).length };
+  });
+  check("a templated page is created from the popup",
+    pg.pages === 2 && pg.cells === 9, JSON.stringify(pg));
+  await lp("#thumbs .thumb:nth-child(2)");
+  await page.click('[data-page-template="grid-2"]');
+  await page.waitForTimeout(300);
+  const pg2 = await page.evaluate(() =>
+    window.__gpen.editor.cellsOf(window.__gpen.editor.activePageId).length);
+  check("long-press on a thumb re-templates that page", pg2 === 2, `cells=${pg2}`);
+  await ctx.close();
   } finally {
     await browser.close();
   }

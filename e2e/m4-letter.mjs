@@ -238,6 +238,31 @@ export async function runSpec({ url }) {
     await page.keyboard.press("Delete");
     objs = await objects();
     check("Delete removes the text object", objs.length === 0);
+  // ---------- 9. §6.38h: a bubble click jumps to Letter with the gesture ----------
+  await page.click("[data-add-balloon]"); // earlier sections deleted theirs
+  await page.waitForTimeout(150);
+  await page.click("text=✏️ Draw");
+  const beforeH = await objects();
+  await drag([S(beforeH[0].x + beforeH[0].w / 2, beforeH[0].y + beforeH[0].h / 2),
+    S(beforeH[0].x + beforeH[0].w / 2 + 100, beforeH[0].y + beforeH[0].h / 2 + 60)]);
+  await page.waitForTimeout(150);
+  const afterH = await objects();
+  const modeH = await page.evaluate(() => window.__gpen.editor.mode);
+  check("clicking a bubble in Draw mode jumps to Letter and moves it",
+    modeH === "letter"
+    && Math.abs(afterH[0].x - beforeH[0].x - 100) < 2
+    && Math.abs(afterH[0].y - beforeH[0].y - 60) < 2,
+    JSON.stringify({ modeH, dx: afterH[0].x - beforeH[0].x, dy: afterH[0].y - beforeH[0].y }));
+  // lettering is a child of the bubble: corner-resize scales the font
+  const fs0 = afterH[0].text?.fontSize;
+  await drag([S(afterH[0].x + afterH[0].w, afterH[0].y + afterH[0].h),
+    S(afterH[0].x + afterH[0].w + afterH[0].w * 0.5, afterH[0].y + afterH[0].h)]);
+  await page.waitForTimeout(150);
+  const afterR = await objects();
+  const fs1 = afterR[0].text?.fontSize;
+  check("resize scales the bubble's lettering with it",
+    fs1 > fs0 * 1.2, `fontSize ${fs0} -> ${fs1}`);
+
   } finally {
     await browser.close();
   }

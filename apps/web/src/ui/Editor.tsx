@@ -5,6 +5,7 @@ import {
   PagePersistence, registry, compilePack, exportGtoolkit, importGtoolkit, manifestFromSpecs,
   StampStore, makeBalloon, makeText, defaultLettering, LETTERING_PRESETS, readJson, writeJson,
   makeCell, newCellId, buildRepeatCell, CellTemplateStore, shapeBounds, fitShapeToBox,
+  TEMPLATES, getTemplate,
   type Cell, type StampMeta, type StampMask, type ToolSpec, type TopObject, type BalloonObject,
   type CellShape, type CellTemplate, type Pt,
 } from "@gutterpen/engine";
@@ -1478,6 +1479,33 @@ function SidePanel({ editor, version, bump, palette, onDeleteCell, onDuplicateCe
   onAddCell(pageId: string): void;
 }) {
   const activePageId = editor.activePageId;
+  // §6.38h: long-press (450ms, <10px) a page thumb or the add-page button →
+  // the page-template popup; a quick tap/click keeps its normal action
+  const [tplFor, setTplFor] = useState<{ pageId: string | null } | null>(null);
+  const press = useRef({ x: 0, y: 0, fired: false, timer: null as number | null });
+  const endPress = () => {
+    if (press.current.timer !== null) { clearTimeout(press.current.timer); press.current.timer = null; }
+  };
+  const startPress = (e: React.PointerEvent, pageId: string | null) => {
+    press.current.fired = false;
+    press.current.x = e.clientX;
+    press.current.y = e.clientY;
+    endPress();
+    press.current.timer = window.setTimeout(() => {
+      press.current.fired = true;
+      press.current.timer = null;
+      setTplFor({ pageId });
+    }, 450);
+  };
+  const movePress = (e: React.PointerEvent) => {
+    if (press.current.timer !== null
+      && Math.hypot(e.clientX - press.current.x, e.clientY - press.current.y) > 10) endPress();
+  };
+  /** true when the click that follows was a long-press (swallow it) */
+  const wasLongPress = () => {
+    if (press.current.fired) { press.current.fired = false; return true; }
+    return false;
+  };
   return (
     <div id="side">
       <div id="side-list">
@@ -1486,12 +1514,23 @@ function SidePanel({ editor, version, bump, palette, onDeleteCell, onDuplicateCe
           <div id="thumbs">
             {editor.book.pageOrder.map((pid, i) => (
               <div key={pid} className={"thumb" + (pid === activePageId ? " active" : "")} data-page-id={pid}
-                onClick={async () => { await editor.openPage(pid); bump(); }}>
+                onPointerDown={(e) => startPress(e, pid)} onPointerMove={movePress}
+                onPointerUp={endPress} onPointerCancel={endPress}
+                onClick={async () => {
+                  if (wasLongPress()) return;
+                  await editor.openPage(pid); bump();
+                }}>
                 <PageThumb editor={editor} pageId={pid} version={version} />
                 <span className="n">{i + 1}</span>
               </div>
             ))}
-            <button onClick={async () => { const id = await editor.addPage("blank"); await editor.openPage(id); bump(); }}>＋ Add page</button>
+            <button
+              onPointerDown={(e) => startPress(e, null)} onPointerMove={movePress}
+              onPointerUp={endPress} onPointerCancel={endPress}
+              onClick={async () => {
+                if (wasLongPress()) return;
+                const id = await editor.addPage("blank"); await editor.openPage(id); bump();
+              }}>＋ Add page</button>
           </div>
         </div>
         <DrawingsMenu editor={editor} version={version} bump={bump}
@@ -1503,6 +1542,50 @@ function SidePanel({ editor, version, bump, palette, onDeleteCell, onDuplicateCe
           {palette}
         </details>
       )}
+      {tplFor && (
+        <PageTemplatePopup editor={editor} pageId={tplFor.pageId} bump={bump}
+          onClose={() => setTplFor(null)} />
+      )}
+    </div>
+  );
+}
+
+/** Page-template popup (§6.38h): long-press a page thumb or the add-page
+ *  button. From the button it creates a new page from the stock template
+ *  (Blank is one of the options); from an existing thumb it replaces that
+ *  page's cells with the template's — one undo step. */
+function PageTemplatePopup({ editor, pageId, bump, onClose }: {
+  editor: BookEditor; pageId: string | null; bump(): void; onClose(): void;
+}) {
+  const apply = async (tplId: string) => {
+    if (pageId) {
+      const before = editor.snapshotScene(pageId);
+      editor.setCells(pageId, getTemplate(tplId).make(PAGE_W, PAGE_H));
+      editor.commitVector(pageId, "cells", before,
+        { cells: editor.cellsOf(pageId), objects: editor.objectsOf(pageId) });
+      void editor.saveBook();
+    } else {
+      const id = await editor.addPage(tplId);
+      await editor.openPage(id);
+    }
+    bump();
+    onClose();
+  };
+  return (
+    <div className="modal-back" onClick={onClose}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label="Page template"
+        data-page-template-popup onClick={(e) => e.stopPropagation()}>
+        <h2>{pageId ? "Page template" : "New page from template"}</h2>
+        <div className="row" style={{ flexWrap: "wrap", marginTop: 0 }}>
+          {TEMPLATES.map((t) => (
+            <button key={t.id} data-page-template={t.id} onClick={() => void apply(t.id)}>{t.name}</button>
+          ))}
+        </div>
+        <div className="row spread">
+          <span className="sub">Blank is just one of the options.</span>
+          <button onClick={onClose}>Done</button>
+        </div>
+      </div>
     </div>
   );
 }

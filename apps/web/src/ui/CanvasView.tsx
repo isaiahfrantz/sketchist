@@ -286,7 +286,7 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
     // --- letter-mode drag state (M4) ---
     type ObjDrag =
       | { kind: "move"; id: string; start: { x: number; y: number }; orig: TopObject }
-      | { kind: "corner" | "rotate" | "anchor"; id: string; index: number };
+      | { kind: "corner" | "rotate" | "anchor"; id: string; index: number; orig: TopObject };
     let objDrag: ObjDrag | null = null;
 
     // --- select-mode rect selection lives on the editor (clipboard, DESIGN §3.3) ---
@@ -530,6 +530,24 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
           // the wand selects with a finger too (§6.37b) — before the
           // cell-move/pan gestures below claim the tap
           if (tryMagicSelect(e)) return;
+          // §6.38h: a finger on a bubble grabs it in Letter mode; the touch
+          // move path drags it like the mouse path does
+          const sT = surface();
+          if (sT.kind === "page") {
+            const pk = pagePoint(e);
+            const hitT = hitTestTopObjects(editor.objectsOf(sT.pageId), editor.selectedObjectId, pk, view.scale);
+            if (hitT) {
+              const oT = editor.objectsOf(sT.pageId).find((o) => o.id === hitT.id)!;
+              editor.mode = "letter";
+              editor.selectedObjectId = hitT.id;
+              vecBefore = { pageId: sT.pageId, ...editor.snapshotScene(sT.pageId) };
+              objDrag = hitT.part !== "body"
+                ? { kind: hitT.part, id: hitT.id, index: hitT.index ?? 0, orig: JSON.parse(JSON.stringify(oT)) as TopObject }
+                : { kind: "move", id: hitT.id, start: pk, orig: JSON.parse(JSON.stringify(oT)) as TopObject };
+              requestRerender();
+              return;
+            }
+          }
           // cells mode: a finger on a cell moves/resizes it (the designer
           // gestures are pointer-type agnostic); on empty space the finger pans
           const s = surface();
@@ -573,6 +591,15 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
         if (drawPointer === null) { drawPointer = e.pointerId; s.page.beginStroke(toSample(e)); }
         return;
       }
+      // §6.38h: clicking a bubble in any mode jumps to Letter mode with the
+      // gesture already in hand — no mode-button round trip; the letter
+      // branch below picks the object up from here
+      if (editor.mode !== "letter" && s.kind === "page") {
+        const pk = pagePoint(e);
+        if (hitTestTopObjects(editor.objectsOf(s.pageId), editor.selectedObjectId, pk, view.scale)) {
+          editor.mode = "letter";
+        }
+      }
       // page surface
       if (editor.mode === "draw") {
         if (drawPointer === null) {
@@ -603,7 +630,8 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
         const objects = editor.objectsOf(s.pageId);
         const hit = hitTestTopObjects(objects, editor.selectedObjectId, p, view.scale);
         if (hit && hit.part !== "body") {
-          objDrag = { kind: hit.part, id: hit.id, index: hit.index ?? 0 };
+          const oP = objects.find((x) => x.id === hit.id)!;
+          objDrag = { kind: hit.part, id: hit.id, index: hit.index ?? 0, orig: JSON.parse(JSON.stringify(oP)) as TopObject };
           return;
         }
         if (hit) {
@@ -655,6 +683,8 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
       if (e.pointerType === "touch") {
         if (!touches.has(e.pointerId)) return;
         touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        // a bubble drag in flight applies to touch moves too (§6.38h)
+        if (touches.size === 1 && objDrag) { applyObjDrag(e); return; }
         // a cell drag in flight applies to touch moves too (the designer
         // gestures are pointer-type agnostic)
         if (touches.size === 1 && cellDrag) { applyCellDrag(e); return; }
@@ -706,33 +736,46 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
         };
         return;
       }
-      const drag = objDrag;
-      if (drag) {
-        const s2 = surface();
-        const objects = editor.objectsOf(s2.pageId);
-        const i = objects.findIndex((o) => o.id === drag.id);
-        if (i >= 0) {
-          const o = objects[i];
-          if (drag.kind === "move") {
-            const dx = p.x - drag.start.x, dy = p.y - drag.start.y;
-            objects[i] = { ...o, x: drag.orig.x + dx, y: drag.orig.y + dy };
-            editor.setObjects(s2.pageId, objects);
-          } else if (drag.kind === "corner" && o.kind === "balloon") {
-            objects[i] = resizeBalloonCorner(o, drag.index, p);
-            editor.setObjects(s2.pageId, objects);
-          } else if (drag.kind === "rotate" && o.kind === "balloon") {
-            objects[i] = rotateBalloonTo(o, p);
-            editor.setObjects(s2.pageId, objects);
-          } else if (drag.kind === "anchor" && o.kind === "balloon" && o.tail) {
-            objects[i] = { ...o, tail: { ...o.tail, anchor: p } };
-            editor.setObjects(s2.pageId, objects);
-          }
-        }
-        return;
-      }
+      if (objDrag) { applyObjDrag(e); return; }
       if (!cellDrag) return;
       applyCellDrag(e);
     };
+
+    /** Apply an in-flight object drag (move/corner/rotate/anchor). Shared by
+     *  the mouse and touch move paths (§6.38h — a finger on a bubble drags it
+     *  like the mouse does). */
+    function applyObjDrag(e: PointerEvent) {
+      const drag = objDrag;
+      if (!drag) return;
+      const s2 = surface();
+      const objects = editor.objectsOf(s2.pageId);
+      const i = objects.findIndex((o) => o.id === drag.id);
+      if (i < 0) return;
+      const o = objects[i];
+      const p = pagePoint(e);
+      if (drag.kind === "move") {
+        const dx = p.x - drag.start.x, dy = p.y - drag.start.y;
+        objects[i] = { ...o, x: drag.orig.x + dx, y: drag.orig.y + dy };
+        editor.setObjects(s2.pageId, objects);
+      } else if (drag.kind === "corner" && o.kind === "balloon") {
+        const next = resizeBalloonCorner(o, drag.index, p);
+        // §6.38h: lettering is a child of the bubble — scale the font with
+        // the resize (from the gesture-start size, so no drift)
+        const f = drag.orig.w > 1e-9 ? next.w / drag.orig.w : 1;
+        const fs = drag.orig.kind === "balloon" ? drag.orig.text?.fontSize : undefined;
+        if (fs !== undefined) {
+          next.text = { ...next.text, fontSize: Math.max(6, Math.min(200, fs * f)) };
+        }
+        objects[i] = next;
+        editor.setObjects(s2.pageId, objects);
+      } else if (drag.kind === "rotate" && o.kind === "balloon") {
+        objects[i] = rotateBalloonTo(o, p);
+        editor.setObjects(s2.pageId, objects);
+      } else if (drag.kind === "anchor" && o.kind === "balloon" && o.tail) {
+        objects[i] = { ...o, tail: { ...o.tail, anchor: p } };
+        editor.setObjects(s2.pageId, objects);
+      }
+    }
 
     /** Apply an in-flight cell drag (move/resize/vertex/newfreehand). Shared
      *  by the mouse/pen path and the touch path (§6.31: touch must move cells). */
