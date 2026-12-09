@@ -22,7 +22,7 @@
 
 ## Section A — Bugs & Correctness (`BUG-01` – `BUG-19`)
 
-### - [ ] `BUG-01` (Critical): Whole-app 90° rotation (`#root.rotated`) breaks all canvas pointer & gesture coordinates
+### - [x] `BUG-01` (Critical): Whole-app 90° rotation (`#root.rotated`) breaks all canvas pointer & gesture coordinates — fixed in `65df175`; covered by the existing e2e suites (rotation/m4b/m3/m2) + gates 221/6/303
 - **Where:** `apps/web/src/ui/CanvasView.tsx:242-255`, `528`, `557`, `576`, `580`, `658`, `669-674`, `693-695`, `718-719`, `840`, `861-869`, `877`, `921-922`, `942-947`, `966-971`; CSS in `apps/web/index.html:19-24`; rotation state in `apps/web/src/lib/orientation.ts:33-36`.
 - **Root cause:** `#root.rotated` applies `transform: translate(-50%, -50%) rotate(90deg)` (active automatically on portrait tablets or via the `⟳` toggle). `CanvasView` converts pointer events via `e.clientX - rect.left` and `e.clientY - rect.top` where `rect = canvas.getBoundingClientRect()`. Under a 90° clockwise CSS rotation, `getBoundingClientRect()` returns the axis-aligned viewport bounding box (`rect.width === canvasCssHeight`, `rect.height === canvasCssWidth`), while the canvas's local `(0, 0)` origin is at the **top-right** corner `(rect.right, rect.top)`, local `+X` points **down** (`+clientY`), and local `+Y` points **left** (`-clientX`).
 - **Failure scenario:** On any portrait tablet or desktop with `⟳` active, drawing horizontally draws vertically 90° off from the stylus/cursor and mirrored from the wrong corner; 1-finger/space/alt panning moves perpendicular to drag direction; wheel-zoom and pinch-zoom anchor to the wrong point; inline `<textarea>` (`openTextEdit`) opens at wrong coordinates.
@@ -48,7 +48,7 @@
 
 ---
 
-### - [ ] `BUG-03` (High): Rotated balloons render body/tail at `2 × rotation` and corrupt Canvas2D state stack when `containInCell` is true
+### - [x] `BUG-03` (High): Rotated balloons render body/tail at `2 × rotation` and corrupt Canvas2D state stack when `containInCell` is true — fixed in `65df175`; covered by the existing e2e suites (rotation/m4b/m3/m2) + gates 221/6/303
 - **Where:** `apps/web/src/lib/compositor.ts:179-188`, `492-564`; `packages/engine/src/objects/geometry.ts:7-26`, `48-71`.
 - **Root cause:**
   1. **Double rotation of body & tail:** `drawBalloon` rotates `ctx` by `b.rotation` around `(cx, cy)` (lines 506–508: *"everything below draws in the unrotated frame"*), then calls `balloonPolygon(b)` (line 526) and `tailPolylines(b, localTail)` (line 516) with `b.rotation` still non-zero. Both `balloonPolygon` and `tailPolylines` apply `b.rotation` internally! Thus a non-circular balloon at `rotation = 45°` draws its ellipse body at **90°**, double-transforms its tail, and draws its lettering + selection handles (`rotatedCorners`) at **45°**.
@@ -75,7 +75,7 @@
 
 ---
 
-### - [ ] `BUG-05` (High): Exports fail to gap-clip behind cells (and mis-order borders) when a front cell has no saved cell-canvas raster
+### - [x] `BUG-05` (High): Exports fail to gap-clip behind cells (and mis-order borders) when a front cell has no saved cell-canvas raster — fixed in `65df175`; covered by the existing e2e suites (rotation/m4b/m3/m2) + gates 221/6/303
 - **Where:** `apps/web/src/lib/exporter.ts:32-43`; `apps/web/src/lib/compositor.ts:121-172`.
 - **Root cause:**
   - In `CanvasView.tsx:198-202`, `cellLayers` has an entry for **every** cell on the page (allocating a blank `OffscreenCanvas` even if the cell canvas was never drawn in).
@@ -103,7 +103,7 @@
 
 ---
 
-### - [ ] `BUG-07` (High): `visibilitychange` and `__gpen.drawFrame()` multiply concurrent `requestAnimationFrame` loops
+### - [x] `BUG-07` (High): `visibilitychange` and `__gpen.drawFrame()` multiply concurrent `requestAnimationFrame` loops — fixed in `65df175`; covered by the existing e2e suites (rotation/m4b/m3/m2) + gates 221/6/303
 - **Where:** `apps/web/src/ui/CanvasView.tsx:151`, `223`, `226-229`, `983`.
 - **Root cause:** `frame()` unconditionally schedules `raf = requestAnimationFrame(frame)` at the end. Calling `frame()` directly from `onVis` (`visibilitychange`) or `window.__gpen.drawFrame()` while a `raf` is already pending starts an additional parallel rAF loop on every invocation; `raf` is overwritten with only the latest handle.
 - **Required fix:** Split `drawOnce()` (synchronous render of one frame, used by `__gpen.drawFrame` and `onVis`) from the rAF loop scheduler (or guard with `if (raf) cancelAnimationFrame(raf)` before scheduling). (Combines cleanly with `PERF-02` demand-driven rendering.)
@@ -111,7 +111,7 @@
 
 ---
 
-### - [ ] `BUG-08` (High): Imported `.gtoolkit` stamp masks are wiped out immediately by `Editor`'s tool-sync `useEffect`
+### - [x] `BUG-08` (High): Imported `.gtoolkit` stamp masks are wiped out immediately by `Editor`'s tool-sync `useEffect` — fixed in `65df175`; covered by the existing e2e suites (rotation/m4b/m3/m2) + gates 221/6/303
 - **Where:** `apps/web/src/ui/Editor.tsx:270-278`, `312-326`.
 - **Root cause:** `pickTool(id)` calls `editor.surface.page.setStampMask(spec.renderer === "stamp" ? resolveStampMask(spec) : null)` (which resolves `<packId>:<assetId>` from `assetMasks.current`), and then calls `setTool(id)`. That state update triggers the `useEffect` at lines 312–319, which sets `setStampMask(spec.renderer === "stamp" && userStampId ? stampMasks.current.get(userStampId) ?? null : null)` — completely ignoring `assetMasks.current`! Whenever `userStampId` is `null`, imported pack stamp tools immediately revert to `null` (dot fallback).
 - **Required fix:** Use `spec.renderer === "stamp" ? resolveStampMask(spec) : null` in the `useEffect` at line 316 (and include `packsVersion` in its dependency array so re-importing a pack refreshes active masks).
@@ -119,7 +119,7 @@
 
 ---
 
-### - [ ] `BUG-09` (Medium): Selection effects, Delete, Cut, and Paste bypass Undo/Redo and corrupt tile-diff `History`
+### - [x] `BUG-09` (Medium): Selection effects, Delete, Cut, and Paste bypass Undo/Redo and corrupt tile-diff `History` — fixed in `65df175`; covered by the existing e2e suites (rotation/m4b/m3/m2) + gates 221/6/303
 - **Where:** `apps/web/src/lib/selectionOps.ts:15-80`; `apps/web/src/lib/clipboard.ts:37-127`; `apps/web/src/ui/Editor.tsx:444-450`, `562-567`.
 - **Root cause:**
   1. **Raster mutations without `History`:** `recolorSelection`, `invertSelection`, `flipSelection`, `rotateSelection`, `stretchSelection`, `eraseSelection`, `eraseShapeSelection`, `copySelection(..., true)`, `copyShapeSelection(..., true)`, `copyMaskSelection(..., true)`, and `pasteRasterAt` mutate `s.page.grid` directly without pushing a `Command` to `s.page.history`. Users cannot undo them, AND pressing `Ctrl+Z` afterward restores *only* the tiles touched by the *prior* brush stroke — partially reverting overlapping tiles and leaving torn/corrupted raster state!
@@ -174,7 +174,7 @@
 
 ---
 
-### - [ ] `BUG-14` (Medium): Parented child `TextObject` bugs on balloon delete, object copy/paste, and inline double-click edit
+### - [x] `BUG-14` (Medium): Parented child `TextObject` bugs on balloon delete, object copy/paste, and inline double-click edit — fixed in `65df175`; covered by the existing e2e suites (rotation/m4b/m3/m2) + gates 221/6/303
 - **Where:** `apps/web/src/ui/Editor.tsx:395-404`, `440-452`; `apps/web/src/lib/clipboard.ts:110-126`; `apps/web/src/ui/CanvasView.tsx:939-948`.
 - **Root cause:**
   1. Deleting or cutting a parent `BalloonObject` leaves any child `TextObject` (`o.parent?.id === balloon.id`) with a dangling `parent.id`; `compositor.ts` then falls back to `o.x, o.y` (its stale pre-parenting coords), making the text jump across the page (or if the user expected children of the bubble to delete/detach in place, it neither deletes nor freezes world coords via `textWorldFrame`).
@@ -187,7 +187,7 @@
 
 ---
 
-### - [ ] `BUG-15` (Medium): `apps/stylus-lab` shifts strokes 380 px right on first move due to missing canvas offset subtraction
+### - [x] `BUG-15` (Medium): `apps/stylus-lab` shifts strokes 380 px right on first move due to missing canvas offset subtraction — fixed in `65df175`; covered by the existing e2e suites (rotation/m4b/m3/m2) + gates 221/6/303
 - **Where:** `apps/stylus-lab/src/main.ts:53-56`, `92-100`, `149-153`; `apps/stylus-lab/index.html:11`.
 - **Root cause:** `<aside>` is 380 px wide on the left (`mainC.getBoundingClientRect().left === 380`). `pointerdown` uses `toCanvas(pe)` which subtracts `r.left` and `r.top`, initializing `st.last` and `st.smooth` in canvas-local coords. `handleMove` then calls `const s = toSample(raw)` (`packages/engine/src/input/probe.ts:61`), which sets `s.x = raw.clientX, s.y = raw.clientY` (viewport coords, **not** subtracting `r.left`/`r.top`!), jumping every stroke 380 px right as soon as the pointer moves!
 - **Required fix:** Offset `s.x -= r.left` and `s.y -= r.top` in `apps/stylus-lab/src/main.ts` before smoothing and drawing.
@@ -209,6 +209,7 @@
 
 ---
 
+NOTE (65df175): the synchronous revokeObjectURL race is fixed (10s deferred revoke in downloadBytes); the window.prompt() replacement is still open.
 ### - [ ] `BUG-17` (Low/Medium): Desktop Electron `window.prompt()` failure & Safari/Firefox synchronous `URL.revokeObjectURL` race
 - **Where:** `apps/web/src/ui/Editor.tsx:215-218`, `377-382`; `apps/web/src/lib/exporter.ts:120-128`; `apps/stylus-lab/src/main.ts:267-273`.
 - **Root cause:**
@@ -229,6 +230,7 @@
 
 ---
 
+NOTE (65df175): sub-items 1, 2, 6, 7 are done; 3 (ensureSurface dedupe) and 4 (StampEditor) remain.
 ### - [ ] `BUG-19` (Low): Assorted UI & state edge cases
 - **Where & fixes:**
   1. **`duplicateCellAt` drops border & clip properties** (`apps/web/src/ui/Editor.tsx:78-90`): `makeCell` only receives `transform`, resetting `border` (width, color, style, nibAngle, texture) and `clipOverlying` to defaults. Pass `border: JSON.parse(JSON.stringify(src.border))` and `clipOverlying: src.clipOverlying` (and clamp the duplicated shape/offset so the duplicate is visibly offset or clearly selected).
