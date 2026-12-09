@@ -6,7 +6,8 @@
 import {
   extractRect, blitRaster, eraseRect, newObjectId,
   extractShape, eraseShape, shapePolygon,
-  type TopObject, type CellShape,
+  extractMask, eraseMask,
+  type TopObject, type CellShape, type SelMask,
 } from "@gutterpen/engine";
 import type { BookEditor } from "./editor";
 
@@ -70,6 +71,23 @@ export function eraseShapeSelection(editor: BookEditor, shape: CellShape): boole
   const s = editor.surface;
   eraseShape(s.page.grid, shapePolygon(shape));
   editor.noteDirty(s.docId, s.page.grid.takeDirty());
+  return true;
+}
+
+/** Copy (cut=false) or cut (cut=true) the content-aware ink selection (§6.38)
+ *  into the raster clipboard; paste works as usual. */
+export function copyMaskSelection(editor: BookEditor, mask: SelMask, cut: boolean): boolean {
+  const s = editor.surface;
+  const clip = extractMask(s.page.grid, mask);
+  if (!clip.width || !clip.height) return false;
+  clipboard.set({
+    kind: "raster", width: clip.width, height: clip.height,
+    data: clip.data, fromX: clip.ox, fromY: clip.oy,
+  });
+  if (cut) {
+    eraseMask(s.page.grid, mask);
+    editor.noteDirty(s.docId, s.page.grid.takeDirty());
+  }
   return true;
 }
 

@@ -588,6 +588,48 @@ User request: "the app should be centered in the page with the controls wrapped 
 - **Lock-in**: `e2e/m3-tools.mjs` +2 (status-line feedback; cursor is an
   `data:image/svg` URI).
 
+### 6.38 Content-aware magic select + selection effects (2026-12-08)
+
+- **User clarification**: the wand must NOT select the whole cell — "it should
+  select the perimeter of the drawn line/object inside of the cell… if there
+  was a line drawing of a house, a sun, and a tree and I clicked anywhere on
+  the house… it would select the perimeter of just the house and let me copy,
+  paste, and apply effects (shrink, grow, change color, stretch, invert,
+  rotate, flip) to the selected object".
+- **Engine** `raster/selection.ts`: `SelMask` (page-space per-pixel mask +
+  tight bounds + precomputed boundary pixels for the ants); `floodSelect` =
+  GIMP fuzzy select — seeded 8-connected BFS over ink matching the seed
+  colour (tolerance 48), then **gap bridging**: a frontier dilation crosses
+  empty gaps ≤ 6 px and then follows contiguous same-colour ink indefinitely
+  (a house drawn in near-touching roof/wall lines selects as one object;
+  different colours stay separate). Morphology `growMask`/`shrinkMask`
+  (iterated 3×3); pixel ops `extractMask`/`eraseMask`/`recolorMask` (keeps
+  per-pixel alpha so soft edges survive)/`invertMask`/`flipMask`/
+  `rotateMask` (90/180/270)/`stretchMask` — all dirty-rect tracked; the
+  transform ops read the bbox to scratch, erase, and write the mirrored /
+  rotated / scaled pixels back.
+- **App**: `editor.selectionMask`; the wand click floods the grid under the
+  pointer (miss = clear + status message); copy/cut/paste, Delete and Escape
+  all route through the mask; marching ants draw from the precomputed edge
+  pixels (white halo + animated blue dashes, screen-space pass).
+- **Selection toolbar** (`#selection-bar`, floats over the canvas while a
+  selection exists): ⤢ grow · ⤡ shrink · 🎨 recolor with the current tool
+  colour · ◐ invert · ⇄/⇅ flip · ⟳ rotate 90° · ↔/↕ stretch · ✕ clear.
+- **Bugs found while locking this in**: (1) `growMask`/`shrinkMask` returned
+  the mask in scratch coordinates (`tighten(0,0,…)`) instead of page coords —
+  a grown mask jumped to the page corner and the following flip operated on
+  empty space; the unit tests now pin positions, and the dilation scan is
+  full-range (edge rings used to be skipped). (2) The m3 harness clicked with
+  viewport coords and no canvas-rect offset — the old shape-based check had
+  passed by luck (the cell is huge); content-based selection exposed it.
+  (3) The Delete check now asserts grid-pixel alpha instead of the canvas ink
+  count — marching-ants pixels (blue + halo) pollute a paper-diff scan.
+- **Lock-in**: engine `selection.test.ts` (10 tests: flood separation /
+  bridging / colour tolerance, grow+shrink positions and counts, extract/
+  erase, recolor/invert, flip, rotate, stretch); m3 e2e 44→47 (+selection bar
+  appears, +grow expands, +flip moves the ink; the copy/paste, Delete, Escape
+  and touch-tap checks re-pointed at the mask).
+
 ---
 
 ## 7. Testing & quality (kept current per AGENTS.md)
@@ -683,3 +725,4 @@ Recorded device traces from the iPad (M6) get committed as regression fixtures.
 - 2026-12-08 (long-press tool settings popup) — user wants a second way into per-tool settings: long-press a tool button (450ms, <10px movement) opens a roomy popup with that tool's size/colour/spacing/smoothing + renderer-specific control + reset, editing the same persisted overrides as the slide-out panel; clicking off (backdrop), Escape, ✕ or Done closes it while the controls inside stay usable. A quick tap still selects; a fired long-press suppresses the follow-up select click, and `contextmenu` is prevented so OS long-press menus can't steal the gesture. The gesture exposed a silent defect — `onLongPressTool` was added to ToolPalette's prop *type* but not its destructured params, and apps/web's build (vite-only) never typechecked, so it shipped as `ReferenceError` until the e2e caught it. Fixed by destructuring the prop, and **apps/web's build now runs `tsc --noEmit` first** (root `typecheck` always assumed this), which also surfaced and fixed union-narrowing errors left by the §6.31 drag refactor (const capture in `applyCellDrag`). m3 +4 checks. See §6.36.
 - 2026-12-08 (magic select + smudge; GIMP palette mapping) — user wants GIMP-parity: a magic select that grabs a shape's perimeter for copy/paste of complex shapes, and "mirror the tool pallet of gimp… missing the smudge tool". Magic select ships as tool `core.magic` (wand icon): CanvasView intercepts its pointerdowns before any paint path and turns the topmost cell shape under the pointer into `editor.selectionShape` (dashed blue perimeter; miss clears; rect drag replaces); Ctrl+C/X route through new `copyShapeSelection` backed by engine `extractShape`/`eraseShape` (tight straight-alpha clip inside the polygon / erase-inside for cut); Ctrl+V unchanged. Smudge ships as tool `core.smudge` with a new stateless `"smudge"` dab renderer (copies the disk behind each dab along the stroke direction, source-over blend — live and redo identical); RENDERERS whitelist + smoke test updated (smudge needs existing ink) and a unit test asserts the ink centroid shifts with the drag. DESIGN §6.37 also records the GIMP→GutterPen palette mapping and the unmapped roadmap list (lasso, path, dodge/burn, blur, sponge, clone, picker, measure, crop, transform, align). Two measurement bugs fixed on the way: the m3 whole-canvas pixel scans counted transparent margin as ink (alpha gate added) and the smoke test needed a base coat for smudge. See §6.37.
 - 2026-12-08 (magic-select visibility + tool cursors) — user on a laptop touchpad reports magic select "isnt doing anything"; headless repro with real mouse events works (selection state + outline screenshot-verified), so the residual gap is input-type + diagnosability: some Linux touchpad/driver configs deliver taps as pointerType "touch" (BTN_TOUCH), which the pre-6.37b build panned on instead of selecting. Shipped: (1) status-line feedback via a new CanvasView `notify` prop so every magic click reports what happened; (2) marching-ants perimeter (animated lineDashOffset over a white halo) so a live selection is unmistakable, and the wand now selects the cell being edited from inside a cell canvas; (3) tool-icon mouse cursors — new `toolCursors.ts` renders each tool glyph as a 24x24 SVG data-URI cursor (white halo + dark ink, per-tool hotspot at the contact point), swapped on the canvas when the tool changes; SVG cursors are Chromium/Firefox-only so the CSS falls back to `crosshair` for Safari. m3 +2. See 6.37c.
+- 2026-12-08 (content-aware magic select + selection effects) — user clarified the wand must select the drawn ink (the house), not the panel: "it should select the perimeter of the drawn line/object inside of the cell… let me copy, paste, and apply effects (shrink, grow, change color, stretch, invert, rotate, flip) to the selected object". Shipped GIMP fuzzy-select parity: new engine raster/selection.ts — SelMask (page-space pixel mask + tight bounds + precomputed boundary pixels for marching ants), floodSelect (seeded 8-connected BFS over seed-colour ink at tolerance 48 + gap bridging that crosses empty gaps <= 6px and then follows contiguous same-colour ink indefinitely, so a house drawn in near-touching strokes selects as one object), grow/shrink morphology, and extract/erase/recolor (alpha-preserving)/invert/flip/rotate/stretch pixel ops, all dirty-rect tracked. App: editor.selectionMask; wand click floods the grid under the pointer; copy/cut/paste/Delete/Escape route through the mask; new floating #selection-bar toolbar with every effect + clear. Three bugs found and fixed while locking in: grow/shrink returned scratch-coordinate masks (positions jumped to the page corner — unit tests now pin positions and the dilation scan is full-range); the m3 harness lacked the canvas-rect offset for mouse clicks (the old shape-based check had passed by luck); the Delete check now asserts grid alpha because marching ants pollute a canvas ink count. DESIGN 6.38.

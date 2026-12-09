@@ -10,6 +10,7 @@ import {
 } from "@gutterpen/engine";
 import type { Cell, CellShape } from "@gutterpen/engine";
 import type { TopObject } from "@gutterpen/engine";
+import type { SelMask } from "@gutterpen/engine";
 
 export const PAGE_W = 1600, PAGE_H = 2200, TILE = 256;
 
@@ -57,6 +58,9 @@ export class BookEditor {
   selectionRect: { x: number; y: number; w: number; h: number } | null = null;
   /** magic-select perimeter (page coords); copy/cut target (§6.37) */
   selectionShape: CellShape | null = null;
+  /** content-aware magic-select mask (§6.38): the drawn ink under the wand
+   *  click; effects/copy/delete operate on it */
+  selectionMask: SelMask | null = null;
   saveStatus = "idle";
 
   // ---------- vector undo (DESIGN §3.4): snapshot commands for cell/letter

@@ -7,7 +7,7 @@
 import {
   shapePolygon, shapeBounds, pointInShape, borderPolylines, polygonFlatPoints, pageToCanvas,
   balloonPolygon, pointInBalloon, tailPolylines, wrapText, fitFontSize, objectCenter, offsetPolygon,
-  type Cell, type TopObject, type BalloonObject, type TextObject, type LetteringStyle, type Pt, type CellShape,
+  type Cell, type TopObject, type BalloonObject, type TextObject, type LetteringStyle, type Pt, type CellShape, type SelMask,
 } from "@gutterpen/engine";
 
 export interface ViewTransform { scale: number; ox: number; oy: number; }
@@ -234,6 +234,8 @@ export function drawFrame(opts: {
   selectionShape?: CellShape | null;
   /** ms timestamp driving the magic-select marching ants (§6.37c) */
   ants?: number;
+  /** content-aware ink selection (§6.38): mask with precomputed edge pixels */
+  selectionMask?: SelMask | null;
   /** cell-canvas view: the cell whose clip window to outline (grey dashes) */
   cellOutline?: { cell: Cell };
   /** inter-cell gap in page px (§6.31); 0 = shared border */
@@ -286,6 +288,30 @@ export function drawFrame(opts: {
     ctx.strokeStyle = "#3a86ff";
     ctx.lineWidth = Math.max(1.2, 1.8 / view.scale);
     ctx.stroke();
+    ctx.restore();
+  }
+  // content-aware selection (§6.38): marching ants around the mask's boundary
+  // pixels — screen-space pass, white halo under animated blue dashes
+  if (opts.selectionMask && opts.selectionMask.edge.length) {
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const m = opts.selectionMask;
+    const t = Math.floor((opts.ants ?? 0) / 90);
+    const sz = Math.max(1.5, view.scale);
+    ctx.fillStyle = "rgba(255, 255, 255, 0.75)";
+    for (let i = 0; i < m.edge.length; i++) {
+      const e = m.edge[i];
+      const x = e >>> 16, y = e & 0xffff;
+      ctx.fillRect(view.ox + x * view.scale - sz * 0.25,
+        view.oy + y * view.scale - sz * 0.25, sz * 1.5, sz * 1.5);
+    }
+    ctx.fillStyle = "#3a86ff";
+    for (let i = 0; i < m.edge.length; i++) {
+      const e = m.edge[i];
+      const x = e >>> 16, y = e & 0xffff;
+      if (((x + y + t) & 7) >= 4) continue; // dash skip = marching
+      ctx.fillRect(view.ox + x * view.scale, view.oy + y * view.scale, sz, sz);
+    }
     ctx.restore();
   }
 

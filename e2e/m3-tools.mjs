@@ -291,6 +291,13 @@ export async function runSpec({ url }) {
       (await page.locator('[data-tool="core.magic"]').count()) === 1
       && (await page.locator('[data-tool="core.smudge"]').count()) === 1);
     const P = (px, py) => [20 + 0.35 * px, 20 + 0.35 * py]; // page -> canvas at viewReset
+    // mouse.* takes VIEWPORT coords — the canvas sits right of the sidebar,
+    // so add the canvas rect offset (the dispatchEvent helpers already do)
+    const canvasRect = await page.evaluate(() => {
+      const r = document.getElementById("view").getBoundingClientRect();
+      return [r.left, r.top];
+    });
+    const MV = (px, py) => [canvasRect[0] + P(px, py)[0], canvasRect[1] + P(px, py)[1]];
     await page.evaluate(() => window.__gpen.viewReset());
     await page.click('[data-tool="core.pen"]');
     stroke(line(P(600, 900), P(1000, 1300)));
@@ -305,30 +312,63 @@ export async function runSpec({ url }) {
       return n;
     });
     const ink0 = await inkCount();
-    // magic-click inside the template cell → its perimeter becomes the selection
+    // magic-click ON the drawn stroke → the ink (not the panel) is selected
     await page.click('[data-tool="core.magic"]');
-    await page.mouse.click(P(800, 1100)[0], P(800, 1100)[1]);
-    check("magic click selects the shape perimeter",
-      await page.evaluate(() => !!window.__gpen.editor.selectionShape));
+    await page.mouse.click(...MV(800, 1100));
+    check("magic click selects the drawn ink (content-aware)",
+      await page.evaluate(() => !!window.__gpen.editor.selectionMask));
     // status-line feedback + tool-icon cursor (§6.37c)
     const msgText = await page.textContent("#msg");
     check("magic select reports feedback on the status line",
-      /shape selected/.test(msgText ?? ""), `msg=${msgText}`);
+      /ink selected/.test(msgText ?? ""), `msg=${msgText}`);
     const cursorCss = await page.evaluate(
       () => getComputedStyle(document.getElementById("view")).cursor);
     check("the tool icon is the mouse cursor",
       cursorCss.includes("data:image/svg"), cursorCss.slice(0, 60));
     // copy it, move the cursor elsewhere, paste → ink duplicated
     await page.keyboard.press("Control+c");
-    await page.mouse.move(P(1200, 1600)[0], P(1200, 1600)[1]);
+    await page.mouse.move(...MV(1200, 1600));
     await page.keyboard.press("Control+v");
     await page.waitForTimeout(200);
     check("magic copy + paste duplicates the ink", (await inkCount()) > ink0 + 50,
       `before=${ink0} after=${await inkCount()}`);
+    // selection effects toolbar (§6.38): appears with the selection; grow
+    // expands the mask; flip-h moves the ink to the mirrored side
+    check("selection bar appears with the selection",
+      (await page.locator("[data-selection-bar]").count()) === 1);
+    const maskCount = () => page.evaluate(() => {
+      const m = window.__gpen.editor.selectionMask;
+      if (!m) return -1;
+      let n = 0; for (const v of m.data) n += v; return n;
+    });
+    const mc0 = await maskCount();
+    await page.click('[data-selection-bar] button[title="Grow the selection"]');
+    await page.waitForTimeout(100);
+    check("grow expands the selection", (await maskCount()) > mc0,
+      `${mc0} -> ${await maskCount()}`);
+    const inkBox = (x0, y0, x1, y1) => page.evaluate(([a, b, c, d]) => {
+      const cnv = document.getElementById("view");
+      const dpr = window.devicePixelRatio || 1;
+      const img = cnv.getContext("2d").getImageData(
+        Math.round(a * dpr), Math.round(b * dpr),
+        Math.round((c - a) * dpr), Math.round((d - b) * dpr)).data;
+      let n = 0;
+      for (let i = 0; i < img.length; i += 4) {
+        if (img[i + 3] > 0 && Math.abs(img[i] - 244) + Math.abs(img[i + 1] - 241) + Math.abs(img[i + 2] - 234) > 40) n++;
+      }
+      return n;
+    }, [P(x0, y0)[0], P(x0, y0)[1], P(x1, y1)[0], P(x1, y1)[1]]);
+    const leftBox = [600, 900, 700, 1000]; // the stroke's start-side end
+    const beforeBox = await inkBox(...leftBox);
+    await page.click('[data-selection-bar] button[title="Flip horizontal"]');
+    await page.waitForTimeout(150);
+    const afterBox = await inkBox(...leftBox);
+    check("flip moves the ink to the mirrored side",
+      beforeBox > 20 && afterBox * 4 < beforeBox, `box ${beforeBox} -> ${afterBox}`);
     // Escape clears the magic selection (§6.37b)
     await page.keyboard.press("Escape");
     check("Escape clears the magic selection",
-      await page.evaluate(() => !window.__gpen.editor.selectionShape));
+      await page.evaluate(() => !window.__gpen.editor.selectionMask));
     // finger tap with the wand selects too — the touch path used to skip it (§6.37b)
     await page.evaluate(([x, y]) => {
       const canvas = document.getElementById("view");
@@ -342,20 +382,25 @@ export async function runSpec({ url }) {
       canvas.dispatchEvent(ev("pointerup"));
     }, P(800, 1100));
     check("finger tap with the wand selects",
-      await page.evaluate(() => !!window.__gpen.editor.selectionShape));
-    // Delete erases everything inside the perimeter (GIMP parity, §6.37b)
-    const beforeDel = await inkCount();
+      await page.evaluate(() => !!window.__gpen.editor.selectionMask));
+    // Delete erases the selected ink (GIMP parity, §6.38) — assert on the
+    // grid pixel: the canvas-wide count is polluted by the marching-ants
+    // outline (blue + halo pixels differ from paper and count as "ink")
+    const gridAlpha = () => page.evaluate(
+      () => window.__gpen.editor.surface.page.grid.getPixel(800, 1100)?.[3] ?? -1);
+    const beforeDel = await gridAlpha();
     await page.keyboard.press("Delete");
     await page.waitForTimeout(150);
-    const afterDel = await inkCount();
-    check("Delete erases the selection interior", afterDel < beforeDel - 50,
-      `before=${beforeDel} after=${afterDel}`);
-    // re-seed ink for the smudge check (Delete cleared the interior).
+    const afterDel = await gridAlpha();
+    check("Delete erases the selected ink", beforeDel > 20 && afterDel === 0,
+      `alpha ${beforeDel} -> ${afterDel}`);
+    // re-seed ink for the smudge check (Delete cleared the stroke).
     // Anti-diagonal so the smudge drag (main diagonal) CROSSES it — smudging
     // along the same line as the ink just re-blends it and moves no centroid.
     await page.keyboard.press("Escape");
     await page.click('[data-tool="core.pen"]');
     stroke(line(P(600, 1300), P(1000, 900)));
+    await page.waitForTimeout(200); // let the rAF loop repaint before sampling
     // smudge drag through the ink shifts its centroid along the drag
     const centroidX = () => page.evaluate(() => {
       const c = document.getElementById("view");
@@ -371,6 +416,7 @@ export async function runSpec({ url }) {
     await page.click('[data-tool="core.smudge"]');
     const cx0 = await centroidX();
     stroke(line(P(700, 1000), P(1100, 1400)));
+    await page.waitForTimeout(200); // let the rAF loop repaint before sampling
     const cx1 = await centroidX();
     check("smudge pushes ink along the stroke", cx1 > cx0 + 2, `cx ${cx0.toFixed(1)} -> ${cx1.toFixed(1)}`);
 

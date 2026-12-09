@@ -13,8 +13,8 @@ import { useEffect, useRef, useState } from "react";
 import {
   shapeBounds, withMovedVertex, withResizedBox, pointInShape, newCellId, makeCell,
   cellDocId, PagePersistence, pageToCanvas, rotateCellView, wrapText,
-  pageContentBounds, clampPointToBox, clampShapeToBox,
-  type Cell, type CellTransform, type StylusSample, type TopObject,
+  pageContentBounds, clampPointToBox, clampShapeToBox, floodSelect,
+  type Cell, type CellTransform, type StylusSample, type TopObject, type TileGrid,
 } from "@gutterpen/engine";
 import { PAGE_W, PAGE_H, type BookEditor } from "../lib/editor";
 import { view, setViewportSize, fitWidth, subscribeView, notifyView, viewReset } from "../lib/view";
@@ -207,6 +207,7 @@ export function CanvasView({ editor, requestRerender, notify }: Props) {
         letterMode: showCells && editor.mode === "letter",
         selection: editor.mode === "select" ? editor.selectionRect : null,
         selectionShape: editor.selectionShape,
+        selectionMask: editor.selectionMask,
         ants: performance.now(),
         cellOutline: outlineCell ? { cell: outlineCell } : undefined,
         cellGap: editor.cellGap,
@@ -424,32 +425,24 @@ export function CanvasView({ editor, requestRerender, notify }: Props) {
       return false;
     }
 
-    /** Magic select tool (§6.37): a click/tap turns the topmost shape under
-     *  the pointer into the selection perimeter — it never paints. Returns
-     *  true when the magic tool handled the pointer (touch taps must reach
-     *  this before the finger-pans-the-view path, §6.37b). Inside a cell
-     *  canvas the wand selects the cell being edited (§6.37c). */
+    /** Magic select tool (§6.37/§6.38): a click/tap selects the DRAWN INK
+     *  under the pointer — the contiguous same-colour strokes, bridging small
+     *  gaps (the house, not the panel) — and never paints. Returns true when
+     *  the magic tool handled the pointer (touch taps must reach this before
+     *  the finger-pans-the-view path, §6.37b). */
     const tryMagicSelect = (e: PointerEvent): boolean => {
       const s = surface();
       if (s.page.tool.id !== "core.magic") return false;
       const pm = pagePoint(e);
       clipboard.setCursorHint(pm);
-      if (s.kind === "cell") {
-        const cell = editor.cellsOf(s.pageId).find((c) => c.id === s.cellId);
-        editor.selectionShape = cell ? cell.shape : null;
-        editor.selectionRect = null;
-        requestRerender();
-        notifyRef.current?.(cell ? "panel selected" : "no panel here");
-        return true;
-      }
-      const hit = [...editor.cellsOf(s.pageId)].reverse()
-        .find((c) => pointInShape(pm, c.shape));
-      editor.selectionShape = hit ? hit.shape : null;
+      const m = floodSelect(s.page.grid, Math.floor(pm.x), Math.floor(pm.y));
+      editor.selectionMask = m;
+      editor.selectionShape = null;
       editor.selectionRect = null;
       requestRerender();
-      notifyRef.current?.(hit
-        ? "shape selected — copy, cut or Delete it"
-        : "no shape under the pointer");
+      notifyRef.current?.(m
+        ? "ink selected — effects in the bar above"
+        : "no ink under the pointer — click on a drawn line");
       return true;
     };
 
@@ -820,6 +813,7 @@ export function CanvasView({ editor, requestRerender, notify }: Props) {
       exportBookWebtoonBytes: () => exportBookWebtoonBytes(editor),
       forceFullRedraw: (docId: string) => fullyBlitted.delete(docId ?? editor.activeDocId),
       screenToPage: (sx: number, sy: number) => screenToPage(view, sx, sy),
+      floodSelect: (g: TileGrid, x: number, y: number) => floodSelect(g, x, y),
       /** page-space position of the selected cell's rotate handle (cells mode) */
       cellRotateHandle: () => {
         const s = surface();

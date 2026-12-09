@@ -95,6 +95,15 @@
   #topbar .title { font-weight:bold; margin:0 4px; max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   #status { margin-left:auto; color:#7d8694; white-space:nowrap; }
   #main { grid-area:main; display:flex; min-height:0; position:relative; overflow:hidden; }
+  /* Selection effects toolbar (§6.38): floats over the canvas while a
+     content-aware ink selection exists. */
+  #selection-bar { position:absolute; top:8px; left:50%; transform:translateX(-50%); z-index:8;
+    display:flex; gap:4px; padding:4px 6px; background:#20242c; border:1px solid #39414e;
+    border-radius:8px; box-shadow:0 4px 14px rgba(0,0,0,.35); }
+  #selection-bar button { width:30px; height:28px; font-size:15px; line-height:1; color:#d7dce3;
+    background:#2a2f3a; border:1px solid #39414e; border-radius:6px; cursor:pointer; }
+  #selection-bar button:hover { background:#343b48; }
+  #selection-bar button:disabled { opacity:.4; cursor:default; }
   #side { grid-area:side; width:170px; flex:none; background:#14171c; border-right:1px solid #262b33;
     display:flex; flex-direction:column; overflow:hidden; }
   #side-list { flex:1; min-height:0; overflow-y:auto; padding:8px; display:flex; flex-direction:column; gap:12px; }

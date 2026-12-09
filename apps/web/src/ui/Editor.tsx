@@ -8,7 +8,8 @@ import {
   type Cell, type StampMeta, type StampMask, type ToolSpec, type TopObject, type BalloonObject,
   type CellShape, type CellTemplate, type Pt,
 } from "@gutterpen/engine";
-import { clipboard, copySelection, copyShapeSelection, eraseShapeSelection, pasteRasterAt, pasteObjects } from "../lib/clipboard";
+import { clipboard, copySelection, copyShapeSelection, copyMaskSelection, eraseShapeSelection, pasteRasterAt, pasteObjects } from "../lib/clipboard";
+import { growSelection, shrinkSelection, recolorSelection, invertSelection, flipSelection, rotateSelection, stretchSelection, eraseSelection, clearSelection } from "../lib/selectionOps";
 import { PAGE_W, PAGE_H, pageLabel, DEFAULT_CELL_GAP, CELLS_CONFIG, type BookEditor } from "../lib/editor";
 import {
   exportPagePngBytes, exportBookCbzBytes, exportBookPdfBytes, exportBookWebtoonBytes,
@@ -118,6 +119,7 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
         else if (showStampEditor) setShowStampEditor(false);
         else if (toolSettingsFor) setToolSettingsFor(null);
         else if (showExport) setShowExport(false);
+        else if (editor.selectionMask) { editor.selectionMask = null; bump(); }
         else if (editor.selectionShape) { editor.selectionShape = null; bump(); }
         else if (s.kind === "cell") { void editor.openPage(s.pageId).then(bump); }
         else { editor.selectedCellId = null; bump(); }
@@ -136,7 +138,10 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
       else if (id === "edit.cut") copyCurrent(true);
       else if (id === "edit.paste") pasteCurrent();
       else if (id === "edit.delete") {
-        if (editor.selectionShape) {
+        if (editor.selectionMask) {
+          if (eraseSelection(editor)) { setMsg("erased selection"); bump(); }
+        }
+        else if (editor.selectionShape) {
           eraseShapeSelection(editor, editor.selectionShape);
           setMsg("erased selection"); bump();
         }
@@ -289,6 +294,11 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
     return o ? { ...spec, ...o } : spec;
   };
 
+  // effective colour of the active tool — the selection bar's recolor target
+  // (§6.38)
+  const selColorBase = registry.get(tool);
+  const selectionColor = selColorBase ? applyOverrides(selColorBase).color : null;
+
   // Keep the ACTIVE page in sync with tool state: which tool, its overrides,
   // and the stamp mask. Saving a stamp sets userStampId without a picker
   // `change` event, and opening another surface creates a fresh Page — both
@@ -405,7 +415,13 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
 
   // ---------- clipboard (DESIGN §3.3): raster selection + vector objects ----------
   function copyCurrent(cut: boolean) {
-    // magic-select perimeter wins over the rect selection (§6.37)
+    // content-aware ink selection wins (§6.38), then the shape perimeter
+    // (§6.37), then the rect selection
+    if (editor.selectionMask) {
+      if (copyMaskSelection(editor, editor.selectionMask, cut)) setMsg(cut ? "cut" : "copied");
+      else setMsg("no ink inside the selection");
+      return;
+    }
     if (editor.selectionShape) {
       if (copyShapeSelection(editor, editor.selectionShape, cut)) setMsg(cut ? "cut" : "copied");
       else setMsg("no ink inside the selection");
@@ -495,6 +511,9 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
         } />
       <div id="main">
         <CanvasView editor={editor} version={version} requestRerender={bump} notify={(m) => setMsg(m)} />
+        {editor.selectionMask && (
+          <SelectionBar editor={editor} color={selectionColor} bump={bump} setMsg={setMsg} />
+        )}
         <ToolOptionsPanel tool={tool} toolOverrides={toolOverrides}
           open={showToolOptions} onToggle={() => setShowToolOptions((o) => !o)}
           saveOverrides={saveOverrides} />
@@ -659,6 +678,34 @@ function ViewControls() {
  * controls — rendered inside the sidebar's collapsible accordion (§6.30). */
 /** GIMP-style square glyph for a tool button (§6.32): stylised silhouettes in
  *  currentColor; pack tools fall back to a droplet. */
+/** Selection effects toolbar (§6.38, user request 2026-12-08): floats over
+ *  the canvas while a content-aware ink selection exists — grow/shrink,
+ *  recolor (current tool colour), invert, flip, rotate, stretch, clear.
+ *  Every button reports through the status line. */
+function SelectionBar({ editor, color, bump, setMsg }: {
+  editor: BookEditor; color: { r: number; g: number; b: number } | null;
+  bump(): void; setMsg(m: string): void;
+}) {
+  const run = (label: string, fn: () => boolean) => {
+    if (fn()) { setMsg(label); bump(); } else setMsg("nothing to transform");
+  };
+  return (
+    <div id="selection-bar" data-selection-bar>
+      <button title="Grow the selection" onClick={() => run("grew selection", () => growSelection(editor))}>⤢</button>
+      <button title="Shrink the selection" onClick={() => run("shrank selection", () => shrinkSelection(editor))}>⤡</button>
+      <button title="Recolor with the current tool colour" disabled={!color}
+        onClick={() => { if (color) run("recolored", () => recolorSelection(editor, color)); }}>🎨</button>
+      <button title="Invert colours" onClick={() => run("inverted", () => invertSelection(editor))}>◐</button>
+      <button title="Flip horizontal" onClick={() => run("flipped horizontally", () => flipSelection(editor, "h"))}>⇄</button>
+      <button title="Flip vertical" onClick={() => run("flipped vertically", () => flipSelection(editor, "v"))}>⇅</button>
+      <button title="Rotate 90°" onClick={() => run("rotated", () => rotateSelection(editor, 90))}>⟳</button>
+      <button title="Stretch wider" onClick={() => run("stretched wider", () => stretchSelection(editor, 1.25, 1))}>↔</button>
+      <button title="Stretch taller" onClick={() => run("stretched taller", () => stretchSelection(editor, 1, 1.25))}>↕</button>
+      <button title="Clear selection" onClick={() => { clearSelection(editor); setMsg("selection cleared"); bump(); }}>✕</button>
+    </div>
+  );
+}
+
 function ToolIcon({ spec }: { spec: ToolSpec }) {
   const st = {
     stroke: "currentColor", strokeWidth: 1.7, fill: "none",
