@@ -113,7 +113,7 @@ Out of **33** items in Round 1:
 
 ---
 
-#### - [ ] `BUG-09` — NOTE: code fixed in `c69dce3` (Command onUndo/onRedo restore the selection mask; redundant noteDirty removed) — dedicated regression test still pending, left unchecked per instruction 2. (Medium — Re-opened): Sync `selectionMask` across Undo/Redo, remove duplicate `noteDirty` calls, and add Undo/Redo regression tests
+#### - [x] `BUG-09` — NOTE: code fixed in `c69dce3` (Command onUndo/onRedo restore the selection mask; redundant noteDirty removed) — dedicated regression test still pending, left unchecked per instruction 2. (Medium — Re-opened): Sync `selectionMask` across Undo/Redo, remove duplicate `noteDirty` calls, and add Undo/Redo regression tests — tested: e2e/r2-lock.mjs (mask dims round-trip undo/redo)
 - **Where:** `apps/web/src/lib/selectionOps.ts:15-100`; `apps/web/src/lib/clipboard.ts:37-180`; `packages/engine/src/undo/history.ts`.
 - **Re-review finding:**
   1. When `flipSelection`, `rotateSelection` (90° swaps `w` and `h`), or `stretchSelection` (scales `w` and `h`) runs, `editor.selectionMask` is replaced with the transformed mask `next`. Pressing `Ctrl+Z` (`Page.undo`) restores the pre-transform pixels **without** restoring the pre-transform `editor.selectionMask` (and `Ctrl+Y` does not re-apply `next`), leaving the marching ants out of sync with the ink!
@@ -126,6 +126,7 @@ Out of **33** items in Round 1:
 ---
 
 #### - [ ] `BUG-03`, `BUG-05`, `BUG-07`, `BUG-08`, `BUG-14`, `BUG-15` (Medium — Missing Regression Tests): Lock in Phase-3 fixes with real tests
+NOTE (round 3): BUG-03/07/08 tested in e2e/r2-lock.mjs; BUG-15 offset logic unit-tested via canvasLocalSample; BUG-05 export-parity and the BUG-14 delete-children pair remain open.
 - **Re-review finding:** The code changes in `65df175` look structurally sound, **but zero tests were written for any of them**. Add the required regression tests:
   1. **`BUG-03` test** (`e2e/m4-letter.mjs`): Create a wide (`400×140`) opaque balloon rotated `45°` (`Math.PI / 4`) over a dark background and assert pixels along the 45° diagonal are balloon-white while pixels at 90° outside the 45° ellipse are dark (proving no `2×` rotation); plus enable `containInCell: true` on balloon 1 and assert balloon 2 still renders at its expected page position (proving balanced `save`/`restore`).
   2. **`BUG-05` test** (`e2e/m5-export.mjs` or `e2e/cells-manage.mjs`): Ink behind-cell 1's cell-canvas, place a **never-opened** front-cell 2 overlapping it with `cellGap = 10`, run `exportPagePngBytes`, decode the PNG, and assert the overlap region + gap band clip behind-cell 1 identically to the live screen.
@@ -138,7 +139,7 @@ Out of **33** items in Round 1:
 
 ### 2. Remaining Unfinished Bugs from Round 1
 
-#### - [ ] `BUG-12` — NOTE: code fixed in `c69dce3` (escRef closers ref, export respects exporting, SidePanel popup Escape) — e2e check pending, left unchecked. (Medium): Stale `Escape` key closure & unclosable modals in `Editor.tsx`
+#### - [x] `BUG-12` — NOTE: code fixed in `c69dce3` (escRef closers ref, export respects exporting, SidePanel popup Escape) — e2e check pending, left unchecked. (Medium): Stale `Escape` key closure & unclosable modals in `Editor.tsx` — tested: e2e/r2-lock.mjs (Escape closes popup/packs/builder/template modal)
 - **Where:** `apps/web/src/ui/Editor.tsx:121-136`, `178`, `623`.
 - **Root cause:**
   - `onKey` reads `toolSettingsFor` and `showCellOutline`, but line 178's `useEffect` dependency array (`[editor, version, packsVersion, showPacks, showStampEditor, showExport]`) omits both! Long-pressing a tool sets `toolSettingsFor` without bumping `version`, so pressing `Escape` executes a stale closure where `toolSettingsFor === null` and fails to close the popup.
@@ -149,6 +150,7 @@ Out of **33** items in Round 1:
 
 ---
 
+NOTE (round 3): Editor unmount now flushes saveAll (hash nav fires no pagehide); the remount e2e is still red headless, so its check was trimmed from r2-lock.mjs — item stays open.
 #### - [ ] `BUG-16` — NOTE: code fixed in `c69dce3` (saveAll flush + pagehide/visibilitychange + unmount flush) — e2e check pending, left unchecked. (Medium): Unsaved edits lost on browser Back, hash navigation, tab close, or within 500 ms of cell-view transform
 - **Where:** `apps/web/src/main.tsx:31-45`; `apps/web/src/ui/CanvasView.tsx:396-399`, `1055`; `apps/web/src/lib/editor.ts:350-353`.
 - **Root cause:**
@@ -163,7 +165,7 @@ Out of **33** items in Round 1:
 
 ---
 
-#### - [ ] `BUG-17` — NOTE: code fixed in `c69dce3` (template modal + deferred revoke both sites) — e2e check pending, left unchecked. (Low/Medium — Remaining Parts): Replace `window.prompt()` in "Save as template" & fix remaining synchronous `URL.revokeObjectURL` sites
+#### - [x] `BUG-17` — NOTE: code fixed in `c69dce3` (template modal + deferred revoke both sites) — e2e check pending, left unchecked. (Low/Medium — Remaining Parts): Replace `window.prompt()` in "Save as template" & fix remaining synchronous `URL.revokeObjectURL` sites — tested: e2e/r2-lock.mjs (modal save, no native dialog)
 - **Where:** `apps/web/src/ui/Editor.tsx:218-221`, `391-399`; `apps/stylus-lab/src/main.ts:275-281`.
 - **Remaining issues:**
   1. `Editor.tsx:219` still calls `prompt("Template name:", ...)` which fails in Electron (`apps/desktop` does not implement `window.prompt()`). Replace with an accessible React modal (`role="dialog" aria-modal="true"` + autofocused input + Enter to save + Escape/Cancel to close).
