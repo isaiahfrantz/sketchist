@@ -130,6 +130,29 @@ export async function runSpec({ url }) {
     const total = await cellCount();
     check("ellipse + polygon cells created (3 cells total)", total === 3, `count=${total}`);
 
+    // ---------- 3b. edges: top-only tiles the segment end to end (§6.38d) ----------
+    await page.click("[data-repeat-cell]");
+    await page.waitForSelector("[data-segment-canvas]");
+    await drawSeg();
+    await page.fill("[data-repeats]", "3");
+    const edgesOpts = await page.$$eval("[data-seg-edges] option", (os) => os.map((o) => o.value));
+    check("rect builder offers the edges selector (all four / top only)",
+      edgesOpts.join(",") === "4,1", edgesOpts.join(","));
+    await page.selectOption("[data-seg-edges]", "1");
+    await page.click("[data-create-cell]");
+    await page.waitForSelector("[data-segment-canvas]", { state: "detached" });
+    const topOnly = await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const cells = ed.cellsOf(ed.activePageId);
+      const c = cells[cells.length - 1];
+      const ys = c.shape.points.map((p) => p.y);
+      const last = c.shape.points[c.shape.points.length - 1];
+      return { n: c.shape.points.length, yMax: Math.max(...ys), lastY: last.y };
+    });
+    check("top-only tiling: 3×48 samples + straight return (flat bottom)",
+      topOnly.n === 3 * 48 + 2 && Math.abs(topOnly.lastY - topOnly.yMax) < 1,
+      JSON.stringify(topOnly));
+
     // ---------- 4. custom template library: save, reload, delete ----------
     await page.click("[data-repeat-cell]");
     await page.waitForSelector("[data-segment-canvas]");

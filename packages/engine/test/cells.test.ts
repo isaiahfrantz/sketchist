@@ -235,6 +235,29 @@ describe("segment-stamp repeat cells", () => {
     expect(p[0].x).toBe(0); expect(p[p.length - 1].x).toBe(1);
     for (const q of p) { expect(q.x).toBeGreaterThanOrEqual(0); expect(q.x).toBeLessThanOrEqual(1); expect(Math.abs(q.y)).toBeLessThanOrEqual(0.5001); }
   });
+  it("unitProfile keeps the drawn aspect: a wide gentle wave stays shallow (§6.38d)", () => {
+    // 200 wide x 20 deep — the old height-normalisation amplified this to
+    // ±0.5 (a 10x-deeper zigzag, "a strange wrapping"); width-normalisation
+    // keeps the deviation at ±0.05 of the tile
+    const wave = Array.from({ length: 21 }, (_, i) => ({
+      x: i * 10, y: Math.sin((i / 20) * Math.PI * 2) * 10,
+    }));
+    const p = unitProfile(wave);
+    for (const q of p) expect(Math.abs(q.y)).toBeLessThanOrEqual(0.06);
+  });
+  it("rect edges=1 tiles the top only and closes with straight sides (§6.38d)", () => {
+    const s = buildRepeatCell({ kind: "rect", segment: seg(), repeats: 3, w: 300, h: 200, edges: 1 });
+    // 3 tiles x 48 samples along the top + the two straight-return corners
+    expect(s.points.length).toBe(3 * REPEAT_SAMPLES + 2);
+    const b = shapeBounds(s);
+    expect(Math.round(b.w)).toBe(300);
+    // the bottom edge is straight: the return corners sit at y = h
+    const last = s.points[s.points.length - 1];
+    expect(Math.round(last.y)).toBe(200);
+    expect(Math.round(last.x)).toBe(0);
+    // and the top carries the wave (deviation above the edge line)
+    expect(Math.min(...s.points.map((p) => p.y))).toBeLessThan(0);
+  });
   it("a straight segment gives a flat profile", () => {
     const p = unitProfile([{ x: 0, y: 5 }, { x: 100, y: 5 }, { x: 200, y: 5 }]);
     for (const q of p) expect(q.y).toBe(0);

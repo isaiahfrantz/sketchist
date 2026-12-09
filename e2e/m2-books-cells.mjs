@@ -446,16 +446,25 @@ export async function runSpec({ url }) {
       marginCell.count === 3 && marginCell.minY >= 63.99,
       JSON.stringify(marginCell));
 
-    // ---------- 9. drawings menu lists pages + cell canvases ----------
+    // ---------- 9. drawings menu lists pages + cells; a cell row navigates (§6.38d) ----------
     const drawings = await page.evaluate(() =>
       [...document.querySelectorAll("#drawings button.open")].map((b) => b.textContent));
-    check("drawings menu lists page + 3 cell canvases", drawings.length === 4, JSON.stringify(drawings));
-    const cellEntry = drawings.findIndex((d) => d.includes("cell"));
+    check("drawings menu lists page + 3 cell rows", drawings.length === 4, JSON.stringify(drawings));
+    const cellEntry = drawings.findIndex((d) => d.startsWith("cell "));
     if (cellEntry >= 0) {
       await page.evaluate((i) => document.querySelectorAll("#drawings button.open")[i].click(), cellEntry);
-      await page.waitForFunction(() => window.__gpen.editor.surface.kind === "cell");
-      check("drawings menu opens a cell canvas", true);
-    } else check("drawings menu opens a cell canvas", false, "no cell entry");
+      await page.waitForTimeout(300);
+      const nav = await page.evaluate(() => {
+        const ed = window.__gpen.editor;
+        return { kind: ed.surface.kind, mode: ed.mode, selected: !!ed.selectedCellId };
+      });
+      check("a cell row opens its page, selects the cell in cells mode",
+        nav.kind === "page" && nav.mode === "cells" && nav.selected, JSON.stringify(nav));
+    } else check("a cell row opens its page, selects the cell in cells mode", false, "no cell entry");
+    // restore the deterministic test view — the centring above moved it and
+    // section 10 clicks at fixed page coords
+    await page.evaluate(() => window.__gpen.viewReset());
+    await page.waitForTimeout(150);
     // ---------- 10. fill is clipped to the clicked cell (user request 2026-12-08) ----------
     // fresh page (no prior ink): one known rect cell; a fill seeded inside it
     // must paint the cell but never the margin bands around it.
@@ -484,6 +493,10 @@ export async function runSpec({ url }) {
       return n;
     });
     const marginBefore = await marginCount();
+    // the palette re-renders only on a React bump — clicking the Draw mode
+    // button flushes the mode set inside the evaluate above (the tool grid
+    // is draw-mode-only)
+    await page.click("text=✏️ Draw");
     await page.click('[data-tool="core.fill"]');
     await page.evaluate(() => {
       const canvas = document.getElementById("view");

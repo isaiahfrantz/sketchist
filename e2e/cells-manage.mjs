@@ -74,7 +74,7 @@ export async function runSpec({ url }) {
       create: !!document.querySelector("[data-add-custom-new]"),
     }));
     check("popup offers stock shapes + custom dropdown + create-custom link",
-      popup.shapes.join(",") === "rect,ellipse,polygon" && popup.custom && popup.create
+      popup.shapes.join(",") === "rect,ellipse,polygon,triangle,trapezoid" && popup.custom && popup.create
       && popup.goDisabled, JSON.stringify(popup));
     const n0 = await cellCount();
     await page.click("[data-add-shape='rect']");
@@ -155,6 +155,34 @@ export async function runSpec({ url }) {
     const ax2 = await page.evaluate(() => window.__gpen.editor.cellsOf(window.__gpen.editor.activePageId)[0].shape.points[0].x);
     check("the wand does not block moving a cell (tool persists across modes)",
       toolNow === "core.magic" && Math.abs(ax2 - bx2 - 100) < 1, `dx=${ax2 - bx2}`);
+
+    // ---------- 4c. cell rows: just the number, and clicking navigates (§6.38d) ----------
+    await page.click("#drawings .drawing-row:nth-child(2) button[data-drawing]");
+    await page.waitForTimeout(300);
+    const nav = await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const c = ed.cellsOf(ed.activePageId).find((x) => x.id === ed.selectedCellId);
+      const canvas = document.getElementById("view");
+      const dpr = window.devicePixelRatio || 1;
+      const mid = window.__gpen.screenToPage(canvas.width / dpr / 2, canvas.height / dpr / 2);
+      return {
+        mode: ed.mode,
+        selected: ed.selectedCellId === "cell-t",
+        cx: c ? (c.shape.points[0].x + c.shape.points[1].x) / 2 : null,
+        cy: c ? (c.shape.points[0].y + c.shape.points[1].y) / 2 : null,
+        mid,
+        rowLabel: document.querySelector("#drawings .drawing-row:nth-child(2) button[data-drawing]")?.textContent,
+      };
+    });
+    check("child cell rows show just the cell number", nav.rowLabel === "cell 1", String(nav.rowLabel));
+    check("clicking a cell row selects it, enters cells mode and centres it",
+      nav.selected && nav.mode === "cells"
+      && Math.abs(nav.mid.x - nav.cx) < 6 && Math.abs(nav.mid.y - nav.cy) < 6,
+      JSON.stringify(nav));
+    // restore the deterministic test view — the centring above moved it and
+    // the gap/z-order sections below scan canvas pixels at fixed coords
+    await page.evaluate(() => window.__gpen.viewReset());
+    await page.waitForTimeout(150);
 
     // ---------- 5. gap line: offset outline stroked on the behind cell ----------
     await page.evaluate(() => {

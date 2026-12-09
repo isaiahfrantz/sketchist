@@ -29,6 +29,10 @@ export interface RepeatCellSpec {
   h: number;
   /** advanced: rotate the built cell clockwise by this many degrees (§6.34) */
   rot?: number;
+  /** rect only (§6.38d): 4 = tile all four edges (default, §6.34); 1 = tile
+   *  the top edge only and close with straight sides — the segment laid end
+   *  to end along one edge, no wrap */
+  edges?: 1 | 4;
 }
 
 /** Profile samples per repeat tile. */
@@ -40,8 +44,11 @@ const clampInt = (v: number, lo: number, hi: number) =>
 /**
  * Resample the drawn segment into a unit profile: equal arc-length steps,
  * x mapped to [0,1] across the drawn bbox, y as deviation in units of the
- * drawn bbox height (max |y| = 0.5). A straight or degenerate segment
- * yields a flat profile (all y = 0).
+ * drawn WIDTH (max |y| clamped to 0.5) — so tiling preserves the drawn
+ * aspect: a gentle 10:1 wave stays gentle when the tiles are laid end to
+ * end (§6.38d; normalising by the bbox height used to amplify it by
+ * spanX/spanY, which read as a strange wrapping tangle). A straight or
+ * degenerate segment yields a flat profile (all y = 0).
  */
 export function unitProfile(segment: Pt[], n = REPEAT_SAMPLES): Pt[] {
   if (segment.length < 2) {
@@ -59,6 +66,11 @@ export function unitProfile(segment: Pt[], n = REPEAT_SAMPLES): Pt[] {
     minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
   }
   const spanX = maxX - minX, spanY = maxY - minY;
+  // deviation normaliser: the drawn width keeps the aspect when tiles are
+  // laid end to end; near-vertical scribbles fall back to the height and
+  // the ±0.5 clamp keeps the amplitude bounded either way
+  const norm = spanX > 1e-9 ? spanX : (spanY > 1e-9 ? spanY : 1);
+  const midY = (minY + maxY) / 2;
   const out: Pt[] = [];
   let j = 0; // segment index cursor
   for (let i = 0; i < n; i++) {
@@ -70,7 +82,7 @@ export function unitProfile(segment: Pt[], n = REPEAT_SAMPLES): Pt[] {
     const y = segment[j].y + (segment[j + 1].y - segment[j].y) * f;
     out.push({
       x: spanX > 1e-9 ? (x - minX) / spanX : i / (n - 1),
-      y: spanY > 1e-9 ? (y - (minY + maxY) / 2) / spanY : 0,
+      y: Math.max(-0.5, Math.min(0.5, (y - midY) / norm)),
     });
   }
   return out;
@@ -126,6 +138,11 @@ function buildShape(spec: RepeatCellSpec, profile: Pt[], n: number, R: number, w
         return pts;
       };
       const top = edge(0, 0, 1, 0, 0, 1, tileW);
+      if (spec.edges === 1) {
+        // §6.38d: top-only — the segment laid end to end along one edge,
+        // closed by straight sides (no wrap around the cell)
+        return { kind: "freehand", points: [...top, { x: w, y: h }, { x: 0, y: h }] };
+      }
       const right = edge(w, 0, 0, 1, -1, 0, tileH);
       const bottom = edge(w, h, -1, 0, 0, -1, tileW);
       const left = edge(0, h, 0, -1, 1, 0, tileH);

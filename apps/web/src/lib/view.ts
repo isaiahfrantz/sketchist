@@ -57,6 +57,15 @@ export function zoomBy(factor: number) { zoomTo(view.scale * factor); }
 export function setPercent(pct: number) { zoomTo(pct / 100); }
 export function percent(): number { return Math.round(view.scale * 100); }
 
+/** Pan so the centre of a page-space rect lands at the viewport centre
+ *  (§6.38d — clicking a cell row centres its cell). Keeps the current zoom. */
+export function centerOnPageRect(x: number, y: number, w: number, h: number) {
+  if (!vw || !vh) return;
+  view.ox = vw / 2 - (x + w / 2) * view.scale;
+  view.oy = vh / 2 - (y + h / 2) * view.scale;
+  notifyView();
+}
+
 /** Deterministic test view (e2e specs compute coordinates against it). */
 export function viewReset() {
   view.scale = 0.35; view.ox = 20; view.oy = 20;

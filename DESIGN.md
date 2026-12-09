@@ -671,6 +671,39 @@ User request: "the app should be centered in the page with the controls wrapped 
   with the wand as the persisted tool a touch drag still moves the cell
   exactly +100px). 14→16 checks.
 
+### 6.38d Cell-row navigation, shape presets, builder aspect fix + edges scope (2026-12-08)
+
+Four user requests in one pass:
+
+1. **Child cell rows show just the cell number** — the Drawings menu rows for
+   cells were labelled "Page N · cell"; they now read "cell 1", "cell 2"…
+   (the 1-based index within the page). The page row keeps its page label.
+2. **Clicking a cell row navigates** — instead of opening the cell's drawing
+   canvas, a row click now opens the cell's PAGE, switches to cells mode,
+   selects the cell and centres it in the viewport (`centerOnPageRect` in
+   lib/view — pans, keeps the zoom), i.e. ready to move / resize / edit
+   vertices and borders. The cell's own canvas is still one double-click away
+   on the canvas itself.
+3. **Triangle + trapezoid cells** — the add-cell popup offers △ Triangle and
+   ▱ Trapezoid presets (vertex-editable polygons) next to rect/ellipse/
+   polygon. (Line thickness + pattern were already editable: select the cell
+   in cells mode → the palette's border controls.)
+4. **Custom-segment tiling fixed + scope control** — the "strange wrapping"
+   was an aspect bug: `unitProfile` normalised the deviation by the drawn
+   bbox HEIGHT, so tiling amplified it by spanX/spanY — a gentle 10:1 wave
+   became a ±0.5-tile zigzag tangle. It now normalises by the drawn WIDTH
+   (clamped ±0.5), so tiles are laid end to end **as drawn**. The builder
+   also gains an **edges** selector for rect cells: "all four" (the §6.34
+   wrap, default) or "top only" — the segment tiled along one edge and
+   closed with straight sides (`RepeatCellSpec.edges?: 1 | 4`).
+- **Lock-in**: engine cells.test.ts +2 (aspect regression: a 200×20 wave
+  stays ≤0.06 of the tile; edges=1 builds 3×48+2 points with a flat bottom);
+  repeat-cell e2e +2 (edges selector offers 4/1; top-only creation has the
+  straight return); cells-manage e2e +2 (row label is just the number; row
+  click selects + enters cells mode + centres — verified via screenToPage at
+  the viewport centre; the section restores viewReset for the pixel-scanning
+  sections that follow).
+
 ---
 
 ## 7. Testing & quality (kept current per AGENTS.md)
@@ -769,3 +802,4 @@ Recorded device traces from the iPad (M6) get committed as regression fixtures.
 - 2026-12-08 (content-aware magic select + selection effects) — user clarified the wand must select the drawn ink (the house), not the panel: "it should select the perimeter of the drawn line/object inside of the cell… let me copy, paste, and apply effects (shrink, grow, change color, stretch, invert, rotate, flip) to the selected object". Shipped GIMP fuzzy-select parity: new engine raster/selection.ts — SelMask (page-space pixel mask + tight bounds + precomputed boundary pixels for marching ants), floodSelect (seeded 8-connected BFS over seed-colour ink at tolerance 48 + gap bridging that crosses empty gaps <= 6px and then follows contiguous same-colour ink indefinitely, so a house drawn in near-touching strokes selects as one object), grow/shrink morphology, and extract/erase/recolor (alpha-preserving)/invert/flip/rotate/stretch pixel ops, all dirty-rect tracked. App: editor.selectionMask; wand click floods the grid under the pointer; copy/cut/paste/Delete/Escape route through the mask; new floating #selection-bar toolbar with every effect + clear. Three bugs found and fixed while locking in: grow/shrink returned scratch-coordinate masks (positions jumped to the page corner — unit tests now pin positions and the dilation scan is full-range); the m3 harness lacked the canvas-rect offset for mouse clicks (the old shape-based check had passed by luck); the Delete check now asserts grid alpha because marching ants pollute a canvas ink count. DESIGN 6.38.
 - 2026-12-08 (selection colour chooser + wand cursor) — two user follow-ups on the selection toolbar: the recolor button silently applied the current tool colour with no way to choose, and the wand's icon cursor should be the normal pointer instead. Shipped: the 🎨 button is now a native `<input type="color">` styled as a toolbar button (swatch = active tool colour) that recolors the selection on confirm (alpha-preserving); `toolCursors.ts` drops the magic glyph so `core.magic` resolves to `default` — selection tools get the system arrow, painting tools keep icon cursors. m3 +2 (49). DESIGN 6.38b.
 - 2026-12-08 (cell creation + wand blocking) — user: "I created a cell on the third page but I can't select and move it". Two compounding causes: (1) AddCellModal set selectedCellId but left the mode at draw, where the selection chrome never renders and drags only paint — creating a cell now switches to cells mode so it is immediately selectable/movable; (2) the page tool persists across modes (the tool grid is draw/cell-canvas-only by design), so with the wand active from magic-select testing every pointerdown in cells mode hit the magic intercept before beginCellsInteraction — tryMagicSelect now yields in cells/letter modes and the cell-canvas branch guards against the wand painting. Lock-in: cells-manage +2 (lands-in-cells-mode; wand-persisted touch drag still moves +100px). DESIGN 6.38c.
+- 2026-12-08 (cell-row navigation + shape presets + builder tiling) — four user requests: child cell rows show just the cell number (no page label); clicking a cell row opens its page, enters cells mode, selects and centres the cell (ready to move/resize/edit borders — the cell canvas stays one double-click away); the add-cell popup gains triangle + trapezoid presets; and the custom-segment builder "wasn't laying them end to end, it was doing a strange wrapping" — root cause: unitProfile normalised the deviation by the drawn bbox HEIGHT, so tiling amplified it by spanX/spanY (a gentle 10:1 wave became a +/-0.5-tile zigzag tangle). It now normalises by the drawn WIDTH (clamped +/-0.5) so tiles keep the drawn aspect, plus an edges selector for rect cells (all four, the 6.34 default, or top-only closed with straight sides). Lock-in: engine +2 (aspect regression, edges=1 geometry), repeat-cell +2 (selector + top-only creation), cells-manage +2 (row label, row-click navigation/centring); m2 section 9 rewritten for the new row contract, with viewReset + a Draw-button click so the fixed-coordinate sections after it stay deterministic. DESIGN 6.38d.

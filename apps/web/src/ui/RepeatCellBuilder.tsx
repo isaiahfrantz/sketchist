@@ -33,6 +33,9 @@ export function RepeatCellBuilder({ editor, onClose, onCreated }: {
   const [kind, setKind] = useState<RepeatCellKind>("rect");
   const [repeats, setRepeats] = useState(3);
   const [sides, setSides] = useState(6);
+  // §6.38d: rect tiling scope — all four edges (§6.34 default) or the top
+  // edge only (the segment laid end to end, no wrap)
+  const [edges, setEdges] = useState<1 | 4>(4);
   const [w, setW] = useState(600);
   const [h, setH] = useState(400);
   const [rot, setRot] = useState(0);
@@ -40,7 +43,7 @@ export function RepeatCellBuilder({ editor, onClose, onCreated }: {
   const [tplName, setTplName] = useState("");
   const [msg, setMsg] = useState("");
 
-  const spec: RepeatCellSpec = { kind, segment: drawing, repeats, sides, w, h, rot };
+  const spec: RepeatCellSpec = { kind, segment: drawing, repeats, sides, w, h, rot, edges };
   const shape = drawing.length >= 2 ? buildRepeatCell(spec) : null;
 
   const refreshTemplates = useCallback(async () => {
@@ -159,6 +162,7 @@ export function RepeatCellBuilder({ editor, onClose, onCreated }: {
     setKind(t.spec.kind);
     setRepeats(t.spec.repeats);
     setSides(t.spec.sides ?? 6);
+    setEdges(t.spec.edges ?? 4);
     setW(t.spec.w); setH(t.spec.h);
     setStrokes(t.spec.segment && t.spec.segment.length ? [t.spec.segment] : []);
     setMsg(`loaded: ${t.name}`);
@@ -217,6 +221,15 @@ export function RepeatCellBuilder({ editor, onClose, onCreated }: {
             <label>sides
               <input type="number" data-sides min={3} max={24} value={sides}
                 onChange={(e) => setSides(Math.max(3, Math.min(24, Number(e.target.value) || 3)))} />
+            </label>
+          )}
+          {kind === "rect" && (
+            <label title="Where the segment is tiled (§6.38d)">edges
+              <select data-seg-edges value={edges}
+                onChange={(e) => setEdges(Number(e.target.value) === 1 ? 1 : 4)}>
+                <option value={4}>all four</option>
+                <option value={1}>top only</option>
+              </select>
             </label>
           )}
           <label title="Advanced: rotate the built cell clockwise">rotation

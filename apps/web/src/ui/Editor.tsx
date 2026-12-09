@@ -22,7 +22,7 @@ import { RotateToggle } from "./RotateToggle";
 import {
   DEFAULT_SHORTCUTS, toolShortcutDefs, effectiveMap, normalizeEvent, findActionId, type ShortcutMap,
 } from "../lib/shortcuts";
-import { fitWidth, fitHeight, zoomBy, setPercent, percent, subscribeView } from "../lib/view";
+import { fitWidth, fitHeight, zoomBy, setPercent, percent, subscribeView, centerOnPageRect } from "../lib/view";
 import { toggleRotation } from "../lib/orientation";
 import { TemplatePickerGrid } from "./Bookshelf";
 import { StampEditor, stampPngToMask } from "./StampEditor";
@@ -1140,9 +1140,28 @@ function reorderCell(editor: BookEditor, dir: 1 | -1): void {
 }
 
 /** Stock cell shapes for the add-cell popup (§6.31), centred on (cx, cy). */
-function stockShape(kind: "rect" | "ellipse" | "polygon", cx: number, cy: number): CellShape {
+function stockShape(
+  kind: "rect" | "ellipse" | "polygon" | "triangle" | "trapezoid",
+  cx: number, cy: number,
+): CellShape {
   if (kind === "rect" || kind === "ellipse") {
     return { kind, points: [{ x: cx - 240, y: cy - 180 }, { x: cx + 240, y: cy + 180 }] };
+  }
+  // §6.38d: triangle + trapezoid presets (vertex-editable polygons)
+  if (kind === "triangle") {
+    return {
+      kind: "polygon",
+      points: [{ x: cx, y: cy - 210 }, { x: cx + 200, y: cy + 130 }, { x: cx - 200, y: cy + 130 }],
+    };
+  }
+  if (kind === "trapezoid") {
+    return {
+      kind: "polygon",
+      points: [
+        { x: cx - 130, y: cy - 170 }, { x: cx + 130, y: cy - 170 },
+        { x: cx + 230, y: cy + 170 }, { x: cx - 230, y: cy + 170 },
+      ],
+    };
   }
   const points: Pt[] = [];
   for (let i = 0; i < 6; i++) {
@@ -1196,6 +1215,8 @@ function AddCellModal({ editor, pageId, onClose, onCreated, onOpenBuilder }: {
           <button data-add-shape="rect" onClick={() => add(stockShape("rect", PAGE_W / 2, PAGE_H / 2))}>▭ Rect</button>
           <button data-add-shape="ellipse" onClick={() => add(stockShape("ellipse", PAGE_W / 2, PAGE_H / 2))}>◯ Ellipse</button>
           <button data-add-shape="polygon" onClick={() => add(stockShape("polygon", PAGE_W / 2, PAGE_H / 2))}>⬡ Polygon</button>
+          <button data-add-shape="triangle" onClick={() => add(stockShape("triangle", PAGE_W / 2, PAGE_H / 2))}>△ Triangle</button>
+          <button data-add-shape="trapezoid" onClick={() => add(stockShape("trapezoid", PAGE_W / 2, PAGE_H / 2))}>▱ Trapezoid</button>
         </div>
         <div className="row">
           <label style={{ flex: 1 }}>custom cell
@@ -1390,14 +1411,24 @@ function DrawingsMenu({ editor, version, bump, onDeleteCell, onDuplicateCell, on
   for (const pid of editor.book.pageOrder) {
     const label = pageLabel(editor.book, pid);
     items.push({ docId: `${editor.book.meta.id}--${pid}`, label, open: () => editor.openPage(pid), kind: "page", pageId: pid });
-    for (const c of editor.cellsOf(pid)) {
+    editor.cellsOf(pid).forEach((c, ci) => {
       items.push({
         docId: `${editor.book.meta.id}--${pid}--${c.id}`,
-        label: `${label} · cell`,
-        open: () => editor.openCellCanvas(pid, c.id),
+        // child rows show just the cell number (§6.38d user request)
+        label: `cell ${ci + 1}`,
+        // §6.38d: open the page, select the cell and centre it — ready to
+        // move/resize/edit; double-click on the canvas still opens the
+        // cell's own drawing canvas
+        open: async () => {
+          await editor.openPage(pid);
+          editor.mode = "cells";
+          editor.selectedCellId = c.id;
+          const b = shapeBounds(c.shape);
+          centerOnPageRect(b.x, b.y, b.w, b.h);
+        },
         kind: "cell", pageId: pid, cellId: c.id,
       });
-    }
+    });
   }
   void version;
   return (
