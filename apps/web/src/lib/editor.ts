@@ -105,7 +105,7 @@ export class BookEditor {
     return cmd.label;
   }
   private applyScene(pageId: string, json: string): void {
-    const scene = JSON.parse(json) as { cells: unknown[]; objects: unknown[] };
+    const scene = JSON.parse(json) as { cells: Cell[]; objects: TopObject[] };
     const v = this.pageVector(pageId);
     v.cells = scene.cells;
     v.objects = scene.objects;
@@ -149,7 +149,7 @@ export class BookEditor {
   }
 
   cellsOf(pageId: string): Cell[] {
-    return this.pageVector(pageId).cells as Cell[];
+    return this.pageVector(pageId).cells;
   }
 
   setCells(pageId: string, cells: Cell[]) {
@@ -159,7 +159,7 @@ export class BookEditor {
 
   /** Top objects (balloons/text) of a page — M4 lettering layer. */
   objectsOf(pageId: string): TopObject[] {
-    return this.pageVector(pageId).objects as TopObject[];
+    return this.pageVector(pageId).objects;
   }
   setObjects(pageId: string, objects: TopObject[]) {
     this.pageVector(pageId).objects = objects;
@@ -180,6 +180,25 @@ export class BookEditor {
 
   async removePage(pageId: string) {
     if (this.book.pageOrder.length <= 1) return;
+    // BUG-13: cancel pending autosaves, purge the page's raster docs and drop
+    // its vector-undo entries — otherwise a late debounce timer writes tiles
+    // back for a deleted page, and Ctrl+Z resurrects a zombie page
+    // (applyScene -> pageVector would re-create book.pages[pageId] without
+    // adding it to pageOrder).
+    for (const [docId, s] of [...this.surfaces]) {
+      if (s.pageId !== pageId) continue;
+      s.persist.cancel();
+      const inflight = s.persist.inFlight; // BUG-13: finish mid-flight saves first
+      if (inflight) await inflight;
+      this.dirtyByDoc.delete(docId);
+      this.surfaces.delete(docId);
+    }
+    const docPrefix = `docs/${this.book.meta.id}--${pageId}`;
+    for (const p of await this.store.list("")) {
+      if (p.startsWith(docPrefix)) await this.store.remove(p);
+    }
+    this.vecUndo = this.vecUndo.filter((c) => c.pageId !== pageId);
+    this.vecRedo = this.vecRedo.filter((c) => c.pageId !== pageId);
     this.book.pageOrder = this.book.pageOrder.filter((p) => p !== pageId);
     delete this.book.pages[pageId];
     for (const [docId, s] of this.surfaces) {
@@ -197,7 +216,7 @@ export class BookEditor {
     const id = newPageId();
     this.book.pages[id] = JSON.parse(JSON.stringify({ ...src, id }));
     // fresh ids so cell canvases don't alias the source page's
-    const cells = (this.book.pages[id].cells as Cell[]).map((c) => ({
+    const cells = this.book.pages[id].cells.map((c) => ({
       ...c, id: newCellId(), canvasDocId: c.id + "-canvas",
     }));
     this.book.pages[id].cells = cells;
@@ -311,7 +330,7 @@ export class BookEditor {
   async saveAsUserTemplate(name: string): Promise<UserTemplate> {
     const t = new TemplateStore(this.store);
     const tpl: UserTemplate = {
-      id: `tpl-${Date.now().toString(36)}`, name, width: PAGE_W, height: PAGE_H,
+      id: `tpl-${crypto.randomUUID()}`, name, width: PAGE_W, height: PAGE_H,
       cells: JSON.parse(JSON.stringify(this.cellsOf(this.activePageId))), createdAt: new Date().toISOString(),
     };
     await t.save(tpl);

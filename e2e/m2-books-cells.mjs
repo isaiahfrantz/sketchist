@@ -156,7 +156,7 @@ export async function runSpec({ url }) {
     await page.waitForFunction(() => !!window.__gpen);
     await page.evaluate(() => window.__gpen.viewReset());
     const bookId = await page.evaluate(() => location.hash.replace(/^#\/b\//, ""));
-    check("book created and editor opens", /^book-/.test(bookId), bookId);
+    check("book created and editor opens", bookId.length >= 8 && bookId !== "null", bookId);
 
     // ---------- 2. draw inside + outside the cell ----------
     await stroke(line(S(300, 300), S(400, 360)));   // inside the cell
@@ -289,6 +289,7 @@ export async function runSpec({ url }) {
     await page.waitForTimeout(250);
     const nRedo = await cellCount();
     check("Ctrl+Shift+Z redoes it", nRedo === 2, `cells=${nRedo}`);
+    await page.waitForTimeout(900); // let the debounced tile write settle before reloading
 
     // ---------- 8. persistence of cell canvas + transform ----------
     await page.evaluate(() => window.__gpen.editor.saveAll());
@@ -523,6 +524,36 @@ export async function runSpec({ url }) {
       fillRes[0] === 120 && fillRes[1] === 180 && fillRes[2] === 230, JSON.stringify(fillRes));
     check("fill does NOT leak past the cell into the page margin",
       marginAfter === marginBefore, `${marginBefore} -> ${marginAfter}`);
+  // ---------- BUG-13: page removal purges docs + drops undo entries ----------
+  await page.waitForTimeout(900); // let any debounced OPFS write settle
+  const bug13 = await page.evaluate(async () => {
+    const ed = window.__gpen.editor;
+    const store = window.__gpen.editor.store;
+    const before = ed.book.pageOrder.length;
+    let step = "commit";
+    try {
+      if (ed.book.pageOrder.length < 2) { step = "addpage"; await ed.addPage("blank"); }
+      const p2 = ed.book.pageOrder[1];
+      step = "commit";
+      ed.commitVector(p2, "bug13", ed.snapshotScene(p2), { cells: [], objects: [] });
+      step = "remove";
+      await ed.removePage(p2);
+      step = "undo";
+      ed.undoVector(); // would resurrect a zombie page if entries survived
+      step = "list";
+      const orphan = p2 in ed.book.pages;
+      const paths = (await store.list(""))
+        .filter((p) => p.startsWith(`docs/${ed.book.meta.id}--${p2}`));
+      const docsLeft = paths.length;
+      return { orphan, docsLeft, paths, pages: ed.book.pageOrder.length, before };
+    } catch (e) {
+      return { err: String(e), step };
+    }
+  });
+  check("removing a page purges its docs and drops its undo entries",
+    !bug13.err && !bug13.orphan && bug13.docsLeft === 0 && bug13.pages === bug13.before - 1,
+    JSON.stringify(bug13));
+
   } finally {
     await browser.close();
   }

@@ -28,13 +28,23 @@ export interface PageMeta {
 }
 
 /** In-memory store: tests + fallback when OPFS is unavailable. */
+/** IMP-03: canonical `list(dir)` normalisation — "" lists everything,
+ *  non-empty dirs are slash-trimmed and matched with a trailing separator so
+ *  "docs" never matches "docs-other/...". */
+export function normalizeListDir(dir: string): string {
+  return dir.replace(/^\/+|\/+$/g, "");
+}
+
 export class MemoryStore implements PageStore {
   readonly id = "memory";
   private files = new Map<string, Uint8Array>();
   async write(path: string, bytes: Uint8Array) { this.files.set(path, bytes); }
   async read(path: string) { return this.files.get(path) ?? null; }
   async remove(path: string) { this.files.delete(path); }
-  async list(dir: string) { return [...this.files.keys()].filter((k) => k.startsWith(dir)); }
+  async list(dir: string) {
+    const clean = normalizeListDir(dir);
+    return [...this.files.keys()].filter((k) => !clean || k.startsWith(`${clean}/`)).sort();
+  }
   get size() { return this.files.size; }
 }
 
@@ -70,8 +80,21 @@ export interface PersistenceOptions {
 export class PagePersistence {
   private pending = new Map<string, Uint8ClampedArray>();
   private timer: ReturnType<typeof setTimeout> | null = null;
+  /** BUG-06: in-flight save chain — saveNow() serializes through it. */
+  private saving: Promise<boolean> | null = null;
   private dirtyMeta = true;
   private status: SaveStatus = "idle";
+
+  /** BUG-13: cancel the pending debounce timer (page/book removal must not
+   *  let a late timer write tiles back for a deleted surface). */
+  cancel(): void {
+    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+  }
+
+  /** BUG-13: the in-flight save chain, so callers (removePage) can await it
+   *  before purging docs — a mid-flight save would otherwise recreate tiles
+   *  after the purge. */
+  get inFlight(): Promise<boolean> | null { return this.saving; }
 
   constructor(
     private gridKey: () => { docId: string; grid: import("../raster/tileGrid.js").TileGrid },
@@ -96,35 +119,46 @@ export class PagePersistence {
   }
 
   async saveNow(): Promise<boolean> {
-    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
-    if (this.pending.size === 0 && !this.dirtyMeta) return true;
-    const { docId } = this.gridKey();
-    this.setStatus("saving");
-    try {
-      const dir = `docs/${docId}/`;
-      const queue = [...this.pending];
-      this.pending.clear();
-      for (const [key, data] of queue) {
-        const bytes = await this.codec.encode(data, this.codecTileSize(docId), this.codecTileSize(docId));
-        await this.store.write(`${dir}tiles/${key}.bin`, bytes);
+    // BUG-06: serialize concurrent saves — a manual saveAll() landing while a
+    // debounced save is mid-flight chains after it instead of racing meta.json
+    const prev = this.saving;
+    const run = async (): Promise<boolean> => {
+      if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+      if (this.pending.size === 0 && !this.dirtyMeta) return true;
+      const { docId } = this.gridKey();
+      this.setStatus("saving");
+      try {
+        const dir = `docs/${docId}/`;
+        // BUG-06: pending entries stay until their write succeeds, and only
+        // when they are still the newest snapshot for that key (a markDirty
+        // arriving mid-save replaces the entry and survives this pass)
+        for (const [key, data] of [...this.pending]) {
+          const bytes = await this.codec.encode(data, this.codecTileSize(docId), this.codecTileSize(docId));
+          await this.store.write(`${dir}tiles/${key}.bin`, bytes);
+          if (this.pending.get(key) === data) this.pending.delete(key);
+        }
+        if (this.dirtyMeta) {
+          const { grid } = this.gridKey();
+          const allKeys: string[] = [];
+          for (let ty = 0; ty < grid.rows; ty++) for (let tx = 0; tx < grid.cols; tx++) allKeys.push(grid.tileKey(tx, ty));
+          const meta: PageMeta = {
+            docId, width: grid.size.width, height: grid.size.height, tileSize: grid.tileSize,
+            updatedAt: new Date().toISOString(), tileKeys: allKeys,
+          };
+          await this.store.write(`${dir}meta.json`, new TextEncoder().encode(JSON.stringify(meta)));
+          this.dirtyMeta = false;
+        }
+        this.setStatus("saved");
+        return true;
+      } catch (e) {
+        // BUG-06: failed tiles stay in `pending` for the next retry
+        this.setStatus("error", String(e));
+        return false;
       }
-      if (this.dirtyMeta) {
-        const { grid } = this.gridKey();
-        const allKeys: string[] = [];
-        for (let ty = 0; ty < grid.rows; ty++) for (let tx = 0; tx < grid.cols; tx++) allKeys.push(grid.tileKey(tx, ty));
-        const meta: PageMeta = {
-          docId, width: grid.size.width, height: grid.size.height, tileSize: grid.tileSize,
-          updatedAt: new Date().toISOString(), tileKeys: allKeys,
-        };
-        await this.store.write(`${dir}meta.json`, new TextEncoder().encode(JSON.stringify(meta)));
-        this.dirtyMeta = false;
-      }
-      this.setStatus("saved");
-      return true;
-    } catch (e) {
-      this.setStatus("error", String(e));
-      return false;
-    }
+    };
+    const p = prev ? prev.then(run) : run();
+    this.saving = p.finally(() => { if (this.saving === p) this.saving = null; });
+    return this.saving;
   }
 
   private codecTileSize(docId: string): number {

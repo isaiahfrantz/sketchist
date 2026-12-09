@@ -70,15 +70,16 @@ function specRadius(spec: ToolSpec, p: number, vel: number): number {
 export function samplesToDabs(spec: ToolSpec, samples: StylusSample[], final = true): Dab[] {
   const dabs: Dab[] = [];
   if (samples.length === 0) return dabs;
-  const firstAngle = samples.length > 1
-    ? Math.atan2(samples[1].y - samples[0].y, samples[1].x - samples[0].x) : 0;
-  dabs.push({ x: samples[0].x, y: samples[0].y, radius: specRadius(spec, samples[0].pressure, 0), opacity: opacityFor(spec, samples[0].pressure), angle: firstAngle });
+  // BUG-19.5: dab 0 carries NO angle — IncrementalDabber (live) cannot know
+  // the next sample either, so a leading angle here made redo differ from
+  // live for angle-dependent brushes (ribbon/smudge). Both paths now agree.
+  dabs.push({ x: samples[0].x, y: samples[0].y, radius: specRadius(spec, samples[0].pressure, 0), opacity: opacityFor(spec, samples[0].pressure) });
   const walk = new DabWalk();
   for (const s of samples) walk.segment(s, dabs, spec, velocityOf);
   if (final) {
     const s = samples[samples.length - 1];
     const prev = samples[samples.length - 2];
-    const lastAngle = prev ? Math.atan2(s.y - prev.y, s.x - prev.x) : firstAngle;
+    const lastAngle = prev ? Math.atan2(s.y - prev.y, s.x - prev.x) : 0;
     dabs.push({ x: s.x, y: s.y, radius: specRadius(spec, s.pressure, velocityOf(prev ?? null, s)), opacity: opacityFor(spec, s.pressure), angle: lastAngle });
   }
   return dabs;

@@ -9,9 +9,9 @@
 ## Gates (re-verify in <1 min)
 ```bash
 cd ~/dev/gutterpen
-pnpm test          # expect: 211 passed (13 files — includes apps/desktop server/sftp tests)
+pnpm test          # expect: 221 passed (14 files — includes apps/desktop server/sftp tests)
 pnpm build         # expect: 6 packages/apps build Done (incl. apps/desktop)
-pnpm test:e2e      # expect: 302 PASS total, fifteen specs (M2 40 + M3 49 + M4 26 + M4b 22 + M5 14 + Storage 17 + TabletUI 14 + A11y 26 + RepeatCell 15 + CellView 8 + Rotation 11 + Layout 11 + ViewControls 13 + IDBfallback 6 + CellsManage 30)
+pnpm test:e2e      # expect: 303 PASS total, fifteen specs (M2 41 + M3 49 + M4 26 + M4b 22 + M5 14 + Storage 17 + TabletUI 14 + A11y 26 + RepeatCell 15 + CellView 8 + Rotation 11 + Layout 11 + ViewControls 13 + IDBfallback 6 + CellsManage 30)
                    #         (needs pnpm build first; system Chromium-family browser)
 pnpm dev           # stylus-lab at http://localhost:5173
 pnpm dev:web       # GutterPen app (bookshelf + editor) at http://localhost:5174
@@ -181,3 +181,4 @@ M4 leftovers: SFX stylized-text presets (style-registry generators); clipboard a
 - 2026-12-08 (UTC; gap lines + bubbles) — overlap separation line now belongs to the behind cell (its border width/colour, full width outside the gap band; gap 0 or borderless behind = no line), and the bubble outside/above-cell behaviour is locked with pixel checks (move/resize already worked in Letter mode — probes confirmed before any rewrite). Gates: **197 unit**, **6/6 builds** (apps/web typechecked), **E2E 293/293** — cells-manage 27, m4-letter 20. DESIGN §6.38g + decision log.
 - 2026-12-08 (UTC; bubble gesture jump + child text + templates) — §6.38h + §6.38i: bubble click in any mode jumps to Letter with the gesture in hand (mouse + touch, shared `applyObjDrag`); lettering is a child that scales with corner-resize; standalone text objects parent to bubbles (adopt/detach on drop, scale with resize); long-press page thumb / Add-page opens the stock page-template popup. Gates: **197 unit**, **6/6 builds**, **E2E 302/302** — m4-letter 26, cells-manage 30. DESIGN §6.38h/§6.38i.
 - 2026-12-08 (UTC; review phase 1 — SECURITY) — REVIEW_HANDOFF.md phase 1 on branch `review_handoff` (`d4e20df`): SEC-01..05 + BUG-19.7. Gates: **211 unit**, **6/6 builds**, **E2E 302/302** with the CSP meta active. +14 unit tests. NOTE: the §6.38h/§6.38i docs were missing from their code commits (failed heredoc, unnoticed at the time) — restored in the docs commit after `d4e20df`; future doc edits are verified with grep before committing.
+- 2026-12-08 (review phase 2 — ENGINE & STORAGE) — REVIEW_HANDOFF.md phase 2 on `review_handoff`: BUG-02/04/06/10/11/13/18/19.5 + IMP-02/03 (bounded gap bridging, serialized+resilient autosave, straight-alpha PNG tiles, tail geometry, growMask clamp, doc purge + undo drop, typed PageVector + uuid ids, canonical list(dir)). Gates: **221 unit**, **6/6 builds**, **E2E 303/303** — m2 +1 (page-removal purge/undo drop; needed a settle-wait before its reload and an in-flight-save await in removePage), engine +7 unit (codec bit-exactness, gap bounds, grow clamp, tails, fit width, list contract, save retry), storage URL contract rewritten.

@@ -127,3 +127,35 @@ describe("mask pixel ops", () => {
     expect(m2.h).toBe(m.h);
   });
 });
+
+describe("BUG-04 bounded gap bridging", () => {
+  it("bridges a 4px gap onto a long stroke but not onto a far dot", () => {
+    const g = grid(400, 400);
+    for (let y = 100; y <= 110; y++) g.setPixel(100, y, 10, 10, 10, 255); // stroke A
+    for (let y = 114; y <= 320; y++) g.setPixel(100, y, 10, 10, 10, 255); // stroke B (4px gap)
+    g.setPixel(200, 100, 10, 10, 10, 255);                                // unrelated C
+    const m = floodSelect(g, 100, 105, { gap: 6 });
+    expect(m).toBeTruthy();
+    expect(at(m!, 100, 105)).toBe(1);   // A
+    expect(at(m!, 100, 200)).toBe(1);   // B joined via the 4px gap
+    expect(at(m!, 100, 320)).toBe(1);
+    expect(at(m!, 200, 100)).toBe(0);   // C stays out (100px of empty paper)
+  });
+});
+
+describe("BUG-11 growMask stays on-page", () => {
+  it("never yields negative coords or corrupt edge packing", () => {
+    const g = grid(200, 200);
+    g.setPixel(1, 1, 10, 10, 10, 255);
+    const m = floodSelect(g, 1, 1, { gap: 0 });
+    expect(m).toBeTruthy();
+    const grown = growMask(m!, 4, { w: 200, h: 200 });
+    expect(grown).toBeTruthy();
+    expect(grown!.ox).toBeGreaterThanOrEqual(0);
+    expect(grown!.oy).toBeGreaterThanOrEqual(0);
+    for (const e of grown!.edge) {
+      expect(e >>> 16).toBeLessThan(100);
+      expect(e & 0xffff).toBeLessThan(100);
+    }
+  });
+});

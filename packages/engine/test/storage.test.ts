@@ -5,7 +5,7 @@ import {
   WebDavClient, WebDavError, GoogleDriveClient, DriveError,
   buildDriveAuthUrl, parseDriveTokenFromHash, escapeDriveQuote, constantTimeEqual,
   StorageConfigStore, MemoryStore, defaultStorageConfig, newStorageId,
-  zipEntries,
+  zipEntries, TileGrid, PagePersistence,
 } from "@gutterpen/engine";
 
 // ---------- a minimal real WebDAV server (in-memory) ----------
@@ -149,13 +149,23 @@ describe("GoogleDriveClient (mocked fetch)", () => {
       .toEqual({ accessToken: "ya29.x", expiresIn: 3599 });
     expect(parseDriveTokenFromHash("#/b/book-1")).toBeNull();
   });
-  it("test() reports the account email", async () => {
+  it("test() reports the account email (Drive v3 /about?fields=user)", async () => {
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-      expect(String(url)).toContain("/about/user");
-      return new Response(JSON.stringify({ emailAddress: "artist@example.com" }), { status: 200 });
+      // BUG-02: the exact v3 about endpoint (the old /about/user 404s)
+      expect(String(url)).toBe("https://www.googleapis.com/drive/v3/about?fields=user");
+      return new Response(JSON.stringify({ user: { emailAddress: "artist@example.com" } }), { status: 200 });
     }));
     const c = new GoogleDriveClient("tok");
     expect(await c.test()).toContain("artist@example.com");
+  });
+  it("uploadFile hits the multipart upload host (BUG-02)", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      expect(String(url)).toBe(
+        "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id");
+      return new Response(JSON.stringify({ id: "file-1" }), { status: 200 });
+    }));
+    const c = new GoogleDriveClient("tok");
+    expect(await c.uploadFile("a.png", new Uint8Array([1]), "image/png", "folder-1")).toBe("file-1");
   });
   it("ensureFolder finds an existing folder, else creates one", async () => {
     const calls: string[] = [];
@@ -254,5 +264,49 @@ describe("SEC-05 Drive OAuth state + query escaping", () => {
     expect(constantTimeEqual("abc", "abc")).toBe(true);
     expect(constantTimeEqual("abc", "abd")).toBe(false);
     expect(constantTimeEqual("abc", "abcd")).toBe(false);
+  });
+});
+
+describe("IMP-03 list(dir) contract", () => {
+  it("lists everything for empty dir, contents per dir, siblings isolated", async () => {
+    const s = new MemoryStore();
+    await s.write("docs/a.png", new Uint8Array(1));
+    await s.write("docs/b.png", new Uint8Array(1));
+    await s.write("docs2/c.png", new Uint8Array(1));
+    await s.write("docs-other/d.png", new Uint8Array(1));
+    await s.write("top.json", new Uint8Array(1));
+    expect((await s.list("")).sort()).toEqual(
+      ["docs-other/d.png", "docs/a.png", "docs/b.png", "docs2/c.png", "top.json"]);
+    expect((await s.list("docs")).sort()).toEqual(["docs/a.png", "docs/b.png"]);
+    expect((await s.list("docs/")).sort()).toEqual(["docs/a.png", "docs/b.png"]);
+    expect(await s.list("docs2")).toEqual(["docs2/c.png"]);
+    expect(await s.list("nonexistent")).toEqual([]);
+  });
+});
+
+describe("BUG-06 saveNow retry keeps dirty tiles", () => {
+  it("a failed write stays pending and is written by the next saveNow", async () => {
+    const inner = new MemoryStore();
+    let fail = true;
+    const store = {
+      read: (p: string) => inner.read(p),
+      write: async (p: string, b: Uint8Array) => {
+        if (fail && p.includes("tiles/")) { fail = false; throw new Error("io down"); }
+        return inner.write(p, b);
+      },
+      remove: (p: string) => inner.remove(p),
+      list: (p: string) => inner.list(p),
+    };
+    const codec = {
+      encode: async (d: Uint8ClampedArray) => new Uint8Array(d),
+      decode: async (b: Uint8Array) => ({ width: 1, height: 1, data: new Uint8ClampedArray(b) }),
+    };
+    const grid = new TileGrid({ width: 64, height: 64 });
+    grid.setPixel(3, 3, 10, 10, 10, 255);
+    const persist = new PagePersistence(() => ({ docId: "d1", grid }), store, codec, { debounceMs: 1e9 });
+    persist.markDirty([grid.tileKey(0, 0)]);
+    expect(await persist.saveNow()).toBe(false); // first pass fails on the tile
+    expect(await persist.saveNow()).toBe(true);  // retry writes it
+    expect((await inner.list("docs/d1/tiles")).length).toBeGreaterThan(0);
   });
 });

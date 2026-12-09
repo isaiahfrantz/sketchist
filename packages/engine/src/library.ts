@@ -1,4 +1,6 @@
 import type { PageStore } from "./storage/persistence.js";
+import type { Cell } from "./cells/types.js";
+import type { TopObject } from "./objects/types.js";
 
 /** Library/book/page metadata persisted through any PageStore. DOM-free + testable. */
 export interface BookMeta { id: string; title: string; rtl: boolean; coverPageId: string | null; updatedAt: string; }
@@ -12,8 +14,8 @@ export interface BookFile {
 export interface PageVector {
   id: string;
   background: { kind: "blank" } | { kind: "template"; templateId: string };
-  cells: unknown[];      // typed as cells/Cell at the app layer; opaque here (M2)
-  objects: unknown[];    // balloons/text (M4)
+  cells: Cell[];    // IMP-02: real domain types (was unknown[])
+  objects: TopObject[];
 }
 
 export class LibraryStore {
@@ -30,7 +32,8 @@ export class LibraryStore {
     await this.store.write(LibraryStore.INDEX, new TextEncoder().encode(JSON.stringify(books)));
   }
   async createBook(title: string, rtl = false): Promise<BookFile> {
-    const meta: BookMeta = { id: `book-${Date.now().toString(36)}`, title, rtl, coverPageId: null, updatedAt: new Date().toISOString() };
+    // IMP-02: collision-proof id (same-millisecond creates can't collide)
+    const meta: BookMeta = { id: crypto.randomUUID(), title, rtl, coverPageId: null, updatedAt: new Date().toISOString() };
     const file: BookFile = { meta, pageOrder: [], pages: {} };
     await this.saveBook(file); // saveBook maintains the index entry
     return file;
@@ -49,6 +52,12 @@ export class LibraryStore {
   }
   async deleteBook(id: string) {
     await this.store.remove(LibraryStore.bookPath(id));
+    // BUG-13: purge the book's raster docs too, or their tiles leak in
+    // OPFS/IDB and in every backup zip forever
+    const prefix = `docs/${id}--`;
+    for (const p of await this.store.list("")) {
+      if (p.startsWith(prefix)) await this.store.remove(p);
+    }
     await this.writeIndex((await this.listBooks()).filter((b) => b.id !== id));
   }
 }

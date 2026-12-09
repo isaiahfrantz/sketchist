@@ -30,7 +30,7 @@ async function rasterForDoc(ed: BookEditor, docId: string): Promise<OffscreenCan
 
 /** Everything paintPage needs for one page (raster + cells + cell canvases). */
 async function pageRasterParts(ed: BookEditor, pageId: string) {
-  const cells = ed.cellsOf(pageId) as Cell[];
+  const cells = ed.cellsOf(pageId);
   const cellLayers: { cell: Cell; raster: OffscreenCanvas }[] = [];
   for (const c of cells) {
     const raster = await rasterForDoc(ed, cellDocId(ed.book.meta.id, pageId, c.id));

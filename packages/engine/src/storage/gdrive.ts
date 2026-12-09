@@ -16,6 +16,8 @@ export function escapeDriveQuote(s: string): string {
 }
 
 const DRIVE_API = "https://www.googleapis.com/drive/v3";
+/** BUG-02: multipart uploads live on the /upload host, not /drive. */
+const DRIVE_UPLOAD_API = "https://www.googleapis.com/upload/drive/v3";
 export const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
 
 /** Build the OAuth 2.0 implicit-flow auth URL (SPA: no client secret).
@@ -60,7 +62,9 @@ export class GoogleDriveClient {
   constructor(private token: string) {}
 
   private async req(path: string, init: RequestInit = {}): Promise<Response> {
-    const res = await fetch(`${DRIVE_API}${path}`, {
+    // BUG-02: absolute paths (upload endpoint) bypass the drive-v3 prefix
+    const url = path.startsWith("http") ? path : `${DRIVE_API}${path}`;
+    const res = await fetch(url, {
       ...init,
       headers: {
         Authorization: `Bearer ${this.token}`,
@@ -72,12 +76,13 @@ export class GoogleDriveClient {
     return res;
   }
 
-  /** Test connectivity + account: fetch the about/user resource. */
+  /** Test connectivity + account: GET /about?fields=user (BUG-02: the
+   *  previous /about/user path does not exist in Drive v3 and 404s). */
   async test(): Promise<string> {
-    const res = await this.req("/about/user?parts=basicProfile");
+    const res = await this.req("/about?fields=user");
     if (!res.ok) throw new DriveError(`Drive test failed: HTTP ${res.status}`);
-    const j = (await res.json()) as { emailAddress?: string };
-    return j.emailAddress ? `Google Drive (${j.emailAddress})` : "Google Drive";
+    const j = (await res.json()) as { user?: { emailAddress?: string } };
+    return j.user?.emailAddress ? `Google Drive (${j.user.emailAddress})` : "Google Drive";
   }
 
   /** Find-or-create a top-level folder by name; returns its id. */
@@ -116,7 +121,7 @@ export class GoogleDriveClient {
     const out = new Uint8Array(total);
     let off = 0;
     for (const p of parts) { out.set(p, off); off += p.length; }
-    const res = await this.req(`/upload/drive/v3/files?uploadType=multipart&fields=id`, {
+    const res = await this.req(`${DRIVE_UPLOAD_API}/files?uploadType=multipart&fields=id`, {
       method: "POST",
       headers: { "Content-Type": `multipart/related; boundary=${boundary}` },
       body: out.slice().buffer as ArrayBuffer,

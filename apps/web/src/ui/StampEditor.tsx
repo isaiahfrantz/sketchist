@@ -114,7 +114,7 @@ export function StampEditor({ store, codec, onClose, onSaved }: {
       const blob = await off.convertToBlob({ type: "image/png" });
       const png = new Uint8Array(await blob.arrayBuffer());
       const meta: StampMeta = {
-        id: `stamp-${Date.now().toString(36)}`, name: name.trim(),
+        id: `stamp-${crypto.randomUUID()}`, name: name.trim(),
         width: w, height: h, tileable: false, createdAt: new Date().toISOString(),
       };
       await new StampStore(store).save(meta, png);

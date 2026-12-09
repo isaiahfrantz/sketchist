@@ -39,7 +39,9 @@ function edgesOf(m: { ox: number; oy: number; w: number; h: number; data: Uint8A
       if (!m.data[y * m.w + x]) continue;
       const px = m.ox + x, py = m.oy + y;
       if (!mAt(m, px - 1, py) || !mAt(m, px + 1, py) || !mAt(m, px, py - 1) || !mAt(m, px, py + 1)) {
-        out.push(((px << 16) | py) >>> 0);
+        // BUG-11: mask the halves so a negative coord can never bleed into
+        // the upper 16 bits and wipe `px`
+        out.push((((px & 0xffff) << 16) | (py & 0xffff)) >>> 0);
       }
     }
   }
@@ -123,44 +125,57 @@ export function floodSelect(grid: TileGrid, sxIn: number, syIn: number, opts: Fl
     }
   }
 
-  // pass 2: gap bridging — cross empty gaps of ≤ `gap` px, then follow
-  // contiguous same-colour ink as far as it goes, so a house drawn in
-  // separate near-touching strokes selects as one object (not just the part
-  // near the click). Frontier BFS: each step dilates the region one px and
-  // absorbs matching ink from the new ring; `idle` counts ring steps that
-  // found no ink and stops the crossing after `gap` empty px.
+  // pass 2: bounded gap bridging (BUG-04). Empty paper propagates at most
+  // `gap` px (Chebyshev steps) from current mask ink; the moment a matching
+  // ink pixel is reached its whole 8-connected matching component joins the
+  // mask at the same step (the wave closure floods it), and dilation
+  // restarts from the new ink. Distances never reset for other branches, so
+  // a long nearby stroke cannot drag the wavefront hundreds of px across
+  // empty space onto unrelated objects (the old single global `idle` did).
   {
-    let region = Uint8Array.from(mask);
-    let buf = new Uint8Array(W * H);
-    let frontier: number[] = [];
-    for (let i = 0; i < qt; i++) frontier.push(queue[i]);
-    let idle = 0;
-    while (idle <= gap && frontier.length) {
-      const ring: number[] = [];
-      for (const i of frontier) {
+    const dist = new Int32Array(W * H).fill(-1);
+    let wave: number[] = [];
+    for (let i = 0; i < qt; i++) { dist[queue[i]] = 0; wave.push(queue[i]); }
+    for (let step = 0; step <= gap; step++) {
+      // 0-cost closure: matching ink adjacent to the wave joins the mask
+      for (;;) {
+        const nxt: number[] = [];
+        for (const i of wave) {
+          const x = i % W, y = (i / W) | 0;
+          for (let dy = -1; dy <= 1; dy++) {
+            const ny = y + dy;
+            if (ny < 0 || ny >= H) continue;
+            for (let dx = -1; dx <= 1; dx++) {
+              const nx = x + dx;
+              if (nx < 0 || nx >= W) continue;
+              const ni = ny * W + nx;
+              if (dist[ni] >= 0) continue;
+              if (matches(nx, ny)) { dist[ni] = step; mask[ni] = 1; nxt.push(ni); }
+            }
+          }
+        }
+        if (!nxt.length) break;
+        wave = nxt;
+      }
+      if (step === gap) break;
+      // 1-cost step: dilate through empty paper (never selected)
+      const nxt: number[] = [];
+      for (const i of wave) {
         const x = i % W, y = (i / W) | 0;
         for (let dy = -1; dy <= 1; dy++) {
           const ny = y + dy;
-          if (ny < 1 || ny >= H - 1) continue;
+          if (ny < 0 || ny >= H) continue;
           for (let dx = -1; dx <= 1; dx++) {
             const nx = x + dx;
-            if (nx < 1 || nx >= W - 1) continue;
+            if (nx < 0 || nx >= W) continue;
             const ni = ny * W + nx;
-            if (region[ni] || buf[ni]) continue;
-            buf[ni] = 1;
-            ring.push(ni);
+            if (dist[ni] >= 0) continue;
+            dist[ni] = step + 1;
+            nxt.push(ni);
           }
         }
       }
-      const tmp = region; region = buf; buf = tmp;
-      if (!ring.length) break;
-      let absorbed = 0;
-      for (const i of ring) {
-        if (mask[i]) continue;
-        if (matches(i % W, (i / W) | 0)) { mask[i] = 1; absorbed++; }
-      }
-      idle = absorbed ? 0 : idle + 1;
-      frontier = ring;
+      wave = nxt;
     }
   }
 
@@ -168,16 +183,18 @@ export function floodSelect(grid: TileGrid, sxIn: number, syIn: number, opts: Fl
   return tighten(0, 0, W, H, mask);
 }
 
-/** Dilate the selection by r px (iterated 3×3) — "grow". */
-export function growMask(m: SelMask, r: number): SelMask | null {
-  if (r <= 0) return m;
-  const pad = r;
+/** Dilate the selection by r px (iterated 3×3) — "grow". BUG-11: r is floored
+ *  to an integer and the result is clamped into `bounds` (page px) so a mask
+ *  near the top/left border never yields negative coords. */
+export function growMask(m: SelMask, r: number, bounds?: { w: number; h: number }): SelMask | null {
+  const pad = Math.floor(r);
+  if (pad <= 0) return m;
   const w = m.w + 2 * pad, h = m.h + 2 * pad;
   let cur = new Uint8Array(w * h);
   for (let y = 0; y < m.h; y++) {
     cur.set(m.data.subarray(y * m.w, (y + 1) * m.w), (y + pad) * w + pad);
   }
-  for (let step = 0; step < r; step++) {
+  for (let step = 0; step < pad; step++) {
     const next = new Uint8Array(cur);
     // full-range scan: Uint8Array reads outside the buffer are `undefined`
     // (falsy), so edge rings dilate correctly without bounds guards
@@ -192,7 +209,21 @@ export function growMask(m: SelMask, r: number): SelMask | null {
     cur = next;
   }
   // the scratch is page coords shifted by the pad — undo the shift (§6.38)
-  return tighten(m.ox - pad, m.oy - pad, w, h, cur);
+  let ox = m.ox - pad, oy = m.oy - pad;
+  // BUG-11: clamp into the page so dilated bounds stay inside [0, w) × [0, h)
+  if (bounds) {
+    ox = Math.min(Math.max(0, ox), Math.max(0, bounds.w - 1));
+    oy = Math.min(Math.max(0, oy), Math.max(0, bounds.h - 1));
+    const cw = Math.min(w, bounds.w - ox), ch = Math.min(h, bounds.h - oy);
+    if (cw <= 0 || ch <= 0) return null;
+    const clipped = new Uint8Array(cw * ch);
+    for (let y = 0; y < ch; y++) {
+      clipped.set(cur.subarray((oy - (m.oy - pad) + y) * w + (ox - (m.ox - pad)),
+        (oy - (m.oy - pad) + y) * w + (ox - (m.ox - pad)) + cw), y * cw);
+    }
+    return tighten(ox, oy, cw, ch, clipped);
+  }
+  return tighten(ox, oy, w, h, cur);
 }
 
 /** Erode the selection by r px (iterated 3×3) — "shrink"; null when it

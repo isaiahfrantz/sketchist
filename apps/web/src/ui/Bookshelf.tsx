@@ -71,8 +71,8 @@ function useEffectCanvasCover(store: PageStore, bookId: string) {
       ctx.clearRect(0, 0, el.width, el.height);
       ctx.save();
       ctx.scale(s, s);
-      for (const c of (vec?.cells ?? []) as { shape: { kind: string; points: { x: number; y: number }[] } }[]) {
-        const b = shapeBounds(c.shape as never);
+      for (const c of vec?.cells ?? []) {
+        const b = shapeBounds(c.shape);
         ctx.strokeStyle = "#39414e";
         ctx.lineWidth = 8;
         ctx.strokeRect(b.x, b.y, b.w, b.h);

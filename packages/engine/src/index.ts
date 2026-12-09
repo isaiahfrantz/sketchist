@@ -4,6 +4,7 @@ export * from "./input/streamStats.js";
 export * from "./input/stabilizer.js";
 export * from "./raster/tileGrid.js";
 export * from "./raster/dab.js";
+export * from "./raster/pngStraight.js";
 export * from "./raster/selection.js";
 export * from "./raster/toolSpec.js";
 export * from "./raster/stroke.js";

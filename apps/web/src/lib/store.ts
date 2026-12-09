@@ -1,4 +1,4 @@
-import { MemoryStore, type PageStore, type TileCodec } from "@gutterpen/engine";
+import { MemoryStore, encodePngStraight, decodePngStraight, normalizeListDir, type PageStore, type TileCodec } from "@gutterpen/engine";
 
 /** OPFS-backed PageStore + OffscreenCanvas PNG codec (browser side). */
 export class OpfsStore implements PageStore {
@@ -29,7 +29,13 @@ export class OpfsStore implements PageStore {
       const d = await this.dir(parts, false);
       const fh = await d.getFileHandle(name);
       return new Uint8Array(await (await fh.getFile()).arrayBuffer());
-    } catch { return null; }
+    } catch (e) {
+      // BUG-06: only "missing" is null — a real I/O/lock error must surface
+      // (DESIGN §11: a failed restore must never overwrite a stored doc)
+      const name = (e as { name?: string })?.name;
+      if (name === "NotFoundError" || name === "TypeMismatchError") return null;
+      throw e;
+    }
   }
   async remove(path: string) {
     try {
@@ -40,6 +46,8 @@ export class OpfsStore implements PageStore {
     } catch { /* missing is fine */ }
   }
   async list(dirPath: string) {
+    // IMP-03: slash-trimmed dir, entries returned under `${clean}/` only
+    const clean = normalizeListDir(dirPath);
     const out: string[] = [];
     const walk = async (h: FileSystemDirectoryHandle, prefix: string) => {
       for await (const [name, entry] of (h as unknown as { entries(): AsyncIterableIterator<[string, FileSystemHandle]> }).entries()) {
@@ -47,7 +55,10 @@ export class OpfsStore implements PageStore {
         else await walk(entry as FileSystemDirectoryHandle, `${prefix}${name}/`);
       }
     };
-    try { await walk(await this.dir(dirPath.split("/").filter(Boolean), false), dirPath); } catch { /* empty */ }
+    try {
+      const parts = clean ? clean.split("/") : [];
+      await walk(await this.dir(parts, false), clean ? `${clean}/` : "");
+    } catch { /* empty */ }
     return out;
   }
 }
@@ -97,13 +108,15 @@ export class IdbStore implements PageStore {
     });
   }
   async list(dir: string) {
-    const prefix = dir.replace(/^\/+|\/+$/g, "");
+    // IMP-03: only entries under `${clean}/` (a key equal to the dir is a
+    // file, not contents)
+    const prefix = normalizeListDir(dir);
     return new Promise<string[]>((resolve, reject) => {
       const out: string[] = [];
       const rq = this.store("readonly").getAllKeys();
       rq.onsuccess = () => {
         for (const k of rq.result as string[]) {
-          if (!prefix || k === prefix || k.startsWith(`${prefix}/`)) out.push(k);
+          if (!prefix || k.startsWith(`${prefix}/`)) out.push(k);
         }
         resolve(out);
       };
@@ -113,21 +126,14 @@ export class IdbStore implements PageStore {
 }
 
 export class PngCodec implements TileCodec {
+  // BUG-18: straight-alpha lossless PNG via fflate — the old Canvas2D
+  // round-trip premultiplied (quantized) RGB of low-alpha pixels each cycle
   async encode(data: Uint8ClampedArray, width: number, height: number) {
-    const c = new OffscreenCanvas(width, height);
-    c.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(data), width, height), 0, 0);
-    const blob = await c.convertToBlob({ type: "image/png" });
-    return new Uint8Array(await blob.arrayBuffer());
+    return encodePngStraight(data, width, height);
   }
   async decode(bytes: Uint8Array) {
-    const bmp = await createImageBitmap(new Blob([bytes.slice() as BlobPart], { type: "image/png" }));
-    const w = bmp.width, h = bmp.height; // close() zeroes these — capture first
-    const c = new OffscreenCanvas(w, h);
-    const ctx = c.getContext("2d")!;
-    ctx.drawImage(bmp, 0, 0);
-    bmp.close();
-    const img = ctx.getImageData(0, 0, w, h);
-    return { width: img.width, height: img.height, data: img.data };
+    const { width, height, data } = decodePngStraight(bytes);
+    return { width, height, data };
   }
 }
 

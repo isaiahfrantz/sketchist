@@ -81,21 +81,21 @@ export function tailPolylines(b: BalloonObject, tail: BalloonTail): Pt[][] {
     return [[p1, ctrl, a, p2, p1]];
   }
   if (tail.style === "rounded") {
+    // BUG-10: walk p1 -> ctrl1 -> a -> ctrl2 -> p2 monotonically (the old
+    // second loop ran backwards, emitting a bowtie), with a per-side control
+    // point so the tail keeps thickness near the tip instead of collapsing.
     const pts: Pt[] = [p1];
     const N = 12;
-    for (let i = 1; i < N; i++) { // p1 -> ctrl -> a (quadratic via control point)
-      const t = i / N;
-      const q1 = { x: p1.x + (ctrl.x - p1.x) * t, y: p1.y + (ctrl.y - p1.y) * t };
-      const q2 = { x: ctrl.x + (a.x - ctrl.x) * t, y: ctrl.y + (a.y - ctrl.y) * t };
-      pts.push({ x: q1.x + (q2.x - q1.x) * t, y: q1.y + (q2.y - q1.y) * t });
-    }
+    const quad = (from: Pt, c: Pt, to: Pt, t: number): Pt => {
+      const q1 = { x: from.x + (c.x - from.x) * t, y: from.y + (c.y - from.y) * t };
+      const q2 = { x: c.x + (to.x - c.x) * t, y: c.y + (to.y - c.y) * t };
+      return { x: q1.x + (q2.x - q1.x) * t, y: q1.y + (q2.y - q1.y) * t };
+    };
+    const ctrl1 = { x: (p1.x + a.x) / 2 + nx * bend, y: (p1.y + a.y) / 2 + ny * bend };
+    const ctrl2 = { x: (a.x + p2.x) / 2 + nx * bend, y: (a.y + p2.y) / 2 + ny * bend };
+    for (let i = 1; i < N; i++) pts.push(quad(p1, ctrl1, a, i / N));
     pts.push(a);
-    for (let i = N - 1; i >= 1; i--) { // a -> ctrl -> p2
-      const t = i / N;
-      const q1 = { x: a.x + (ctrl.x - a.x) * t, y: a.y + (ctrl.y - a.y) * t };
-      const q2 = { x: ctrl.x + (p2.x - ctrl.x) * t, y: ctrl.y + (p2.y - ctrl.y) * t };
-      pts.push({ x: q1.x + (q2.x - q1.x) * t, y: q1.y + (q2.y - q1.y) * t });
-    }
+    for (let i = 1; i < N; i++) pts.push(quad(a, ctrl2, p2, i / N));
     pts.push(p2, p1);
     return [pts];
   }
@@ -130,7 +130,8 @@ export function tailPolylines(b: BalloonObject, tail: BalloonTail): Pt[][] {
     }
     return pts;
   };
-  return [[...zig(p1, a, 6, 9), ...zig(a, p2, 6, 9).reverse(), p1]];
+  // BUG-10: zig already walks a -> p2; reversing it jumped p2 -> a -> p2.
+  return [[...zig(p1, a, 6, 9), ...zig(a, p2, 6, 9).slice(1), p1]];
 }
 /**
  * Word-wrap `content` to maxWidth using an injected measure function
@@ -172,7 +173,11 @@ export function fitFontSize(
   const lineHeight = () => size * 1.15;
   for (; size > minSize; size -= 1) {
     const lines = wrapText(style.content, maxWidth, (w) => measure(w, size), transform);
-    if (lines.length * lineHeight() <= maxHeight) return size;
+    if (lines.length * lineHeight() > maxHeight) continue;
+    // BUG-10: a single long word overflows horizontally — shrink until every
+    // line (not just the block height) fits the width
+    if (!lines.every((l) => measure(l, size) <= maxWidth)) continue;
+    return size;
   }
   return minSize;
 }

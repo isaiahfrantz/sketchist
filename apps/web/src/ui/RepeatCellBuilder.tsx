@@ -162,7 +162,7 @@ export function RepeatCellBuilder({ editor, onClose, onCreated, replaceCellId = 
   const saveTemplate = async () => {
     if (!drawing.length || !tplName.trim()) return;
     const t: CellTemplate = {
-      id: `ctpl-${Date.now().toString(36)}`,
+      id: `ctpl-${crypto.randomUUID()}`,
       name: tplName.trim(),
       spec: JSON.parse(JSON.stringify(spec)),
       createdAt: new Date().toISOString(),

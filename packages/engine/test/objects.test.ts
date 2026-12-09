@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   makeBalloon, makeText, balloonPolygon, pointInBalloon, tailPolylines,
   wrapText, fitFontSize, defaultLettering, BALLOON_SEGMENTS,
-  type BalloonObject,
+  type BalloonObject, type TailStyle, type LetteringStyle, type Pt,
 } from "@gutterpen/engine";
 
 const balloon = (over: Partial<BalloonObject> = {}): BalloonObject =>
@@ -115,5 +115,31 @@ describe("factories", () => {
     expect(t.kind).toBe("text");
     expect(t.x).toBe(5);
     expect(b.id).not.toBe(makeBalloon(0, 0, 10, 10).id);
+  });
+});
+
+describe("BUG-10 tail polylines + fitFontSize width", () => {
+  const b = balloon();
+  const tail = (style: TailStyle) => ({ anchor: { x: 100, y: 400 }, style, curvature: 0.3, width: 24 });
+  const maxStep = (pts: Pt[]) => {
+    let m = 0;
+    for (let i = 0; i < pts.length - 1; i++)
+      m = Math.max(m, Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y));
+    return m;
+  };
+  it("rounded tail walks p1 -> a -> p2 without a jump edge", () => {
+    const [poly] = tailPolylines(b, tail("rounded"));
+    // the final edge closes the polygon (p2 -> p1); every other step is small
+    expect(maxStep(poly.slice(0, -1))).toBeLessThan(40);
+  });
+  it("shout tail walks p1 -> a -> p2 without a jump edge", () => {
+    const [poly] = tailPolylines(b, tail("shout"));
+    expect(maxStep(poly.slice(0, -1))).toBeLessThan(40);
+  });
+  it("fitFontSize shrinks a single wide word until it fits the width", () => {
+    const style = { ...defaultLettering(), content: "CRASH!", fontSize: 40 } as LetteringStyle;
+    const size = fitFontSize(style, 100, 1000, (w, s) => w.length * s * 0.6);
+    expect(size).toBeLessThanOrEqual(28);
+    expect(size).toBeGreaterThanOrEqual(20);
   });
 });
