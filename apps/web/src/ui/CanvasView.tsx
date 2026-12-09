@@ -817,18 +817,24 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
         editor.setObjects(s2.pageId, objects);
       } else if (drag.kind === "corner" && o.kind === "balloon") {
         const next = resizeBalloonCorner(o, drag.index, p);
-        // §6.38h: lettering is a child of the bubble — scale the font with
-        // the resize (from the gesture-start size, so no drift)
-        const f = drag.orig.w > 1e-9 ? next.w / drag.orig.w : 1;
+        // §6.38h/round-6: scale lettering by the AREA ratio (geometric mean of
+        // the width and height ratios) so non-proportional resizes stay sane;
+        // the auto-fit shrinker then trims anything that still overflows
+        const fw = drag.orig.w > 1e-9 ? next.w / drag.orig.w : 1;
+        const fh = drag.orig.h > 1e-9 ? next.h / drag.orig.h : 1;
+        const f = Math.sqrt(fw * fh);
         const fs = drag.orig.kind === "balloon" ? drag.orig.text?.fontSize : undefined;
         if (fs !== undefined) {
           next.text = { ...next.text, fontSize: Math.max(6, Math.min(200, fs * f)) };
         }
-        // §6.38i: child text objects scale with the bubble too
+        // §6.38i/round-6: child text objects scale with the bubble — offset,
+        // font AND box (a stale box re-wraps text against the wrong width)
         const out = objects.map((o2) =>
           o2.kind === "text" && o2.parent && o2.parent.id === drag.id
             ? {
                 ...o2,
+                w: Math.max(20, o2.w * f),
+                h: Math.max(12, o2.h * f),
                 parent: { ...o2.parent, dx: o2.parent.dx * f, dy: o2.parent.dy * f },
                 text: { ...o2.text, fontSize: Math.max(6, Math.min(200, o2.text.fontSize * f)) },
               }

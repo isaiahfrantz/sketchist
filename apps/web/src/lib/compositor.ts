@@ -192,7 +192,16 @@ export function paintPage(ctx: AnyCtx, opts: {
         }
         ctx.save();
         ctx.translate(fr.x, fr.y);
-        drawTextObject(ctx, { ...o, x: -o.w / 2, y: -o.h / 2, rotation: par.rotation, containInCell: false }, cells);
+        ctx.rotate(par.rotation);
+        // round-6: wrap + auto-fit inside the intersection of the child box and
+        // the balloon's inner box, so typed text can never escape the bubble
+        const iw = par.w * 0.84, ih = par.h * 0.78;
+        const bx = o.parent.dx - o.w / 2, by = o.parent.dy - o.h / 2;
+        const ix = Math.max(bx, -iw / 2), iy = Math.max(by, -ih / 2);
+        const ix2 = Math.min(bx + o.w, iw / 2), iy2 = Math.min(by + o.h, ih / 2);
+        if (ix2 - ix > 8 && iy2 - iy > 8) {
+          drawLetteringInBox(ctx, o.text, { x: ix, y: iy, w: ix2 - ix, h: iy2 - iy });
+        }
         ctx.restore();
         ctx.restore();
       } else drawTextObject(ctx, o, cells);
@@ -550,6 +559,13 @@ function drawBalloon(ctx: AnyCtx, b: BalloonObject, cells: Cell[]): void {
 function drawTextObject(ctx: AnyCtx, o: TextObject, cells: Cell[]): void {
   ctx.save();
   clipToCenterCell(ctx, o, cells);
+  // round-6: auto-fit lettering wraps AND shrinks to the object's own box so
+  // typed text always fits (fixed-size lettering stays for autoFit:false)
+  if (o.text.autoFit) {
+    drawLetteringInBox(ctx, o.text, { x: o.x, y: o.y, w: o.w, h: o.h });
+    ctx.restore();
+    return;
+  }
   const cx = o.x + o.w / 2, cy = o.y + o.h / 2;
   ctx.translate(cx, cy);
   ctx.rotate(o.rotation);

@@ -566,6 +566,75 @@ export async function runSpec({ url }) {
     });
     check("BUG-16: stroke survives immediate hash navigation", pre16 > 0 && post16 > 0, `pre=${pre16} post=${post16}`);
 
+    // ---------- round-6: proportional bubble resize + fit ----------
+    await page.evaluate(() => {
+      window.__gpen.editor.setObjects(window.__gpen.editor.activePageId, []);
+    });
+    await page.click("[data-letter-mode]");
+    await page.click("[data-add-balloon]");
+    await page.click("[data-add-text]");
+    await page.waitForTimeout(900);
+    const pre6 = await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const objs = ed.objectsOf(ed.activePageId);
+      const b = objs.find((o) => o.kind === "balloon");
+      const t = objs.find((o) => o.kind === "text");
+      return { bw: b.w, fs: t.text.fontSize, tw: t.w };
+    });
+    const b6 = await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const b = ed.objectsOf(ed.activePageId).find((o) => o.kind === "balloon");
+      return { x: b.x, y: b.y, w: b.w, h: b.h };
+    });
+    {
+      const cA = await toClient(b6.x + b6.w, b6.y + b6.h);
+      const cB = await toClient(b6.x + b6.w + b6.w * 0.5, b6.y + b6.h + b6.h * 0.5);
+      await page.mouse.move(cA.x, cA.y);
+      await page.mouse.down();
+      await page.mouse.move(cB.x, cB.y, { steps: 6 });
+      await page.mouse.up();
+    }
+    await page.waitForTimeout(200);
+    const post6 = await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const objs = ed.objectsOf(ed.activePageId);
+      const b = objs.find((o) => o.kind === "balloon");
+      const t = objs.find((o) => o.kind === "text");
+      return { bw: b.w, fs: t.text.fontSize, tw: t.w };
+    });
+    const r6 = post6.bw / pre6.bw;
+    check("round-6: child text scales proportionally with the bubble",
+      Math.abs(post6.fs / pre6.fs - r6) < 0.15 && Math.abs(post6.tw / pre6.tw - r6) < 0.15,
+      JSON.stringify({ pre6, post6, r6 }));
+    const fit6 = await page.evaluate(async () => {
+      const ed = window.__gpen.editor;
+      const objs = ed.objectsOf(ed.activePageId).map((o) =>
+        o.kind === "balloon"
+          ? { ...o, w: 200, h: 80, text: { ...o.text, content: "word ".repeat(60), autoFit: true } }
+          : o);
+      ed.setObjects(ed.activePageId, objs);
+      window.__gpen.viewReset();
+      await new Promise((r) => setTimeout(r, 200));
+      window.__gpen.drawFrame();
+      const bytes = await window.__gpen.exportPagePngBytes(ed.activePageId);
+      const bmp = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+      const oc = new OffscreenCanvas(bmp.width, bmp.height);
+      const octx = oc.getContext("2d");
+      octx.drawImage(bmp, 0, 0);
+      bmp.close();
+      const b = ed.objectsOf(ed.activePageId).find((o) => o.kind === "balloon");
+      const at = (x, y) => { const d = octx.getImageData(x, y, 1, 1).data; return [d[0], d[1], d[2]]; };
+      const cx = Math.round(b.x + b.w / 2), cy = Math.round(b.y + b.h / 2);
+      // window scan: a single pixel can land between glyph lines
+      let dark = 0;
+      const img = octx.getImageData(cx - 60, cy - 25, 120, 50).data;
+      for (let i = 0; i < img.length; i += 4) if (img[i] < 120) dark++;
+      return { inside: dark, above: at(cx, Math.round(b.y - 12)), below: at(cx, Math.round(b.y + b.h + 12)) };
+    });
+    const light6 = (c) => c[0] > 200;
+    check("round-6: long lettering wraps + shrinks inside the bubble",
+      fit6.inside > 20 && light6(fit6.above) && light6(fit6.below), JSON.stringify(fit6));
+
     if (failures.length) throw new Error(`${failures.length} check(s) failed: ${failures.join("; ")}`);
     console.log("R2 lock E2E: all checks passed");
   } finally {
