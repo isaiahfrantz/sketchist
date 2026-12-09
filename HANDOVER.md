@@ -9,9 +9,9 @@
 ## Gates (re-verify in <1 min)
 ```bash
 cd ~/dev/gutterpen
-pnpm test          # expect: 231 passed (15 files — includes apps/desktop server/sftp/ipc tests)
+pnpm test          # expect: 233 passed (15 files — includes apps/desktop server/sftp/ipc tests)
 pnpm build         # expect: 6 packages/apps build Done (incl. apps/desktop)
-pnpm test:e2e      # expect: 333 PASS total, sixteen specs (M2 41 + M3 49 + M4 26 + M4b 22 + M5 14 + Storage 17 + TabletUI 14 + A11y 26 + RepeatCell 15 + CellView 8 + Rotation 13 + Layout 11 + ViewControls 13 + IDBfallback 6 + CellsManage 30)
+pnpm test:e2e      # expect: 333 PASS total, sixteen specs (M2 41 + M3 49 + M4 26 + M4b 22 + M5 14 + Storage 17 + TabletUI 14 + A11y 26 + RepeatCell 15 + CellView 8 + Rotation 13 + Layout 11 + ViewControls 13 + IDBfallback 6 + CellsManage 30 + R2Lock 28)
                    #         (needs pnpm build first; system Chromium-family browser)
 pnpm dev           # stylus-lab at http://localhost:5173
 pnpm dev:web       # GutterPen app (bookshelf + editor) at http://localhost:5174
