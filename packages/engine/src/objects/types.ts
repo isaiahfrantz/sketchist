@@ -62,6 +62,11 @@ export interface TextObject {
   rotation: number;
   text: LetteringStyle;
   containInCell: boolean;
+  /** §6.38i: when the text lives inside a bubble it is a **child** of that
+   *  bubble: dx/dy are centre offsets in the bubble's unrotated frame, so
+   *  every bubble transform (move/rotate/resize) carries the text with it.
+   *  Undefined = free page-level object. */
+  parent?: { id: string; dx: number; dy: number };
 }
 
 export type TopObject = BalloonObject | TextObject;

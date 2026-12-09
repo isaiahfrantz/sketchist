@@ -172,9 +172,20 @@ export function paintPage(ctx: AnyCtx, opts: {
   }
 
   // topmost lettering layer (balloons/text) — over cells, under nothing
-  for (const o of opts.topObjects ?? []) {
+  const topObjs = opts.topObjects ?? [];
+  for (const o of topObjs) {
     if (o.kind === "balloon") drawBalloon(ctx, o, cells);
-    else drawTextObject(ctx, o, cells);
+    else {
+      // §6.38i: child text draws inside the parent bubble's rotated frame
+      const par = o.parent ? topObjs.find((x) => x.id === o.parent!.id) : undefined;
+      if (o.parent && par?.kind === "balloon") {
+        const fr = textWorldFrame(o, par);
+        ctx.save();
+        ctx.translate(fr.x, fr.y);
+        drawTextObject(ctx, { ...o, x: -o.w / 2, y: -o.h / 2, rotation: par.rotation }, cells);
+        ctx.restore();
+      } else drawTextObject(ctx, o, cells);
+    }
   }
 }
 
@@ -608,6 +619,71 @@ export function rotateHandlePos(b: BalloonObject, viewScale: number): Pt {
 export type ObjHitPart = "body" | "corner" | "rotate" | "anchor";
 export interface ObjHit { id: string; part: ObjHitPart; index?: number; }
 
+/** §6.38i: world frame of a text object. Free text uses its own box; a child
+ *  of a bubble resolves dx/dy (centre offsets, bubble's unrotated frame)
+ *  through the bubble's rotation. */
+export function textWorldFrame(t: TextObject, b: BalloonObject): Pt & { rotation: number } {
+  const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+  const cos = Math.cos(b.rotation), sin = Math.sin(b.rotation);
+  return {
+    x: cx + t.parent!.dx * cos - t.parent!.dy * sin,
+    y: cy + t.parent!.dx * sin + t.parent!.dy * cos,
+    rotation: b.rotation,
+  };
+}
+
+/** World centre of a text object (children resolve through their bubble). */
+export function textCenter(t: TextObject, objects: TopObject[]): Pt {
+  if (!t.parent) return { x: t.x + t.w / 2, y: t.y + t.h / 2 };
+  const b = objects.find((o) => o.id === t.parent!.id);
+  if (b?.kind === "balloon") {
+    const fr = textWorldFrame(t, b);
+    return { x: fr.x, y: fr.y };
+  }
+  return { x: t.x + t.w / 2, y: t.y + t.h / 2 };
+}
+
+/** §6.38i: keep a text object's bubble parentage honest — parented while its
+ *  centre sits inside a bubble (topmost wins), free otherwise. Returns the
+ *  same array when nothing changes. */
+export function syncTextParent(objects: TopObject[], textId: string): TopObject[] {
+  const i = objects.findIndex((o) => o.id === textId);
+  const t = objects[i];
+  if (t?.kind !== "text") return objects;
+  const center = textCenter(t, objects);
+  const par = t.parent ? objects.find((o) => o.id === t.parent!.id) : undefined;
+  const inside = par?.kind === "balloon" && pointInBalloon(center, par);
+  if (t.parent && !inside) {
+    // detach: freeze the current world position as the free position
+    const fr = par?.kind === "balloon" ? textWorldFrame(t, par) : null;
+    const out = objects.slice();
+    out[i] = {
+      ...t, parent: undefined,
+      x: fr ? center.x - t.w / 2 : t.x,
+      y: fr ? center.y - t.h / 2 : t.y,
+    };
+    return out;
+  }
+  if (!t.parent) {
+    for (let k = objects.length - 1; k >= 0; k--) {
+      const b = objects[k];
+      if (b.kind !== "balloon" || !pointInBalloon(center, b)) continue;
+      const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+      const cos = Math.cos(-b.rotation), sin = Math.sin(-b.rotation);
+      const out = objects.slice();
+      out[i] = {
+        ...t, parent: {
+          id: b.id,
+          dx: (center.x - cx) * cos - (center.y - cy) * sin,
+          dy: (center.x - cx) * sin + (center.y - cy) * cos,
+        },
+      };
+      return out;
+    }
+  }
+  return objects;
+}
+
 /**
  * Hit-test top objects: selected object's handles first (anchor, rotate,
  * corners), then bodies topmost-last. `tol` is screen px (converted here).
@@ -641,8 +717,19 @@ export function hitTestTopObjects(
           }
         }
       }
-    } else if (p.x >= o.x - t && p.x <= o.x + o.w + t && p.y >= o.y - t && p.y <= o.y + o.h + t) {
-      return { id: o.id, part: "body" };
+    } else {
+      // §6.38i: child text hit-tests in the bubble's rotated frame
+      const par = o.parent ? objects.find((x) => x.id === o.parent!.id) : undefined;
+      if (o.parent && par?.kind === "balloon") {
+        const cx = par.x + par.w / 2, cy = par.y + par.h / 2;
+        const cos = Math.cos(-par.rotation), sin = Math.sin(-par.rotation);
+        const lx = (p.x - cx) * cos - (p.y - cy) * sin;
+        const ly = (p.x - cx) * sin + (p.y - cy) * cos;
+        if (Math.abs(lx - o.parent.dx) <= o.w / 2 + t && Math.abs(ly - o.parent.dy) <= o.h / 2 + t)
+          return { id: o.id, part: "body" };
+      } else if (p.x >= o.x - t && p.x <= o.x + o.w + t && p.y >= o.y - t && p.y <= o.y + o.h + t) {
+        return { id: o.id, part: "body" };
+      }
     }
   }
   return null;

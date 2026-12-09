@@ -10,6 +10,7 @@ import {
   type CellShape, type CellTemplate, type Pt,
 } from "@gutterpen/engine";
 import { clipboard, copySelection, copyShapeSelection, copyMaskSelection, eraseShapeSelection, pasteRasterAt, pasteObjects } from "../lib/clipboard";
+import { syncTextParent } from "../lib/compositor";
 import { growSelection, shrinkSelection, recolorSelection, invertSelection, flipSelection, rotateSelection, stretchSelection, eraseSelection, clearSelection } from "../lib/selectionOps";
 import { PAGE_W, PAGE_H, pageLabel, DEFAULT_CELL_GAP, CELLS_CONFIG, type BookEditor } from "../lib/editor";
 import {
@@ -1389,7 +1390,8 @@ function LetterControls({ editor, bump }: { editor: BookEditor; bump(): void }) 
     if (s.kind !== "page") return;
     const before = editor.snapshotScene(s.pageId);
     const t = makeText(PAGE_W / 2 - 160, PAGE_H / 2 - 30, { text: defaultLettering("CAPTION") });
-    editor.setObjects(s.pageId, [...objects, t]);
+    // §6.38i: a caption dropped onto a bubble becomes its child
+    editor.setObjects(s.pageId, syncTextParent([...objects, t], t.id));
     editor.commitVector(s.pageId, "objects", before,
       { cells: editor.cellsOf(s.pageId), objects: editor.objectsOf(s.pageId) });
     editor.selectedObjectId = t.id;

@@ -26,6 +26,7 @@ import { toolCursorCss } from "./toolCursors";
 import {
   drawFrame, hitTestCells, nearCellEdge, screenToPage, cellRotateHandlePos,
   hitTestTopObjects, resizeBalloonCorner, rotateBalloonTo,
+  syncTextParent,
 } from "../lib/compositor";
 import { exportPagePngBytes, exportBookCbzBytes, exportBookPdfBytes, exportBookWebtoonBytes } from "../lib/exporter";
 
@@ -754,6 +755,24 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
       const o = objects[i];
       const p = pagePoint(e);
       if (drag.kind === "move") {
+        if (o.kind === "text" && o.parent) {
+          // §6.38i: a child of a bubble drags in the bubble's local frame
+          const b = objects.find((x) => x.id === o.parent!.id);
+          if (b?.kind === "balloon") {
+            const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+            const cos = Math.cos(-b.rotation), sin = Math.sin(-b.rotation);
+            objects[i] = {
+              ...o,
+              parent: {
+                ...o.parent,
+                dx: (p.x - cx) * cos - (p.y - cy) * sin,
+                dy: (p.x - cx) * sin + (p.y - cy) * cos,
+              },
+            };
+            editor.setObjects(s2.pageId, objects);
+            return;
+          }
+        }
         const dx = p.x - drag.start.x, dy = p.y - drag.start.y;
         objects[i] = { ...o, x: drag.orig.x + dx, y: drag.orig.y + dy };
         editor.setObjects(s2.pageId, objects);
@@ -766,8 +785,19 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
         if (fs !== undefined) {
           next.text = { ...next.text, fontSize: Math.max(6, Math.min(200, fs * f)) };
         }
-        objects[i] = next;
-        editor.setObjects(s2.pageId, objects);
+        // §6.38i: child text objects scale with the bubble too
+        const out = objects.map((o2) =>
+          o2.kind === "text" && o2.parent && o2.parent.id === drag.id
+            ? {
+                ...o2,
+                parent: { ...o2.parent, dx: o2.parent.dx * f, dy: o2.parent.dy * f },
+                text: { ...o2.text, fontSize: Math.max(6, Math.min(200, o2.text.fontSize * f)) },
+              }
+            : o2,
+        );
+        const k = out.findIndex((x) => x.id === drag.id);
+        if (k >= 0) out[k] = next;
+        editor.setObjects(s2.pageId, out);
       } else if (drag.kind === "rotate" && o.kind === "balloon") {
         objects[i] = rotateBalloonTo(o, p);
         editor.setObjects(s2.pageId, objects);
@@ -858,7 +888,16 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
       clearKnobPress();
 
       if (objDrag) {
+        const kindUp = objDrag.kind;
+        const idUp = objDrag.id;
         objDrag = null;
+        // §6.38i: dropping a text into / out of a bubble re-parents it
+        if (kindUp === "move") {
+          const sUp = surface();
+          const objsUp = editor.objectsOf(sUp.pageId);
+          const syncedUp = syncTextParent(objsUp, idUp);
+          if (syncedUp !== objsUp) editor.setObjects(sUp.pageId, syncedUp);
+        }
         void editor.saveBook();
         if (vecBefore) {
           editor.commitVector(vecBefore.pageId, "objects", vecBefore,

@@ -263,6 +263,60 @@ export async function runSpec({ url }) {
   check("resize scales the bubble's lettering with it",
     fs1 > fs0 * 1.2, `fontSize ${fs0} -> ${fs1}`);
 
+  // ---------- 10. §6.38i: text is a child of the bubble ----------
+  const textCenterNow = () => page.evaluate(() => {
+    const ed = window.__gpen.editor;
+    const objs = ed.objectsOf(ed.activePageId);
+    const t = objs.find((o) => o.kind === "text");
+    if (!t.parent) return { x: t.x + t.w / 2, y: t.y + t.h / 2 };
+    const b = objs.find((o) => o.id === t.parent.id);
+    const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+    const cos = Math.cos(b.rotation), sin = Math.sin(b.rotation);
+    return { x: cx + t.parent.dx * cos - t.parent.dy * sin, y: cy + t.parent.dx * sin + t.parent.dy * cos };
+  });
+  await page.click("[data-add-text]");
+  await page.waitForTimeout(150);
+  let objs10 = await objects();
+  const bal10 = objs10.find((o) => o.kind === "balloon");
+  const far = { x: bal10.x + bal10.w + 300, y: bal10.y + bal10.h + 300 };
+  const cText0 = await textCenterNow();
+  // drag clear of the bubble first: a child detaches, a free text just moves
+  await drag([S(cText0.x, cText0.y), S(far.x, far.y)]);
+  await page.waitForTimeout(150);
+  const free10 = (await objects()).find((o) => o.kind === "text");
+  check("dragging a text clear of the bubble leaves it free", !free10.parent,
+    JSON.stringify(free10.parent ?? null));
+  // drop it back in: it parents to the bubble
+  const bal11 = (await objects()).find((o) => o.kind === "balloon");
+  await drag([S(free10.x + free10.w / 2, free10.y + free10.h / 2),
+    S(bal11.x + bal11.w / 2, bal11.y + bal11.h / 2)]);
+  await page.waitForTimeout(150);
+  const child10 = (await objects()).find((o) => o.kind === "text");
+  check("dropping a text into a bubble parents it to the bubble",
+    !!child10.parent && child10.parent.id === bal11.id, JSON.stringify(child10.parent ?? null));
+  // moving the bubble carries the child text — grab the bubble clear of the
+  // child (the child sits mid-bubble and would take the pointer first)
+  const cB = await textCenterNow();
+  const bal12 = (await objects()).find((o) => o.kind === "balloon");
+  await drag([S(bal12.x + 60, bal12.y + bal12.h / 2),
+    S(bal12.x + 60 + 120, bal12.y + bal12.h / 2 + 80)]);
+  await page.waitForTimeout(150);
+  const cA = await textCenterNow();
+  check("moving the bubble carries its child text",
+    Math.abs(cA.x - cB.x - 120) < 2 && Math.abs(cA.y - cB.y - 80) < 2,
+    JSON.stringify({ cB, cA }));
+  // resizing the bubble scales the child text
+  const bal13 = (await objects()).find((o) => o.kind === "balloon");
+  const fsC0 = (await objects()).find((o) => o.kind === "text").text.fontSize;
+  await drag([S(bal13.x + bal13.w, bal13.y + bal13.h),
+    S(bal13.x + bal13.w + bal13.w * 0.5, bal13.y + bal13.h)]);
+  await page.waitForTimeout(150);
+  const after10 = await objects();
+  const fsC1 = after10.find((o) => o.kind === "text").text.fontSize;
+  const bal14 = after10.find((o) => o.kind === "balloon");
+  check("resizing the bubble scales its child text",
+    fsC1 > fsC0 * 1.2, `fs ${fsC0} -> ${fsC1}, balloon w ${bal13.w} -> ${bal14.w}, parent ${JSON.stringify(after10.find((o) => o.kind === "text").parent ?? null)}`);
+
   } finally {
     await browser.close();
   }
