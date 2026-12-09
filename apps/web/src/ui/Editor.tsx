@@ -141,8 +141,10 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
     else if (s.kind === "cell") { void editor.openPage(s.pageId).then(bump); }
     else { editor.selectedCellId = null; bump(); }
   };
-  // BUG-16: flush unsaved edits when the tab hides/closes (Back / hash
-  // navigation unmounts the Editor; the flush must happen before that)
+  // BUG-16: flush unsaved edits when the tab hides/closes AND when the
+  // router unmounts the editor (hash navigation fires neither pagehide nor
+  // visibilitychange, so the unmount itself must flush)
+  useEffect(() => () => { void editor.saveAll(); }, [editor]);
   useEffect(() => {
     const flush = () => { void editor.saveAll(); };
     const onVisHidden = () => { if (document.hidden) flush(); };
@@ -157,9 +159,18 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   // keyboard: tools (1..9, 0), undo/redo, Delete in cells mode
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // BUG-12: Escape must close modals even while their input is focused —
+      // but fields OUTSIDE a dialog (inline lettering, stamp picker) keep
+      // handling Escape themselves
+      if (e.key === "Escape") {
+        const ae = document.activeElement as HTMLElement | null;
+        const field = ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName);
+        if (field && !ae!.closest('[role="dialog"]')) return;
+        escRef.current();
+        return;
+      }
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      if (e.key === "Escape") { escRef.current(); return; }
       // registry-driven dispatch (defaults + user rebinds from shortcuts.json)
       const norm = normalizeEvent(e);
       let id = findActionId(combosRef.current, norm);

@@ -1,5 +1,5 @@
 import {
-  detectStylusCapabilities, expandCoalesced, predictedSamples, toSample,
+  detectStylusCapabilities, expandCoalesced, predictedSamples, toSample, canvasLocalSample,
   diagnosePointer, hasBarrelButton, hasEraserEnd, isPressureSentinel,
   Quantile, RateCounter, type PointerLike, type StylusSample,
 } from "@gutterpen/engine";
@@ -58,9 +58,8 @@ function toCanvas(e: PointerLike) {
 /** BUG-15: the engine probe's samples carry raw client coords — subtract the
  *  canvas rect here so strokes don't jump by the sidebar width on first move. */
 function toSampleLocal(e: PointerLike) {
-  const s = toSample(e);
   const r = mainC.getBoundingClientRect();
-  return { ...s, x: s.x - r.left, y: s.y - r.top };
+  return canvasLocalSample(toSample(e), r.left, r.top);
 }
 
 /** pressure === 0.5 is the spec sentinel (mouse/finger/no-sensor pen): use a fixed width instead. */

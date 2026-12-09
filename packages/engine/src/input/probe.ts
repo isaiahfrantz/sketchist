@@ -115,3 +115,12 @@ export function diagnosePointer(e: PointerLike, env: EnvInfo): string[] {
   }
   return hints;
 }
+
+/** BUG-15 (round 3): engine probe samples carry RAW client coords; canvas-local
+ *  coords subtract the canvas rect. Extracted + unit-tested so the stylus-lab
+ *  "380 px sidebar jump" regression can never come back silently. */
+export function canvasLocalSample<T extends { x: number; y: number }>(
+  s: T, left: number, top: number,
+): T {
+  return { ...s, x: s.x - left, y: s.y - top };
+}

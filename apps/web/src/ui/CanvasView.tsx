@@ -92,6 +92,8 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
     let dpr = 1;
     let raf = 0;
     let running = true;
+    // BUG-07/PERF-02 e2e: count drawOnce invocations (idle-frame assertions)
+    let frames = 0;
 
     // per-surface last blit cache so we only putImageData dirty tiles
     const rasters = new Map<string, OffscreenCanvas>();
@@ -150,6 +152,7 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
     let lastCursorTool: string | null = null;
     function drawOnce() {
       if (!running) return;
+      frames++;
       const s = surface();
       // tool-icon cursor (§6.37c): swap only when the active tool changes
       if (s.page.tool.id !== lastCursorTool) {
@@ -1027,6 +1030,8 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
       editor, view, drawFrame: drawOnce, rasters, viewReset,
       /** flush persistence now (debounced saves otherwise) — e2e determinism */
       saveNow: () => editor.saveAll(),
+      /** BUG-07/PERF-02: drawOnce invocation counter (idle-frame assertions) */
+      frameCount: () => frames,
       exportPagePngBytes: (pageId?: string) => exportPagePngBytes(editor, pageId ?? editor.activePageId),
       exportBookCbzBytes: () => exportBookCbzBytes(editor),
       exportBookPdfBytes: (dpi?: number) => exportBookPdfBytes(editor, { dpi }),

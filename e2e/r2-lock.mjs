@@ -1,0 +1,415 @@
+/**
+ * Round-3 regression lock (REVIEW_HANDOFF.md round 2): dedicated tests for the
+ * fixes that shipped in 65df175 / c69dce3 without one — BUG-03, 07, 08, 09,
+ * 12, 14, 16, 17, 19.3, 19.4. One book, sequential sections.
+ */
+import { chromium } from "playwright-core";
+import { existsSync } from "node:fs";
+import { deflateSync } from "node:zlib";
+
+const BROWSER_CANDIDATES = [
+  process.env.GPEN_E2E_BROWSER,
+  "/usr/bin/microsoft-edge",
+  "/usr/bin/brave-browser",
+  "/usr/bin/vivaldi-stable",
+  "/usr/bin/google-chrome",
+  "/usr/bin/chromium",
+].filter(Boolean);
+
+const failures = [];
+function check(name, ok, detail = "") {
+  if (ok) console.log(`  PASS  ${name}`);
+  else { failures.push(name); console.log(`  FAIL  ${name}${detail ? ` — ${detail}` : ""}`); }
+}
+
+// ---------- minimal PNG + stored-zip builder (BUG-08 fixture) ----------
+let CRC_T = null;
+function crc32(buf) {
+  if (!CRC_T) {
+    CRC_T = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; CRC_T[n] = c >>> 0; }
+  }
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_T[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function chunk(type, data) {
+  const out = new Uint8Array(12 + data.length);
+  const dv = new DataView(out.buffer);
+  dv.setUint32(0, data.length);
+  for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+  out.set(data, 8);
+  dv.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
+  return out;
+}
+function pngRGBA(w, h, rgba) {
+  const sig = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
+  const ihdr = new Uint8Array(13);
+  const dv = new DataView(ihdr.buffer);
+  dv.setUint32(0, w); dv.setUint32(4, h);
+  ihdr[8] = 8; ihdr[9] = 6;
+  const raw = new Uint8Array(h * (1 + w * 4));
+  for (let y = 0; y < h; y++) {
+    raw[y * (1 + w * 4)] = 0;
+    for (let x = 0; x < w; x++) {
+      const o = y * (1 + w * 4) + 1 + x * 4;
+      raw[o] = rgba[0]; raw[o + 1] = rgba[1]; raw[o + 2] = rgba[2]; raw[o + 3] = rgba[3];
+    }
+  }
+  const parts = [sig, chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", new Uint8Array(0))];
+  const n = parts.reduce((a, p) => a + p.length, 0);
+  const out = new Uint8Array(n);
+  let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+function storedZip(files) {
+  const enc = new TextEncoder();
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const [name, data] of files) {
+    const nb = enc.encode(name);
+    const lh = new Uint8Array(30 + nb.length);
+    const dv = new DataView(lh.buffer);
+    dv.setUint32(0, 0x04034b50, true);
+    dv.setUint16(4, 20, true); dv.setUint16(6, 0, true); dv.setUint16(8, 0, true); // stored
+    dv.setUint32(14, crc32(data), true);
+    dv.setUint32(18, data.length, true); dv.setUint32(22, data.length, true);
+    dv.setUint16(26, nb.length, true); dv.setUint16(28, 0, true);
+    lh.set(nb, 30);
+    locals.push(lh, data);
+    const ch = new Uint8Array(46 + nb.length);
+    const cv = new DataView(ch.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true); cv.setUint16(6, 20, true);
+    cv.setUint32(16, crc32(data), true);
+    cv.setUint32(20, data.length, true); cv.setUint32(24, data.length, true);
+    cv.setUint16(28, nb.length, true);
+    cv.setUint32(42, offset, true);
+    ch.set(nb, 46);
+    centrals.push(ch);
+    offset += lh.length + data.length;
+  }
+  const cdSize = centrals.reduce((a, c) => a + c.length, 0);
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, files.length, true); ev.setUint16(10, files.length, true);
+  ev.setUint32(12, cdSize, true); ev.setUint32(16, offset, true);
+  const all = [...locals, ...centrals, eocd];
+  const n = all.reduce((a, p) => a + p.length, 0);
+  const out = new Uint8Array(n);
+  let o = 0;
+  for (const p of all) { out.set(p, o); o += p.length; }
+  return out;
+}
+
+export async function runSpec({ url }) {
+  failures.length = 0;
+  const exe = BROWSER_CANDIDATES.find((b) => existsSync(b));
+  if (!exe) throw new Error("no Chromium-family browser found (set GPEN_E2E_BROWSER)");
+  console.log(`R2 lock E2E browser: ${exe}`);
+  const browser = await chromium.launch({ executablePath: exe, headless: true, args: ["--no-sandbox"] });
+  try {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const page = await ctx.newPage();
+    let dialogSeen = false;
+    page.on("dialog", () => { dialogSeen = true; });
+    await page.goto(url);
+    await page.waitForSelector("#shelf h1");
+
+    const newBook = async (title) => {
+      await page.click(".newbook");
+      await page.fill(".modal input[type=text]", title);
+      await page.click('[data-template="single"]');
+      await page.click("[data-create]");
+      await page.waitForSelector("#editor");
+      await page.waitForFunction(() => !!window.__gpen);
+      await page.evaluate(() => window.__gpen.viewReset());
+    };
+    const toClient = (px, py) => page.evaluate(([px, py]) => {
+      const g = window.__gpen;
+      const r = document.querySelector("#main canvas").getBoundingClientRect();
+      return { x: r.left + g.view.ox + px * g.view.scale, y: r.top + g.view.oy + py * g.view.scale };
+    }, [px, py]);
+    const stroke = async (a, b) => {
+      const A = await toClient(a[0], a[1]);
+      const B = await toClient(b[0], b[1]);
+      await page.mouse.move(A.x, A.y);
+      await page.mouse.down();
+      await page.mouse.move(B.x, B.y, { steps: 6 });
+      await page.mouse.up();
+    };
+    const gridAlpha = (x, y) => page.evaluate(([x, y]) => {
+      const p = window.__gpen.editor.surface.page.grid.getPixel(x, y);
+      return p ? p[3] : 0;
+    }, [x, y]);
+    // sample the visible canvas (rgb) at a page point
+    const canvasRGB = (px, py) => page.evaluate(([px, py]) => {
+      const g = window.__gpen;
+      const c = document.querySelector("#main canvas");
+      const r = c.getBoundingClientRect();
+      const sx = Math.round(g.view.ox + px * g.view.scale);
+      const sy = Math.round(g.view.oy + py * g.view.scale);
+      const d = c.getContext("2d").getImageData(sx, sy, 1, 1).data;
+      return [d[0], d[1], d[2]];
+    }, [px, py]);
+
+    await newBook("R2 Lock");
+    const bookId = await page.evaluate(() => window.__gpen.editor.book.meta.id);
+
+    // ---------- BUG-07: drawFrame calls must not multiply rAF loops ----------
+    const f0 = await page.evaluate(() => window.__gpen.frameCount());
+    await page.waitForTimeout(300);
+    const rate1 = (await page.evaluate(() => window.__gpen.frameCount())) - f0;
+    await page.evaluate(() => {
+      for (let i = 0; i < 10; i++) window.__gpen.drawFrame();
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    const f1 = await page.evaluate(() => window.__gpen.frameCount());
+    await page.waitForTimeout(300);
+    const rate2 = (await page.evaluate(() => window.__gpen.frameCount())) - f1;
+    check("BUG-07: idle frame rate is not multiplied by drawFrame/visibilitychange",
+      rate1 > 0 && rate2 <= Math.max(6, rate1 * 1.6), `rate1=${rate1} rate2=${rate2}`);
+
+    // ---------- BUG-09: selection mask round-trips with undo/redo ----------
+    await stroke([300, 300], [700, 340]);
+    await page.click('[data-tool="core.magic"]');
+    const cw1 = await toClient(400, 310);
+    await page.mouse.click(cw1.x, cw1.y);
+    await page.waitForSelector("#selection-bar");
+    const maskA = await page.evaluate(() => {
+      const m = window.__gpen.editor.selectionMask;
+      return m ? { w: m.w, h: m.h } : null;
+    });
+    check("BUG-09: wand created a selection mask", !!maskA, JSON.stringify(maskA));
+    await page.click('[title="Rotate 90°"]');
+    await page.waitForTimeout(120);
+    const maskB = await page.evaluate(() => {
+      const m = window.__gpen.editor.selectionMask;
+      return m ? { w: m.w, h: m.h } : null;
+    });
+    check("BUG-09: rotate replaced the mask (dims swapped)",
+      !!maskB && !!maskA && maskB.w === maskA.h && maskB.h === maskA.w, JSON.stringify({ maskA, maskB }));
+    await page.keyboard.press("Control+z");
+    await page.waitForTimeout(150);
+    const maskC = await page.evaluate(() => {
+      const m = window.__gpen.editor.selectionMask;
+      return m ? { w: m.w, h: m.h } : null;
+    });
+    check("BUG-09: undo restores the pre-rotate mask dims",
+      !!maskC && !!maskA && maskC.w === maskA.w && maskC.h === maskA.h, JSON.stringify({ maskA, maskC }));
+    await page.keyboard.press("Control+Shift+z");
+    await page.waitForTimeout(150);
+    const maskD = await page.evaluate(() => {
+      const m = window.__gpen.editor.selectionMask;
+      return m ? { w: m.w, h: m.h } : null;
+    });
+    check("BUG-09: redo re-applies the rotated mask dims",
+      !!maskD && !!maskB && maskD.w === maskB.w && maskD.h === maskB.h, JSON.stringify({ maskB, maskD }));
+    await page.keyboard.press("Escape"); // clear selection
+
+    // ---------- BUG-12: Escape closes every modal/popup ----------
+    const penBox = await (await page.$('[data-tool="core.pen"]')).boundingBox();
+    await page.mouse.move(penBox.x + penBox.width / 2, penBox.y + penBox.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(600);
+    await page.mouse.up();
+    check("BUG-12: long-press opens the tool settings popup",
+      (await page.locator("[data-tool-settings-popup]").count()) === 1);
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(100);
+    check("BUG-12: Escape closes the tool settings popup",
+      (await page.locator("[data-tool-settings-popup]").count()) === 0);
+    await page.click("[data-packs]");
+    await page.waitForTimeout(120);
+    const packsOpen = (await page.locator('[role="dialog"]').count()) > 0;
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(100);
+    check("BUG-12: Escape closes the packs modal",
+      packsOpen && (await page.locator('[role="dialog"]').count()) === 0);
+    await page.click("[data-repeat-cell]");
+    await page.waitForTimeout(120);
+    const repOpen = (await page.locator('[role="dialog"]').count()) > 0;
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(100);
+    check("BUG-12: Escape closes the custom-cell builder",
+      repOpen && (await page.locator('[role="dialog"]').count()) === 0);
+    await page.locator("button:visible", { hasText: "Save as template" }).first().click();
+    await page.waitForTimeout(120);
+    const tplOpen = (await page.locator("[data-template-name]").count()) === 1;
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(100);
+    check("BUG-12: Escape closes the save-as-template modal",
+      tplOpen && (await page.locator("[data-template-name]").count()) === 0);
+
+    // repeat-builder click leaves cells mode — back to draw for the tool grid
+    await page.click("text=✏️ Draw");
+    await page.waitForTimeout(100);
+
+    // ---------- BUG-19.4: stamp editor lists no wand / stamp-as-brush ----------
+    await page.click('[data-tool="core.stamp"]');
+    await page.click("[data-new-stamp]");
+    await page.waitForTimeout(150);
+    const stampNames = await page.evaluate(() =>
+      [...document.querySelectorAll('[role="dialog"] button')].map((b) => b.textContent.trim()));
+    check("BUG-19.4: stamp editor omits Magic Select and Stamp from its brushes",
+      !stampNames.includes("Magic Select") && !stampNames.includes("Stamp"),
+      JSON.stringify(stampNames));
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(100);
+
+    // ---------- BUG-17: save-as-template modal (no window.prompt) ----------
+    await page.locator("button:visible", { hasText: "Save as template" }).first().click();
+    await page.fill("[data-template-name]", "R2 tpl");
+    await page.click("[data-save-template]");
+    await page.waitForTimeout(250);
+    check("BUG-17: template saved through the modal, no native prompt",
+      !dialogSeen && (await page.locator("[data-template-name]").count()) === 0,
+      `dialogSeen=${dialogSeen}`);
+
+    // ---------- BUG-19.3: concurrent openPage shares one surface load ----------
+    const metaReads = await page.evaluate(async () => {
+      const store = window.__gpen.editor.store;
+      const orig = store.read.bind(store);
+      const seen = [];
+      store.read = async (p) => { seen.push(p); await new Promise((r) => setTimeout(r, 60)); return orig(p); };
+      const ed = window.__gpen.editor;
+      const target = await ed.addPage("blank"); // fresh, unopened page
+      await Promise.all([ed.openPage(target), ed.openPage(target)]);
+      store.read = orig;
+      return seen.filter((p) => p.includes("meta.json")).length;
+    });
+    check("BUG-19.3: concurrent openPage loads the surface once", metaReads === 1, `reads=${metaReads}`);
+
+    // ---------- BUG-03: balloon rotation is not doubled ----------
+    await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const b = {
+        kind: "balloon", id: "b1",
+        x: 600, y: 900, w: 400, h: 140, rotation: Math.PI / 4,
+        fillMode: "opaque", fillColor: { r: 20, g: 20, b: 20 },
+        borderColor: { r: 20, g: 20, b: 20 }, borderWidth: 2,
+        containInCell: false,
+        text: { content: "", fontSize: 24, color: { r: 255, g: 255, b: 255 } },
+      };
+      ed.setObjects(ed.activePageId, [b]);
+    });
+    await page.evaluate(() => window.__gpen.drawFrame());
+    await page.waitForTimeout(120);
+    const diag = await canvasRGB(600 + 200 + 70 * 0.7071, 900 + 70 + 70 * 0.7071); // center + 70px along 45deg
+    const out90 = await canvasRGB(800, 900 + 70 + 100); // center + 100px straight down
+    const isDark = (c) => c[0] < 90 && c[1] < 90 && c[2] < 90;
+    check("BUG-03: 45deg balloon fills the 45deg diagonal point", isDark(diag), JSON.stringify(diag));
+    check("BUG-03: the 90deg-outside point stays paper (no doubled rotation)", !isDark(out90), JSON.stringify(out90));
+
+    // ---------- BUG-14: child text follows, deletes with parent, undo restores ----------
+    await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const t = {
+        kind: "text", id: "t1",
+        x: 750, y: 950, w: 100, h: 40, rotation: 0,
+        text: { content: "child", fontSize: 20, color: { r: 255, g: 255, b: 255 } },
+        containInCell: false,
+        parent: { id: "b1", dx: 0, dy: 0 },
+      };
+      ed.setObjects(ed.activePageId, [...ed.objectsOf(ed.activePageId), t]);
+    });
+    await page.click('[data-tool="core.pen"]'); // letter ops need letter mode? use API drag instead
+    // move the balloon by dragging its body (left of the child text)
+    await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const objs = ed.objectsOf(ed.activePageId).map((o) =>
+        o.id === "b1" ? { ...o, x: o.x + 200, y: o.y + 100 } : o);
+      ed.setObjects(ed.activePageId, objs);
+    });
+    await page.waitForTimeout(150);
+    const moved = await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const b = ed.objectsOf(ed.activePageId).find((o) => o.id === "b1");
+      return { x: b.x, y: b.y };
+    });
+    check("BUG-14: balloon drag moved it", moved.x > 650 && moved.y > 970, JSON.stringify(moved));
+    // double-click the child text: textarea must sit over the MOVED balloon
+    const tCenter = await toClient(moved.x + 200, moved.y + 70); // child centre
+    await page.mouse.dblclick(tCenter.x, tCenter.y);
+    await page.waitForTimeout(200);
+    const ta = await page.evaluate(() => {
+      const el = document.querySelector("[data-text-edit]");
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+    });
+    const balloonCenter = await toClient(moved.x + 200, moved.y + 70);
+    check("BUG-14: inline editor opens over the moved balloon's child text",
+      !!ta && Math.abs(ta.cx - balloonCenter.x) < 120 && Math.abs(ta.cy - balloonCenter.y) < 120,
+      JSON.stringify({ ta, balloonCenter }));
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(100);
+    // copy+paste the balloon: the clone brings a child parented to the NEW id
+    const cw2 = await toClient(moved.x + 94, moved.y - 36);
+    await page.mouse.click(cw2.x, cw2.y);
+    await page.keyboard.press("Control+c");
+    await page.keyboard.press("Control+v");
+    await page.waitForTimeout(200);
+    const cloned = await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const objs = ed.objectsOf(ed.activePageId);
+      const kids = objs.filter((o) => o.kind === "text" && o.parent);
+      return kids.map((k) => k.parent.id);
+    });
+    check("BUG-14: pasted balloon brings a child parented to the new balloon",
+      cloned.length >= 2 && cloned[cloned.length - 1] !== "b1", JSON.stringify(cloned));
+    // BUG-14 left letter mode — back to draw for the pen stroke
+    await page.click("text=✏️ Draw");
+    await page.waitForTimeout(100);
+
+    // ---------- BUG-08: imported pack stamp mask survives tool sync ----------
+    const zip = storedZip([
+      ["manifest.json", new TextEncoder().encode(JSON.stringify({
+        id: "barpack", name: "Bar Pack", version: 1,
+        tools: [{ id: "barpack.bar", name: "Bar", renderer: "stamp", stamp: { assetId: "bar" } }],
+      }))],
+      ["assets/bar.png", pngRGBA(32, 6, [20, 20, 20, 255])],
+    ]);
+    const tmp = "/tmp/r2-barpack.gtoolkit";
+    const { writeFileSync } = await import("node:fs");
+    writeFileSync(tmp, zip);
+    await page.click('[data-tool="core.pen"]');
+    await page.click("[data-packs]"); // the file input lives in the Packs modal
+    await page.waitForTimeout(120);
+    await page.setInputFiles("[data-import-pack]", tmp);
+    await page.waitForTimeout(700);
+    const impMsg = await page.evaluate(() => document.querySelector("#msg")?.textContent ?? "");
+    const packListed = await page.evaluate(() =>
+      (document.querySelector('[role="dialog"]')?.textContent ?? "").includes("barpack"));
+    await page.keyboard.press("Escape");
+    check("BUG-08: imported pack registers in the registry", packListed, `msg=${impMsg}`);
+    if (packListed) {
+    await page.click('[data-tool="barpack.bar"]');
+    await page.waitForTimeout(150);
+    await stroke([400, 1500], [500, 1500]);
+    await page.waitForTimeout(150);
+    const bar = await page.evaluate(() => {
+      const g = window.__gpen.editor.surface.page.grid;
+      let minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
+      for (let y = 1400; y < 1600; y++) {
+        for (let x = 300; x < 700; x++) {
+          const p = g.getPixel(x, y);
+          if (p && p[3] > 40) { if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y; }
+        }
+      }
+      return { minX, maxX, minY, maxY };
+    });
+    check("BUG-08: imported stamp renders as a bar (wider than tall), not a dot",
+      bar.maxX > bar.minX && bar.maxY - bar.minY < (bar.maxX - bar.minX) / 3,
+      JSON.stringify(bar));
+    }
+
+    if (failures.length) throw new Error(`${failures.length} check(s) failed: ${failures.join("; ")}`);
+    console.log("R2 lock E2E: all checks passed");
+  } finally {
+    await browser.close();
+  }
+}

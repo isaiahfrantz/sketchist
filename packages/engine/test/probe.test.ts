@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { canvasLocalSample } from "@gutterpen/engine";
 import {
   detectStylusCapabilities, expandCoalesced, predictedSamples,
   toSample, isPressureSentinel, diagnosePointer,
@@ -86,5 +87,17 @@ describe("diagnostics", () => {
   it("sentinel check is exact", () => {
     expect(isPressureSentinel(0.5)).toBe(true);
     expect(isPressureSentinel(0.5001)).toBe(false);
+  });
+});
+
+describe("BUG-15 canvas-local sample offset", () => {
+  it("subtracts the canvas rect (sidebar offset cannot regress)", () => {
+    const s = canvasLocalSample({ x: 480, y: 400, t: 1 }, 380, 12);
+    expect(s.x).toBe(100);
+    expect(s.y).toBe(388);
+    expect(s.t).toBe(1);
+  });
+  it("zero rect is identity", () => {
+    expect(canvasLocalSample({ x: 7, y: 9 }, 0, 0)).toEqual({ x: 7, y: 9 });
   });
 });
