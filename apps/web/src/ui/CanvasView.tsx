@@ -20,13 +20,13 @@ import {
 } from "@gutterpen/engine";
 import { PAGE_W, PAGE_H, type BookEditor } from "../lib/editor";
 import { view, setViewportSize, fitWidth, subscribeView, notifyView, viewReset } from "../lib/view";
-import { subscribeRotation } from "../lib/orientation";
+import { subscribeRotation, effectiveRotation } from "../lib/orientation";
 import { clipboard } from "../lib/clipboard";
 import { toolCursorCss } from "./toolCursors";
 import {
   drawFrame, hitTestCells, nearCellEdge, screenToPage, cellRotateHandlePos,
   hitTestTopObjects, resizeBalloonCorner, rotateBalloonTo,
-  syncTextParent,
+  syncTextParent, textWorldFrame,
 } from "../lib/compositor";
 import { exportPagePngBytes, exportBookCbzBytes, exportBookPdfBytes, exportBookWebtoonBytes } from "../lib/exporter";
 
@@ -148,7 +148,7 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
 
     let lastActiveDoc = "";
     let lastCursorTool: string | null = null;
-    function frame() {
+    function drawOnce() {
       if (!running) return;
       const s = surface();
       // tool-icon cursor (§6.37c): swap only when the active tool changes
@@ -220,13 +220,19 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
         cellGap: editor.cellGap,
         hairline: 1 / view.scale,
       });
-      raf = requestAnimationFrame(frame);
+    }
+
+    /** BUG-07: single loop owner — external callers (visibilitychange,
+     *  __gpen.drawFrame) draw one frame without scheduling a second loop. */
+    function loop() {
+      drawOnce();
+      raf = requestAnimationFrame(loop);
     }
 
     document.addEventListener("visibilitychange", onVis);
-    function onVis() { if (!document.hidden) frame(); }
+    function onVis() { if (!document.hidden) drawOnce(); }
 
-    raf = requestAnimationFrame(frame);
+    raf = requestAnimationFrame(loop);
 
     // ---------------- input ----------------
     const touches = new Map<number, { x: number; y: number }>();
@@ -234,14 +240,22 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
     let panStart: { x: number; y: number; ox: number; oy: number } | null = null;
     let pinch: { dist: number; scale: number; cx: number; cy: number } | null = null;
     let spaceDown = false;
-    const onKeyDown = (e: KeyboardEvent) => { if (e.code === "Space") spaceDown = true; };
+    // BUG-19: space must not pan while typing, and a window blur must not
+    // leave the pan lock stuck on
+    const isFormField = (t: EventTarget | null) => {
+      const el = t as HTMLElement | null;
+      return !!el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
+    };
+    const onKeyDown = (e: KeyboardEvent) => { if (e.code === "Space" && !isFormField(e.target)) spaceDown = true; };
     const onKeyUp = (e: KeyboardEvent) => { if (e.code === "Space") spaceDown = false; };
+    const onBlur = () => { spaceDown = false; };
     addEventListener("keydown", onKeyDown);
     addEventListener("keyup", onKeyUp);
+    addEventListener("blur", onBlur);
 
     function toSample(e: PointerEvent): StylusSample {
-      const rect = canvas.getBoundingClientRect();
-      const p = screenToPage(view, e.clientX - rect.left, e.clientY - rect.top);
+      const l = locOf(e.clientX, e.clientY);
+      const p = screenToPage(view, l.x, l.y);
       return {
         x: p.x, y: p.y, t: e.timeStamp, pressure: e.pressure,
         tiltX: e.tiltX, tiltY: e.tiltY,
@@ -250,8 +264,20 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
       };
     }
     function pagePoint(e: PointerEvent) {
+      const l = locOf(e.clientX, e.clientY);
+      return screenToPage(view, l.x, l.y);
+    }
+
+    /** BUG-01: canvas-local CSS coords for a client point. Under the 90°
+     *  `#root.rotated` transform getBoundingClientRect() returns the
+     *  axis-aligned viewport box while the canvas's local +X points down
+     *  (+clientY) and +Y points left (−clientX), origin at the rect's
+     *  top-right corner. Every pointer/wheel/pinch site routes through here. */
+    function locOf(cx: number, cy: number): { x: number; y: number } {
       const rect = canvas.getBoundingClientRect();
-      return screenToPage(view, e.clientX - rect.left, e.clientY - rect.top);
+      return effectiveRotation() === 90
+        ? { x: cy - rect.top, y: rect.right - cx }
+        : { x: cx - rect.left, y: cy - rect.top };
     }
 
     // --- cells-mode drag state ---
@@ -510,7 +536,8 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
     const onDown = (e: PointerEvent) => {
       try { canvas.setPointerCapture(e.pointerId); } catch { /* synthetic */ }
       if (e.pointerType === "touch") {
-        touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        const lT = locOf(e.clientX, e.clientY);
+        touches.set(e.pointerId, { x: lT.x, y: lT.y });
         const sel = selectedCellForGesture();
         if (touches.size === 2) {
           if (drawPointer !== null) { surface().page.endStroke(); drawPointer = null; }
@@ -554,7 +581,10 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
           const s = surface();
           const handled = s.kind === "page" && editor.mode === "cells"
             ? beginCellsInteraction(e, "none") : false;
-          if (!handled) panStart = { x: e.clientX, y: e.clientY, ox: view.ox, oy: view.oy };
+          if (!handled) {
+            const lP = locOf(e.clientX, e.clientY);
+            panStart = { x: lP.x, y: lP.y, ox: view.ox, oy: view.oy };
+          }
         }
         return; // fingers never draw
       }
@@ -573,11 +603,16 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
       // cells mode + selected cell: alt-drag pans the CELL VIEW (not the page)
       const selCell = selectedCellForGesture();
       if (e.button === 0 && e.altKey && selCell && !onKnob) {
-        cellPan = { cellId: selCell.id, x: e.clientX, y: e.clientY, orig: { ...selCell.transform }, ox0: view.ox, oy0: view.oy, s0: view.scale };
+        const lC = locOf(e.clientX, e.clientY);
+        cellPan = { cellId: selCell.id, x: lC.x, y: lC.y, orig: { ...selCell.transform }, ox0: view.ox, oy0: view.oy, s0: view.scale };
         return;
       }
       const wantPan = spaceDown || e.button === 1 || (e.button === 0 && e.altKey && !onKnob);
-      if (wantPan) { panStart = { x: e.clientX, y: e.clientY, ox: view.ox, oy: view.oy }; return; }
+      if (wantPan) {
+        const lP = locOf(e.clientX, e.clientY);
+        panStart = { x: lP.x, y: lP.y, ox: view.ox, oy: view.oy };
+        return;
+      }
 
       // magic select tool (§6.37): the click turns the topmost shape under the
       // pointer into the selection perimeter — it never paints
@@ -655,7 +690,8 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
       const s = surface();
       const cell = editor.cellsOf(s.pageId).find((c) => c.id === cellPan!.cellId);
       if (!cell) return;
-      const d = { x: (e.clientX - cellPan.x) / view.scale, y: (e.clientY - cellPan.y) / view.scale };
+      const lP = locOf(e.clientX, e.clientY);
+      const d = { x: (lP.x - cellPan.x) / view.scale, y: (lP.y - cellPan.y) / view.scale };
       const next = panCellFrom(cell, cellPan.orig, d);
       setCellTransform(cellPan.cellId, next);
       keepOutlineFixed(cellPan.orig, next, cellPan.ox0, cellPan.oy0, cellPan.s0);
@@ -683,7 +719,8 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
     const onMove = (e: PointerEvent) => {
       if (e.pointerType === "touch") {
         if (!touches.has(e.pointerId)) return;
-        touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        const lM = locOf(e.clientX, e.clientY);
+        touches.set(e.pointerId, { x: lM.x, y: lM.y });
         // a bubble drag in flight applies to touch moves too (§6.38h)
         if (touches.size === 1 && objDrag) { applyObjDrag(e); return; }
         // a cell drag in flight applies to touch moves too (the designer
@@ -691,8 +728,9 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
         if (touches.size === 1 && cellDrag) { applyCellDrag(e); return; }
         if (touches.size === 1 && cellPan) { applyCellPan(e); return; }
         if (touches.size === 1 && panStart) {
-          view.ox = panStart.ox + (e.clientX - panStart.x);
-          view.oy = panStart.oy + (e.clientY - panStart.y);
+          const lP = locOf(e.clientX, e.clientY);
+          view.ox = panStart.ox + (lP.x - panStart.x);
+          view.oy = panStart.oy + (lP.y - panStart.y);
           return;
         }
         if (touches.size === 2 && cellPinch) { applyCellPinch(); return; }
@@ -715,8 +753,9 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
       }
       if (cellPan) { applyCellPan(e); return; }
       if (panStart) {
-        view.ox = panStart.ox + (e.clientX - panStart.x);
-        view.oy = panStart.oy + (e.clientY - panStart.y);
+        const lP = locOf(e.clientX, e.clientY);
+        view.ox = panStart.ox + (lP.x - panStart.x);
+        view.oy = panStart.oy + (lP.y - panStart.y);
         return;
       }
       const s = surface();
@@ -861,11 +900,11 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
       const dist = Math.hypot(a.x - b.x, a.y - b.y);
       const cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
       const ns = Math.max(0.05, Math.min(8, (pinch.scale * dist) / pinch.dist));
-      const rect = canvas.getBoundingClientRect();
-      const wx = (cx - rect.left - view.ox) / view.scale, wy = (cy - rect.top - view.oy) / view.scale;
+      // touches are canvas-local (BUG-01) — no rect subtraction
+      const wx = (cx - view.ox) / view.scale, wy = (cy - view.oy) / view.scale;
       view.scale = ns;
-      view.ox = cx - rect.left - wx * ns;
-      view.oy = cy - rect.top - wy * ns;
+      view.ox = cx - wx * ns;
+      view.oy = cy - wy * ns;
     }
 
     const onUp = (e: PointerEvent) => {
@@ -918,8 +957,8 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
     const onDblClick = async (e: MouseEvent) => {
       const s = surface();
       if (s.kind !== "page") return;
-      const rect = canvas.getBoundingClientRect();
-      const p = screenToPage(view, e.clientX - rect.left, e.clientY - rect.top);
+      const lD = locOf(e.clientX, e.clientY);
+      const p = screenToPage(view, lD.x, lD.y);
       if (editor.mode === "letter") {
         const hit = hitTestTopObjects(editor.objectsOf(s.pageId), editor.selectedObjectId, p, view.scale);
         if (hit && hit.part === "body") {
@@ -939,10 +978,18 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
     function openTextEdit(id: string) {
       const o = editor.objectsOf(surface().pageId).find((x) => x.id === id);
       if (!o) return;
+      // BUG-14: a parented text's o.x/o.y are stale — place the textarea at
+      // its world frame (the bubble's rotated frame), not the raw coords
+      const objs = editor.objectsOf(surface().pageId);
+      const par = o.kind === "text" && o.parent ? objs.find((x) => x.id === o.parent!.id) : undefined;
+      const fr = o.kind === "text" && o.parent && par?.kind === "balloon"
+        ? textWorldFrame(o, par) : null;
+      const wx = fr ? fr.x - o.w / 2 : o.x;
+      const wy = fr ? fr.y - o.h / 2 : o.y;
       setTextEdit({
         id, value: o.text.content,
-        left: view.ox + o.x * view.scale,
-        top: view.oy + o.y * view.scale,
+        left: view.ox + wx * view.scale,
+        top: view.oy + wy * view.scale,
         width: Math.max(140, o.w * view.scale),
       });
     }
@@ -963,12 +1010,12 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
         return;
       }
       const ns = Math.max(0.05, Math.min(8, view.scale * factor));
-      const rect = canvas.getBoundingClientRect();
-      const wx = (e.clientX - rect.left - view.ox) / view.scale;
-      const wy = (e.clientY - rect.top - view.oy) / view.scale;
+      const lW = locOf(e.clientX, e.clientY);
+      const wx = (lW.x - view.ox) / view.scale;
+      const wy = (lW.y - view.oy) / view.scale;
       view.scale = ns;
-      view.ox = e.clientX - rect.left - wx * ns;
-      view.oy = e.clientY - rect.top - wy * ns;
+      view.ox = lW.x - wx * ns;
+      view.oy = lW.y - wy * ns;
       notifyView();
     };
 
@@ -980,7 +1027,7 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
 
     // expose for E2E (documented in dev quickstart)
     (window as any).__gpen = {
-      editor, view, drawFrame: frame, rasters, viewReset,
+      editor, view, drawFrame: drawOnce, rasters, viewReset,
       /** flush persistence now (debounced saves otherwise) — e2e determinism */
       saveNow: () => editor.saveAll(),
       exportPagePngBytes: (pageId?: string) => exportPagePngBytes(editor, pageId ?? editor.activePageId),
@@ -1011,6 +1058,7 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
       document.removeEventListener("visibilitychange", onVis);
       removeEventListener("keydown", onKeyDown);
       removeEventListener("keyup", onKeyUp);
+      removeEventListener("blur", onBlur);
       canvas.removeEventListener("pointerdown", onDown);
       canvas.removeEventListener("pointermove", onMove);
       for (const up of ["pointerup", "pointercancel"] as const) canvas.removeEventListener(up, onUp);

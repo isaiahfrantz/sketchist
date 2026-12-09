@@ -31,10 +31,12 @@ async function rasterForDoc(ed: BookEditor, docId: string): Promise<OffscreenCan
 /** Everything paintPage needs for one page (raster + cells + cell canvases). */
 async function pageRasterParts(ed: BookEditor, pageId: string) {
   const cells = ed.cellsOf(pageId);
-  const cellLayers: { cell: Cell; raster: OffscreenCanvas }[] = [];
+  const cellLayers: { cell: Cell; raster: OffscreenCanvas | null }[] = [];
   for (const c of cells) {
+    // BUG-05: keep every cell (null raster when never drawn in) so front
+    // cells without canvas ink still clip/gap-line the cells behind them
     const raster = await rasterForDoc(ed, cellDocId(ed.book.meta.id, pageId, c.id));
-    if (raster) cellLayers.push({ cell: c, raster });
+    cellLayers.push({ cell: c, raster });
   }
   return {
     pageRaster: await rasterForDoc(ed, pageDocId(ed.book.meta.id, pageId)),
@@ -124,7 +126,9 @@ export function downloadBytes(bytes: Uint8Array, name: string, mime: string): vo
   a.href = URL.createObjectURL(blob);
   a.download = name;
   a.click();
-  URL.revokeObjectURL(a.href);
+  // BUG-17: Safari/Firefox start the blob navigation asynchronously — an
+  // immediate revoke races it and can abort or zero the download
+  setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
 }
 
 /** Webtoon vertical-strip export (DESIGN §6.15): pages stacked, scroll-ready. */

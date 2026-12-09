@@ -216,9 +216,12 @@ export class BookEditor {
     const id = newPageId();
     this.book.pages[id] = JSON.parse(JSON.stringify({ ...src, id }));
     // fresh ids so cell canvases don't alias the source page's
-    const cells = this.book.pages[id].cells.map((c) => ({
-      ...c, id: newCellId(), canvasDocId: c.id + "-canvas",
-    }));
+    const cells = this.book.pages[id].cells.map((c) => {
+      // BUG-19: fresh canvas doc ids too — the old code aliased the source
+      // page's cell canvases
+      const newId = newCellId();
+      return { ...c, id: newId, canvasDocId: `${newId}-canvas` };
+    });
     this.book.pages[id].cells = cells;
     const i = this.book.pageOrder.indexOf(pageId);
     this.book.pageOrder.splice(i + 1, 0, id);

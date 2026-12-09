@@ -55,6 +55,14 @@ function toCanvas(e: PointerLike) {
   return { x: (e.clientX - r.left) * dpr, y: (e.clientY - r.top) * dpr };
 }
 
+/** BUG-15: the engine probe's samples carry raw client coords — subtract the
+ *  canvas rect here so strokes don't jump by the sidebar width on first move. */
+function toSampleLocal(e: PointerLike) {
+  const s = toSample(e);
+  const r = mainC.getBoundingClientRect();
+  return { ...s, x: s.x - r.left, y: s.y - r.top };
+}
+
 /** pressure === 0.5 is the spec sentinel (mouse/finger/no-sensor pen): use a fixed width instead. */
 function effPressure(pressure: number): number {
   return isPressureSentinel(pressure) || pressure <= 0 ? 0.6 : pressure;
@@ -91,7 +99,7 @@ function handleMove(e: PointerEvent, isRaw: boolean) {
 
   const smoothAmt = 1 - Number(optSmooth.value);
   for (const raw of raws) {
-    const s = toSample(raw);
+    const s = toSampleLocal(raw);
     st.smooth.x += (s.x - st.smooth.x) * smoothAmt;
     st.smooth.y += (s.y - st.smooth.y) * smoothAmt;
     const p = { x: st.smooth.x * dpr, y: st.smooth.y * dpr };
@@ -146,7 +154,7 @@ mainC.addEventListener("pointerdown", (e) => {
   e.preventDefault();
   try { mainC.setPointerCapture(e.pointerId); } catch { /* synthetic events or already captured */ }
   const pe = e as unknown as PointerLike;
-  const s0 = toSample(pe);
+  const s0 = toSampleLocal(pe);
   const c = toCanvas(pe);
   const rec: StrokeRec = { pointerId: e.pointerId, pointerType: s0.pointerType, samples: [s0], pMin: s0.pressure, pMax: s0.pressure };
   active.set(e.pointerId, { last: c, smooth: { x: c.x / dpr, y: c.y / dpr }, rec });

@@ -81,6 +81,9 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
     const before = editor.snapshotScene(pageId);
     const copy = makeCell(newCellId(), JSON.parse(JSON.stringify(src.shape)) as CellShape, {
       transform: { ...src.transform, x: src.transform.x + 24, y: src.transform.y + 24 },
+      // BUG-19: duplicates keep their border + clip semantics
+      border: JSON.parse(JSON.stringify(src.border)),
+      clipOverlying: src.clipOverlying,
     });
     editor.setCells(pageId, [...editor.cellsOf(pageId), copy]);
     editor.selectedCellId = copy.id;
@@ -313,10 +316,12 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
     const spec = registry.get(tool);
     if (!spec) return;
     editor.surface.page.useTool(applyOverrides(spec));
+    // BUG-08: resolve through the pack assets too — the old userStampId-only
+    // lookup wiped imported pack masks back to the dot fallback
     editor.surface.page.setStampMask(
-      spec.renderer === "stamp" && userStampId ? stampMasks.current.get(userStampId) ?? null : null);
+      spec.renderer === "stamp" ? resolveStampMask(spec) : null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editor, tool, userStampId, userStamps, version, toolOverrides]);
+  }, [editor, tool, userStampId, userStamps, version, toolOverrides, packsVersion]);
 
   function pickTool(id: string) {
     const spec = applyOverrides(registry.require(id));
@@ -394,8 +399,12 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
 
   async function removeSelectedObject() {
     if (s.kind !== "page" || !editor.selectedObjectId) return;
+    const selId = editor.selectedObjectId;
     const before = editor.snapshotScene(s.pageId);
-    editor.setObjects(s.pageId, editor.objectsOf(s.pageId).filter((o) => o.id !== editor.selectedObjectId));
+    // BUG-14 / §6.38i: child text dies with its bubble (text is a child of
+    // the bubble — deleting the parent deletes the children)
+    editor.setObjects(s.pageId, editor.objectsOf(s.pageId)
+      .filter((o) => o.id !== selId && !(o.kind === "text" && o.parent?.id === selId)));
     editor.commitVector(s.pageId, "objects", before,
       { cells: editor.cellsOf(s.pageId), objects: editor.objectsOf(s.pageId) });
     editor.selectedObjectId = null;
@@ -440,10 +449,18 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
     if (editor.mode === "letter" && editor.selectedObjectId) {
       const o = editor.objectsOf(editor.activePageId).find((x) => x.id === editor.selectedObjectId);
       if (!o) return;
-      clipboard.set({ kind: "objects", objects: [JSON.parse(JSON.stringify(o))] });
+      const kids = editor.objectsOf(editor.activePageId)
+        .filter((x) => x.kind === "text" && x.parent?.id === o.id);
+      clipboard.set({
+        kind: "objects",
+        objects: [JSON.parse(JSON.stringify(o)), ...kids.map((k) => JSON.parse(JSON.stringify(k)))],
+      });
       if (cut) {
-        editor.setObjects(editor.activePageId,
-          editor.objectsOf(editor.activePageId).filter((x) => x.id !== o.id));
+        const beforeCut = editor.snapshotScene(editor.activePageId);
+        editor.setObjects(editor.activePageId, editor.objectsOf(editor.activePageId)
+          .filter((x) => x.id !== o.id && !(x.kind === "text" && x.parent?.id === o.id)));
+        editor.commitVector(editor.activePageId, "cut", beforeCut,
+          { cells: editor.cellsOf(editor.activePageId), objects: editor.objectsOf(editor.activePageId) });
         editor.selectedObjectId = null;
         void editor.saveBook();
         bump();
@@ -560,7 +577,11 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
             <h2>Apply template to this page</h2>
             <TemplatePickerGrid selected="" onSelect={(id) => void applyTemplate(id)} />
             <UserTemplateList editor={editor} onPick={(tpl) => {
+              const beforeTpl = editor.snapshotScene(s.pageId);
               editor.setCells(s.pageId, JSON.parse(JSON.stringify(tpl.cells)) as Cell[]);
+              editor.commitVector(s.pageId, "template", beforeTpl,
+                { cells: editor.cellsOf(s.pageId), objects: editor.objectsOf(s.pageId) });
+              editor.selectedCellId = null;
               void editor.saveBook();
               setShowTemplates(false);
               bump();

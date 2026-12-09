@@ -77,7 +77,7 @@ export function paintPage(ctx: AnyCtx, opts: {
   pageW: number; pageH: number;
   raster: OffscreenCanvas | null;       // active surface's composited raster (null until first blit)
   cells: Cell[];
-  cellLayers?: { cell: Cell; raster: OffscreenCanvas }[];
+  cellLayers?: { cell: Cell; raster: OffscreenCanvas | null }[];
   topObjects?: TopObject[];
   /** clip page paint to the union of cells (page view/export); false = cell-canvas editing */
   clipPaint?: boolean;
@@ -119,9 +119,14 @@ export function paintPage(ctx: AnyCtx, opts: {
   // clipped cell; its border draws inside the same clip so back-cell borders
   // don't bleed into the front cell's gap.
   const gap = opts.cellGap ?? 0;
-  const layers = opts.cellLayers ?? [];
-  layers.forEach(({ cell, raster }, i) => {
-    const fronts = layers.slice(i + 1);
+  // BUG-05: iterate the page's cells in z-order with an optional raster per
+  // cell — a front cell without a cell-canvas raster (never drawn in) still
+  // clips the cells behind it and still gets its border in true z-order
+  // (the exporter used to drop such cells from `cellLayers`, so behind art
+  // bled under them with no clip and no gap line).
+  const rasters = new Map((opts.cellLayers ?? []).map((l) => [l.cell.id, l.raster]));
+  cells.forEach((cell, i) => {
+    const fronts = cells.slice(i + 1);
     const t = cell.transform;
     const cos = Math.cos(t.rotation), sin = Math.sin(t.rotation);
     const sc = t.scale;
@@ -129,19 +134,22 @@ export function paintPage(ctx: AnyCtx, opts: {
     for (const f of fronts) {
       const hole = new Path2D();
       hole.rect(-pageW, -pageH, pageW * 3, pageH * 3);
-      addPolyToPath2D(hole, offsetPolygon(shapePolygon(f.cell.shape), gap));
+      addPolyToPath2D(hole, offsetPolygon(shapePolygon(f.shape), gap));
       ctx.clip(hole, "evenodd");
     }
     pathFromPoly(ctx, shapePolygon(cell.shape));
     ctx.clip();
-    ctx.save();
-    ctx.transform(
-      sc * cos, sc * sin, -sc * sin, sc * cos,
-      -(sc * cos) * t.x + (sc * sin) * t.y,
-      -(sc * sin) * t.x - (sc * cos) * t.y,
-    );
-    ctx.drawImage(raster, 0, 0);
-    ctx.restore(); // page space again, clips still active
+    const raster = rasters.get(cell.id);
+    if (raster) {
+      ctx.save();
+      ctx.transform(
+        sc * cos, sc * sin, -sc * sin, sc * cos,
+        -(sc * cos) * t.x + (sc * sin) * t.y,
+        -(sc * sin) * t.x - (sc * cos) * t.y,
+      );
+      ctx.drawImage(raster, 0, 0);
+      ctx.restore(); // page space again, clips still active
+    }
     if (opts.borders !== false) drawCellBorder(ctx, cell);
     if (fronts.length) {
       // gap line (§6.38g): the BEHIND cell draws the separation line parallel
@@ -156,7 +164,7 @@ export function paintPage(ctx: AnyCtx, opts: {
           ctx.lineJoin = "round";
           // centred half a width outside the clip hole, so the line sits just
           // outside the gap band at the behind cell's full border width
-          pathFromPoly(ctx, offsetPolygon(shapePolygon(f.cell.shape), gap + cell.border.width / 2));
+          pathFromPoly(ctx, offsetPolygon(shapePolygon(f.shape), gap + cell.border.width / 2));
           ctx.stroke();
           ctx.restore();
         }
@@ -164,12 +172,6 @@ export function paintPage(ctx: AnyCtx, opts: {
     }
     ctx.restore();
   });
-  // cells without a composited layer (e.g. exporter skips never-inked cells)
-  // still get their border, as before the gap feature
-  if (opts.borders !== false) {
-    const layered = new Set(layers.map((l) => l.cell.id));
-    for (const c of cells) if (!layered.has(c.id)) drawCellBorder(ctx, c);
-  }
 
   // topmost lettering layer (balloons/text) — over cells, under nothing
   const topObjs = opts.topObjects ?? [];
@@ -180,9 +182,18 @@ export function paintPage(ctx: AnyCtx, opts: {
       const par = o.parent ? topObjs.find((x) => x.id === o.parent!.id) : undefined;
       if (o.parent && par?.kind === "balloon") {
         const fr = textWorldFrame(o, par);
+        // BUG-03: the contain-in-cell clip must be built in PAGE space at the
+        // world frame — drawTextObject's own clip would test the translated
+        // local origin — so clip here and disable the inner one
+        ctx.save();
+        if (o.containInCell) {
+          const c = cells.find((cell) => pointInShape({ x: fr.x, y: fr.y }, cell.shape));
+          if (c) { pathFromPoly(ctx, shapePolygon(c.shape)); ctx.clip(); }
+        }
         ctx.save();
         ctx.translate(fr.x, fr.y);
-        drawTextObject(ctx, { ...o, x: -o.w / 2, y: -o.h / 2, rotation: par.rotation }, cells);
+        drawTextObject(ctx, { ...o, x: -o.w / 2, y: -o.h / 2, rotation: par.rotation, containInCell: false }, cells);
+        ctx.restore();
         ctx.restore();
       } else drawTextObject(ctx, o, cells);
     }
@@ -237,7 +248,7 @@ export function drawFrame(opts: {
   selectedCellId: string | null;
   designVertex?: { cellId: string; index: number } | null;
   /** page mode: each cell's own canvas raster, composited transformed+clipped (DESIGN §3.1) */
-  cellLayers?: { cell: Cell; raster: OffscreenCanvas }[];
+  cellLayers?: { cell: Cell; raster: OffscreenCanvas | null }[];
   /** topmost lettering layer (balloons/text), drawn over everything (DESIGN §3.2) */
   topObjects?: TopObject[];
   selectedObjectId?: string | null;
@@ -500,20 +511,17 @@ function clipToCenterCell(ctx: AnyCtx, o: { x: number; y: number; w: number; h: 
 
 function drawBalloon(ctx: AnyCtx, b: BalloonObject, cells: Cell[]): void {
   ctx.save();
-  const clipped = clipToCenterCell(ctx, b, cells);
-  // rotate about the box center; everything below draws in the unrotated frame
+  clipToCenterCell(ctx, b, cells);
+  // BUG-03: tail + body draw in PAGE space — balloonPolygon/tailPolylines
+  // apply b.rotation themselves (the old code rotated ctx on top of that,
+  // drawing body/tail at 2× rotation). Only the lettering draws in the
+  // rotated frame. One save/restore pair wraps the whole function (the old
+  // extra `if (clipped) restore()` popped the caller's state).
   const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
-  ctx.translate(cx, cy);
-  ctx.rotate(b.rotation);
-  ctx.translate(-cx, -cy);
 
   // tail first (so the body edge covers its base)
   if (b.tail) {
-    // anchor lives in page space -> local frame (inverse rotation)
-    const cos = Math.cos(-b.rotation), sin = Math.sin(-b.rotation);
-    const dx = b.tail.anchor.x - cx, dy = b.tail.anchor.y - cy;
-    const localTail = { ...b.tail, anchor: { x: cx + dx * cos - dy * sin, y: cx * 0 + cy + dx * sin + dy * cos } };
-    for (const poly of tailPolylines(b, localTail)) {
+    for (const poly of tailPolylines(b, b.tail)) {
       pathFromPoly(ctx, poly);
       if (b.fillMode === "opaque") { ctx.fillStyle = rgb(b.fillColor); ctx.fill(); }
       ctx.strokeStyle = rgb(b.borderColor);
@@ -528,11 +536,15 @@ function drawBalloon(ctx: AnyCtx, b: BalloonObject, cells: Cell[]): void {
   ctx.strokeStyle = rgb(b.borderColor);
   ctx.lineWidth = b.borderWidth;
   ctx.stroke();
-  // lettering in an inner box
+  // lettering in an inner box, rotated with the bubble
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(b.rotation);
+  ctx.translate(-cx, -cy);
   const iw = b.w * 0.84, ih = b.h * 0.78;
   drawLetteringInBox(ctx, b.text, { x: cx - iw / 2, y: cy - ih / 2, w: iw, h: ih });
   ctx.restore();
-  if (clipped) ctx.restore();
+  ctx.restore(); // pops save(1) — which also removes the contain-in-cell clip
 }
 
 function drawTextObject(ctx: AnyCtx, o: TextObject, cells: Cell[]): void {
