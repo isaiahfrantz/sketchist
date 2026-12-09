@@ -211,10 +211,24 @@ export async function runSpec({ url }) {
       afterResize.kind === "rect"
       && Math.abs(afterResize.x1 - 1000) < 2 && Math.abs(afterResize.y1 - 700) < 2,
       JSON.stringify(afterResize));
-    // (b) the orange shape-rotate handle (beyond the top-right corner) turns
-    // the shape about its centre: rect (500,300)-(1000,700) → 4 freehand corners
-    const handle = await page.evaluate(() => window.__gpen.cellShapeRotateHandlePos("cell-t"));
-    await dragPen([[handle.x, handle.y], [750, 200]], true);
+    // (b) the multi-use knob (§6.38f): drag radially outward = grow. After
+    // the corner resize cell-t is (500,300)-(1000,700), centre (750,500),
+    // knob 102.86px above → pulling it up 100px scales by 402.86/302.86
+    const kb2 = await page.evaluate(() => window.__gpen.cellRotateHandle("cell-t"));
+    await dragPen([[kb2.x, kb2.y], [kb2.x, kb2.y - 100]], false);
+    await page.waitForTimeout(150);
+    const grown = await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const c = ed.cellsOf(ed.activePageId).find((x) => x.id === "cell-t");
+      return { kind: c.shape.kind, x1: c.shape.points[1].x, y1: c.shape.points[1].y };
+    });
+    check("the knob dragged outward grows the cell",
+      grown.kind === "rect" && Math.abs(grown.x1 - 1082.5) < 4 && Math.abs(grown.y1 - 766) < 4,
+      JSON.stringify(grown));
+    // (c) the knob dragged sideways rotates the shape (rect → freehand
+    // corners, centroid pinned to the pivot)
+    const kb = await page.evaluate(() => window.__gpen.cellRotateHandle("cell-t"));
+    await dragPen([[kb.x, kb.y], [kb.x - 200, kb.y]], false);
     await page.waitForTimeout(150);
     const rot = await page.evaluate(() => {
       const ed = window.__gpen.editor;
@@ -226,10 +240,96 @@ export async function runSpec({ url }) {
         cy: ys.reduce((a, v) => a + v, 0) / ys.length,
       };
     });
-    check("the orange handle rotates the cell shape about its centre",
+    check("the knob dragged sideways rotates the shape about its centre",
       rot.kind === "freehand" && rot.n === 4
       && Math.abs(rot.cx - 750) < 3 && Math.abs(rot.cy - 500) < 3,
       JSON.stringify(rot));
+    // (d) seed a segment template for the popup's library
+    await page.evaluate(() => window.__gpen.saveTemplate({
+      id: "ctpl-e2e", name: "E2E zigzag",
+      spec: { kind: "rect", segment: [{ x: 0, y: 0 }, { x: 20, y: 10 }, { x: 40, y: 0 }], repeats: 3, w: 200, h: 100 },
+      createdAt: new Date().toISOString(),
+    }));
+    // (e) long-press the knob (450ms, no movement) opens the outline popup
+    const knobPress = async () => {
+      const kp = await page.evaluate(() => window.__gpen.cellRotateHandle("cell-t"));
+      const dispatch = (type, buttons) => page.evaluate(([x, y, btns, type]) => {
+        const canvas = document.getElementById("view");
+        const rect = canvas.getBoundingClientRect();
+        canvas.dispatchEvent(new PointerEvent(type, {
+          pointerId: 17, pointerType: "pen", isPrimary: true, button: 0,
+          buttons: btns, pressure: btns ? 0.6 : 0,
+          clientX: rect.left + 20 + 0.35 * x, clientY: rect.top + 20 + 0.35 * y,
+          bubbles: true, cancelable: true,
+        }));
+      }, [kp.x, kp.y, buttons, type]);
+      await dispatch("pointerdown", 1);
+      await page.waitForTimeout(650); // the 450ms long-press fires → popup
+      await dispatch("pointerup", 0);
+      await page.waitForTimeout(250);
+    };
+    await knobPress();
+    check("long-press on the knob opens the cell-outline popup",
+      (await page.locator("[data-cell-outline-popup]").count()) === 1);
+    // (f) thickness / pattern / texture land on the cell border
+    await page.fill("[data-outline-width]", "12");
+    await page.selectOption("[data-outline-style]", "dashed");
+    await page.selectOption("[data-outline-texture]", "textured");
+    await page.waitForTimeout(150);
+    const bord = await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const c = ed.cellsOf(ed.activePageId).find((x) => x.id === "cell-t");
+      return { width: c.border.width, style: c.border.style, texture: c.border.texture === true };
+    });
+    check("the outline popup sets thickness, pattern and texture",
+      bord.width === 12 && bord.style === "dashed" && bord.texture, JSON.stringify(bord));
+    // (g) applying a saved segment template replaces the outline (4-edge
+    // tiling: 4 sides × 3 repeats × 48 samples)
+    await page.selectOption("[data-outline-template]", "ctpl-e2e");
+    await page.click("[data-outline-apply]");
+    await page.waitForTimeout(250);
+    const tplShape = await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const c = ed.cellsOf(ed.activePageId).find((x) => x.id === "cell-t");
+      return { kind: c.shape.kind, n: c.shape.points.length };
+    });
+    check("applying a segment template replaces the cell outline",
+      tplShape.kind === "freehand" && tplShape.n === 4 * 3 * 48, JSON.stringify(tplShape));
+    // (h) "Draw new…" opens the builder in replace mode; Create fits the
+    // sketched segment over the cell's existing box
+    await knobPress();
+    await page.click("[data-outline-draw]");
+    await page.waitForSelector("[data-segment-canvas]");
+    const segBox = await (await page.$("[data-segment-canvas]")).boundingBox();
+    await page.mouse.move(segBox.x + 10, segBox.y + 30);
+    await page.mouse.down();
+    await page.mouse.move(segBox.x + 200, segBox.y + 90);
+    await page.mouse.up();
+    const preBbox = await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const c = ed.cellsOf(ed.activePageId).find((x) => x.id === "cell-t");
+      const xs = c.shape.points.map((p) => p.x), ys = c.shape.points.map((p) => p.y);
+      return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+    });
+    await page.click("[data-create-cell]");
+    await page.waitForSelector("[data-segment-canvas]", { state: "detached" });
+    await page.waitForTimeout(250);
+    const drew = await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const cells = ed.cellsOf(ed.activePageId);
+      const c = cells.find((x) => x.id === "cell-t");
+      const xs = c.shape.points.map((p) => p.x), ys = c.shape.points.map((p) => p.y);
+      return {
+        count: cells.length, kind: c.shape.kind,
+        x0: Math.min(...xs), y0: Math.min(...ys),
+        x1: Math.max(...xs), y1: Math.max(...ys),
+      };
+    });
+    check("Draw new… replaces the cell outline in place, fitted to its box",
+      drew.count === 1 && drew.kind === "freehand"
+      && Math.abs(drew.x0 - preBbox.x0) < 3 && Math.abs(drew.y0 - preBbox.y0) < 3
+      && Math.abs(drew.x1 - preBbox.x1) < 3 && Math.abs(drew.y1 - preBbox.y1) < 3,
+      JSON.stringify({ drew, preBbox }));
 
     // ---------- 5. gap line: offset outline stroked on the behind cell ----------
     await page.evaluate(() => {

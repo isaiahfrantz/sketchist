@@ -18,6 +18,8 @@ export interface CellBorder {
   color: { r: number; g: number; b: number };
   /** calligraphy nib angle, radians */
   nibAngle?: number;
+  /** rough "textured" stroke: deterministic perpendicular jitter (§6.38f) */
+  texture?: boolean;
 }
 
 export interface CellTransform {

@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   buildRepeatCell, newCellId, makeCell, clampShapeToBox, pageContentBounds,
+  shapeBounds, fitShapeToBox,
   CellTemplateStore, type CellTemplate, type Pt, type RepeatCellKind, type RepeatCellSpec,
 } from "@gutterpen/engine";
 import { PAGE_W, PAGE_H, type BookEditor } from "../lib/editor";
@@ -19,10 +20,13 @@ const KINDS: { id: RepeatCellKind; label: string }[] = [
   { id: "polygon", label: "⬡ Polygon" },
 ];
 
-export function RepeatCellBuilder({ editor, onClose, onCreated }: {
+export function RepeatCellBuilder({ editor, onClose, onCreated, replaceCellId = null }: {
   editor: BookEditor;
   onClose(): void;
   onCreated(): void;
+  /** §6.38f: when set, Create replaces this cell's outline instead of adding
+   *  a new cell (the cell-outline popup's "Draw new…" flow) */
+  replaceCellId?: string | null;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   // §6.34: a normal sketch area — every stroke is independent; the segment
@@ -127,18 +131,29 @@ export function RepeatCellBuilder({ editor, onClose, onCreated }: {
     if (!shape) return;
     const s = editor.surface;
     if (s.kind !== "page") return;
-    // stamp centered on the page content area, clamped to the margins
-    const box = pageContentBounds(PAGE_W, PAGE_H);
-    const placed: typeof shape = {
-      ...shape,
-      points: shape.points.map((p) => ({ x: p.x + box.x + (box.w - w) / 2, y: p.y + box.y + (box.h - h) / 2 })),
-    };
-    const cell = makeCell(newCellId(), clampShapeToBox(placed, box));
     const before = editor.snapshotScene(s.pageId);
-    editor.setCells(s.pageId, [...editor.cellsOf(s.pageId), cell]);
+    if (replaceCellId) {
+      // §6.38f replace mode: the sketched segment takes over the outline of
+      // the cell that was selected when "Draw new…" was pressed
+      const cells = editor.cellsOf(s.pageId);
+      const i = cells.findIndex((c) => c.id === replaceCellId);
+      if (i >= 0) {
+        cells[i] = { ...cells[i], shape: fitShapeToBox(shape, shapeBounds(cells[i].shape)) };
+        editor.setCells(s.pageId, cells);
+      }
+    } else {
+      // stamp centered on the page content area, clamped to the margins
+      const box = pageContentBounds(PAGE_W, PAGE_H);
+      const placed: typeof shape = {
+        ...shape,
+        points: shape.points.map((p) => ({ x: p.x + box.x + (box.w - w) / 2, y: p.y + box.y + (box.h - h) / 2 })),
+      };
+      const cell = makeCell(newCellId(), clampShapeToBox(placed, box));
+      editor.setCells(s.pageId, [...editor.cellsOf(s.pageId), cell]);
+      editor.selectedCellId = cell.id;
+    }
     editor.commitVector(s.pageId, "cells", before,
       { cells: editor.cellsOf(s.pageId), objects: editor.objectsOf(s.pageId) });
-    editor.selectedCellId = cell.id;
     await editor.saveBook();
     onCreated();
     onClose();

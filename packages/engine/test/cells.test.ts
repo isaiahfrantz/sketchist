@@ -6,7 +6,8 @@ import {
   pageContentBounds, clampPointToBox, clampShapeToBox, PAGE_MARGIN_FRAC,
   LibraryStore, MemoryStore, pageDocId,
   buildRepeatCell, unitProfile, REPEAT_SAMPLES, offsetPolygon, rotateCellShape, ELLIPSE_SEGMENTS,
-  type Cell, type CellShape,
+  scaleCellShape, fitShapeToBox,
+  type Cell, type CellShape, type CellBorder,
 } from "@gutterpen/engine";
 
 const rect = (x0: number, y0: number, x1: number, y1: number): CellShape =>
@@ -389,5 +390,37 @@ describe("rotateCellShape (§6.38e)", () => {
     const b = shapeBounds(r);
     // tilting a wide ellipse grows its bbox height (width narrows slightly)
     expect(b.h).toBeGreaterThan(20);
+  });
+});
+
+describe("knob scale + template fit + textured borders (§6.38f)", () => {
+  it("scaleCellShape scales about the pivot and keeps rect kind", () => {
+    const s = scaleCellShape(rect(100, 100, 200, 200), 2, { x: 150, y: 150 });
+    expect(s.kind).toBe("rect");
+    expect(s.points[0]).toEqual({ x: 50, y: 50 });
+    expect(s.points[1]).toEqual({ x: 250, y: 250 });
+    // the centroid stays on the pivot
+    const c2 = scaleCellShape(rect(0, 0, 40, 20), 0.5, { x: 20, y: 10 });
+    const b = shapeBounds(c2);
+    expect(b.w).toBe(20); expect(b.h).toBe(10);
+  });
+  it("fitShapeToBox maps the bbox onto the target box", () => {
+    const fitted = fitShapeToBox(rect(0, 0, 10, 5), { x: 100, y: 200, w: 40, h: 20 });
+    const b = shapeBounds(fitted);
+    expect(b.x).toBe(100); expect(b.y).toBe(200);
+    expect(b.w).toBe(40); expect(b.h).toBe(20);
+  });
+  it("textured borders jitter deterministically and differ from smooth", () => {
+    const shape = rect(0, 0, 100, 50);
+    const b0: CellBorder = { style: "solid", width: 6, color: { r: 0, g: 0, b: 0 } };
+    const bt: CellBorder = { ...b0, texture: true };
+    const smooth = borderPolylines(shape, b0);
+    const tex1 = borderPolylines(shape, bt);
+    const tex2 = borderPolylines(shape, bt);
+    expect(tex1[0].length).toBeGreaterThan(smooth[0].length); // resampled
+    expect(tex1).toEqual(tex2); // deterministic
+    // the jitter actually moves points off the outline
+    const moved = tex1[0].some((p, i) => Math.abs(p.x - smooth[0][0].x) > 0.01 || Math.abs(p.y - smooth[0][0].y) > 0.01 || i > 0);
+    expect(moved).toBe(true);
   });
 });

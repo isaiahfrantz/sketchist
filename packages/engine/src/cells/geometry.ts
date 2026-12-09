@@ -252,6 +252,9 @@ export function polygonFlatPoints(poly: Pt[]): number[] {
  * stays vertex-editable like any other cell.
  */
 export function rotateCellShape(shape: CellShape, angle: number, cp: Pt): CellShape {
+  // a pure radial knob drag arrives with d ≈ 0 — keep the shape's kind
+  // (a rect scaled is still a rect; no freehand conversion needed)
+  if (Math.abs(angle) < 1e-9) return shape;
   const c = Math.cos(angle), s = Math.sin(angle);
   const rot = (p: Pt): Pt => {
     const dx = p.x - cp.x, dy = p.y - cp.y;
@@ -275,4 +278,34 @@ export function rotateCellShape(shape: CellShape, angle: number, cp: Pt): CellSh
     return { kind: "freehand", points: pts };
   }
   return { ...shape, points: shape.points.map(rot) };
+}
+
+/**
+ * Scale a cell's shape about a pivot (§6.38f — the multi-use knob's radial
+ * component). A uniform scale keeps rect/ellipse axis-aligned (their bbox
+ * corners scale), so the kind survives; polygon/freehand scale their points.
+ */
+export function scaleCellShape(shape: CellShape, f: number, cp: Pt): CellShape {
+  if (!(f > 0)) return shape;
+  return {
+    ...shape,
+    points: shape.points.map((p) => ({ x: cp.x + (p.x - cp.x) * f, y: cp.y + (p.y - cp.y) * f })),
+  };
+}
+
+/**
+ * Scale + translate a shape so its bounding box fills `box` (§6.38f —
+ * applying a saved segment template or a freshly drawn one replaces a cell's
+ * outline in place, fitted to the box it occupies).
+ */
+export function fitShapeToBox(
+  shape: CellShape, box: { x: number; y: number; w: number; h: number },
+): CellShape {
+  const b = shapeBounds(shape);
+  const fx = b.w > 1e-9 ? box.w / b.w : 1;
+  const fy = b.h > 1e-9 ? box.h / b.h : 1;
+  return {
+    ...shape,
+    points: shape.points.map((p) => ({ x: box.x + (p.x - b.x) * fx, y: box.y + (p.y - b.y) * fy })),
+  };
 }

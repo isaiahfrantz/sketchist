@@ -735,6 +735,40 @@ Four user requests in one pass:
   handle rotates the rect into 4 freehand corners with the centroid pinned to
   the pivot). 18→20 checks.
 
+### 6.38f Multi-use knob, outline popup, textured borders (2026-12-08)
+
+- **User requests**: make the blue knob multi-use ("glick and reacg left to
+  right to rotate, towards and away to shring and grow") so the orange one is
+  not needed; keep the vertex handles; and long-press the knob without moving
+  to open a popup for outline thickness/color/pattern/texture, switching to a
+  saved segment template, or drawing a new one.
+- **Multi-use knob** (the orange handle is retired): a plain drag decomposes
+  into the **angular** component (rotate the shape about its centre, Shift
+  snaps 15°) and the **radial** component (grow/shrink, factor clamped
+  0.1–10) — both applied to the gesture-start shape, so no drift. A pure
+  radial drag keeps the kind (a scaled rect is still a rect:
+  `rotateCellShape` no-ops at ≈0). **Alt+drag on the knob keeps the legacy
+  cell-VIEW rotation** — and the knob hit is exempted from both alt-pan
+  blocks in `onDown` (the cell-view pan and the page pan), which used to
+  swallow it. Vertex handles unchanged.
+- **Cell-outline popup** — long-press the knob (450ms, <10px movement, the
+  tool-button pattern): thickness, colour, pattern (solid/dashed/calligraphy/
+  jagged/none), **texture** (new `CellBorder.texture` flag → deterministic
+  hash jitter in `borderPolylines`, so it flows through render AND export),
+  a saved **segment template** (its built shape replaces the outline, fitted
+  to the current box via `fitShapeToBox`), and **"Draw new…"** which opens
+  the repeat builder in **replace mode** (Create fits the sketched segment
+  over the cell's existing box instead of adding a cell). Every edit commits
+  one undo step.
+- **Engine additions**: `scaleCellShape`, `fitShapeToBox`, the zero-angle
+  guard, `CellBorder.texture` + `textured()` jitter.
+- **Lock-in**: engine cells.test.ts +3 (scale about pivot, fit-to-box,
+  textured borders deterministic + differ from smooth); cells-manage e2e 20→25
+  (knob-outward grow to the exact computed box, knob-sideways rotation with
+  the centroid pinned, long-press opens the popup, thickness/pattern/texture
+  land on the border, template apply = 4·3·48 points, Draw-new replace fits
+  the old box); m2's view-rotation checks re-pointed at the Alt+knob drag.
+
 ---
 
 ## 7. Testing & quality (kept current per AGENTS.md)
@@ -835,3 +869,4 @@ Recorded device traces from the iPad (M6) get committed as regression fixtures.
 - 2026-12-08 (cell creation + wand blocking) — user: "I created a cell on the third page but I can't select and move it". Two compounding causes: (1) AddCellModal set selectedCellId but left the mode at draw, where the selection chrome never renders and drags only paint — creating a cell now switches to cells mode so it is immediately selectable/movable; (2) the page tool persists across modes (the tool grid is draw/cell-canvas-only by design), so with the wand active from magic-select testing every pointerdown in cells mode hit the magic intercept before beginCellsInteraction — tryMagicSelect now yields in cells/letter modes and the cell-canvas branch guards against the wand painting. Lock-in: cells-manage +2 (lands-in-cells-mode; wand-persisted touch drag still moves +100px). DESIGN 6.38c.
 - 2026-12-08 (cell-row navigation + shape presets + builder tiling) — four user requests: child cell rows show just the cell number (no page label); clicking a cell row opens its page, enters cells mode, selects and centres the cell (ready to move/resize/edit borders — the cell canvas stays one double-click away); the add-cell popup gains triangle + trapezoid presets; and the custom-segment builder "wasn't laying them end to end, it was doing a strange wrapping" — root cause: unitProfile normalised the deviation by the drawn bbox HEIGHT, so tiling amplified it by spanX/spanY (a gentle 10:1 wave became a +/-0.5-tile zigzag tangle). It now normalises by the drawn WIDTH (clamped +/-0.5) so tiles keep the drawn aspect, plus an edges selector for rect cells (all four, the 6.34 default, or top-only closed with straight sides). Lock-in: engine +2 (aspect regression, edges=1 geometry), repeat-cell +2 (selector + top-only creation), cells-manage +2 (row label, row-click navigation/centring); m2 section 9 rewritten for the new row contract, with viewReset + a Draw-button click so the fixed-coordinate sections after it stay deterministic. DESIGN 6.38d.
 - 2026-12-08 (navigation determinism + resize/rotate handles) — user: row-button navigation is "pretty flakey" and they still can't see how to resize or rotate a cell. Fixes: openPage/openCellCanvas take an openSeq generation so rapid row clicks land on the LAST clicked page (and callers bail when superseded); page rows fitWidth after opening; cell rows fit + centre deterministically. Resize became visible: selected rect/ellipse cells draw four white corner squares, and a grab on the selected cell's corner/edge resizes even exactly on the outline (pointInShape is boundary-ambiguous — without the nearCellEdge fallback, grabbing a corner spawned a stray freehand cell; the new e2e grabs the exact corner and caught it). Rotate became real: the blue top-centre handle still turns the cell VIEW, and a new orange disc beyond the top-right corner rotates the cell SHAPE via engine rotateCellShape (rect/ellipse convert to freehand polygons; Shift snaps 15°; rides the cellDrag undo/save path). Lock-in: engine +3, cells-manage +2 (284 e2e). DESIGN 6.38e.
+- 2026-12-08 (multi-use knob + outline popup + texture) — user: make the blue knob multi-use (drag left/right to rotate, towards/away to shrink/grow) so the orange one is not needed, keep the vertex handles, and long-press the knob (no movement) for a popup with outline thickness/color/pattern/texture, saved segment templates, or draw-a-new. Shipped: the knob decomposes a plain drag into angular (rotate shape, Shift snaps 15°) + radial (grow/shrink, clamped 0.1-10) components applied to the gesture-start shape; a pure radial drag keeps the kind (rotateCellShape no-ops at ~0); Alt+knob-drag keeps the legacy cell-VIEW rotation and the knob hit is exempted from both alt-pan blocks that used to swallow it; the orange handle is gone. Long-press (450ms, <10px) opens the cell-outline popup: thickness/colour/pattern + a new CellBorder.texture flag (deterministic hash jitter in borderPolylines — flows through render and export), saved segment templates (built shape replaces the outline, fitShapeToBox), and Draw-new which opens the builder in replace mode. Every edit is one undo step. Lock-in: engine +3, cells-manage 20→25, m2 rotation checks re-pointed at Alt+knob. DESIGN 6.38f.

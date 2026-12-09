@@ -340,20 +340,13 @@ export function drawFrame(opts: {
   }
 }
 
-/** Rotate handle for the selected cell: above the top-center of its bounds (page space). */
+/** Rotate handle for the selected cell: above the top-center of its bounds (page space).
+ *  §6.38f: the knob is multi-use — a plain drag rotates the cell SHAPE
+ *  (horizontal) and grows/shrinks it (radial); Alt-drag turns the cell VIEW;
+ *  a 450ms hold without movement opens the cell-outline popup. */
 export function cellRotateHandlePos(cell: Cell, viewScale: number): Pt {
   const b = shapeBounds(cell.shape);
   return { x: b.x + b.w / 2, y: b.y - 36 / viewScale };
-}
-
-/**
- * Shape-rotate handle (§6.38e): beyond the top-right corner, orange ring —
- * distinct from the blue top-centre handle, which turns the cell's VIEW.
- * Dragging this one rotates the cell SHAPE about its centre.
- */
-export function cellShapeRotateHandlePos(cell: Cell, viewScale: number): Pt {
-  const b = shapeBounds(cell.shape);
-  return { x: b.x + b.w + 22 / viewScale, y: b.y - 22 / viewScale };
 }
 
 function drawSelection(ctx: CanvasRenderingContext2D, cell: Cell, viewScale: number) {
@@ -392,21 +385,6 @@ function drawSelection(ctx: CanvasRenderingContext2D, cell: Cell, viewScale: num
       ctx.stroke();
     }
   }
-  // shape-rotate handle (§6.38e): orange disc beyond the top-right corner
-  const sp = cellShapeRotateHandlePos(cell, viewScale);
-  ctx.strokeStyle = "#f4a261";
-  ctx.lineWidth = Math.max(1, 1.5 / viewScale);
-  ctx.beginPath();
-  ctx.moveTo(b.x + b.w, b.y);
-  ctx.lineTo(sp.x, sp.y);
-  ctx.stroke();
-  ctx.fillStyle = "#f4a261";
-  ctx.beginPath();
-  ctx.arc(sp.x, sp.y, 7 / viewScale, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = "#fff";
-  ctx.lineWidth = Math.max(1, 1 / viewScale);
-  ctx.stroke();
   ctx.restore();
 }
 

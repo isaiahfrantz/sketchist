@@ -112,19 +112,19 @@ export async function runSpec({ url }) {
       return JSON.parse(JSON.stringify(ed.cellsOf(ed.activePageId)));
     });
     /** pointer drag through canvas-local points (mouse); optional Shift for snapping */
-    const dragMouse = (pts, shift = false) => page.evaluate(([pts, shift]) => {
+    const dragMouse = (pts, shift = false, alt = false) => page.evaluate(([pts, shift, alt]) => {
       const canvas = document.getElementById("view");
       const rect = canvas.getBoundingClientRect();
       const ev = (type, i, last) => new PointerEvent(type, {
         pointerId: 31, pointerType: "mouse", isPrimary: true, button: 0,
-        buttons: last ? 0 : 1, pressure: 0, shiftKey: shift,
+        buttons: last ? 0 : 1, pressure: 0, shiftKey: shift, altKey: alt,
         clientX: rect.left + pts[i][0], clientY: rect.top + pts[i][1],
         bubbles: true, cancelable: true,
       });
       canvas.dispatchEvent(ev("pointerdown", 0, false));
       for (let i = 1; i < pts.length; i++) canvas.dispatchEvent(ev("pointermove", i, i === pts.length - 1));
       canvas.dispatchEvent(ev("pointerup", pts.length - 1, true));
-    }, [pts, shift]);
+    }, [pts, shift, alt]);
     /** screen position of the selected cell's rotate handle (null when none) */
     const handleScreen = () => page.evaluate(() => {
       const h = window.__gpen.cellRotateHandle?.();
@@ -367,7 +367,8 @@ export async function runSpec({ url }) {
     const nibNow = (await cellsJson())[0].border.nibAngle;
     check("nib angle control sets radians", nibNow !== undefined && Math.abs(nibNow - Math.PI / 2) < 0.01,
       String(nibNow));
-    // rotate handle: drag turns the cell VIEW about its center (~+90° here)
+    // rotate handle (§6.38f): ALT-drag turns the cell VIEW about its center
+    // (~+90° here); a plain knob drag now rotates/scales the SHAPE instead
     const t3 = await cellTransform();
     const hp = await handleScreen();
     check("rotate handle visible for the selected cell", !!hp);
@@ -375,7 +376,7 @@ export async function runSpec({ url }) {
       const cps = S(cp[0], cp[1]); // screen position of the cell center
       const mid = [cps[0] - (hp[1] - cps[1]) * 0.6, cps[1] + (hp[1] - cps[1]) * 0.5];
       const end = [cps[0] - (hp[1] - cps[1]), cps[1] + (hp[0] - cps[0])]; // +90° about the center
-      await dragMouse([hp, mid, end]);
+      await dragMouse([hp, mid, end], false, true);
       const t4 = await cellTransform();
       check("rotate-handle drag turns the cell view ~+90°",
         Math.abs(t4.rotation - t3.rotation - Math.PI / 2) < 0.15,

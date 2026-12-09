@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import {
   PagePersistence, registry, compilePack, exportGtoolkit, importGtoolkit, manifestFromSpecs,
   StampStore, makeBalloon, makeText, defaultLettering, LETTERING_PRESETS, readJson, writeJson,
-  makeCell, newCellId, buildRepeatCell, CellTemplateStore, shapeBounds,
+  makeCell, newCellId, buildRepeatCell, CellTemplateStore, shapeBounds, fitShapeToBox,
   type Cell, type StampMeta, type StampMask, type ToolSpec, type TopObject, type BalloonObject,
   type CellShape, type CellTemplate, type Pt,
 } from "@gutterpen/engine";
@@ -48,6 +48,9 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   // an impatient double-click (same task) is only blocked by the ref
   const exportingRef = useRef(false);
   const [showRepeatBuilder, setShowRepeatBuilder] = useState(false);
+  // §6.38f: cell-outline popup (long-press the knob) + builder replace mode
+  const [showCellOutline, setShowCellOutline] = useState(false);
+  const [repeatReplaceId, setRepeatReplaceId] = useState<string | null>(null);
   const [exportDpi, setExportDpi] = useState(150);
   const [exportQuality, setExportQuality] = useState<PdfQuality>("high");
   const [exportDest, setExportDest] = useState("download");
@@ -119,6 +122,7 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
         else if (showStampEditor) setShowStampEditor(false);
         else if (toolSettingsFor) setToolSettingsFor(null);
         else if (showExport) setShowExport(false);
+        else if (showCellOutline) setShowCellOutline(false);
         else if (editor.selectionMask) { editor.selectionMask = null; bump(); }
         else if (editor.selectionShape) { editor.selectionShape = null; bump(); }
         else if (s.kind === "cell") { void editor.openPage(s.pageId).then(bump); }
@@ -510,7 +514,8 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
             onLongPressTool={(id) => setToolSettingsFor(id)} />
         } />
       <div id="main">
-        <CanvasView editor={editor} version={version} requestRerender={bump} notify={(m) => setMsg(m)} />
+        <CanvasView editor={editor} version={version} requestRerender={bump} notify={(m) => setMsg(m)}
+          onCellOutline={() => setShowCellOutline(true)} />
         {editor.selectionMask && (
           <SelectionBar editor={editor} color={selectionColor} bump={bump} setMsg={setMsg} />
         )}
@@ -520,9 +525,18 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
       </div>
       <Toolbar doUndo={doUndo} doRedo={doRedo} />
       {showRepeatBuilder && (
-        <RepeatCellBuilder editor={editor}
-          onClose={() => setShowRepeatBuilder(false)}
+        <RepeatCellBuilder editor={editor} replaceCellId={repeatReplaceId}
+          onClose={() => { setShowRepeatBuilder(false); setRepeatReplaceId(null); }}
           onCreated={bump} />
+      )}
+      {showCellOutline && (
+        <CellOutlinePopup editor={editor} bump={bump}
+          onClose={() => setShowCellOutline(false)}
+          onDrawNew={() => {
+            setRepeatReplaceId(editor.selectedCellId);
+            setShowCellOutline(false);
+            setShowRepeatBuilder(true);
+          }} />
       )}
       {addCellPage && (
         <AddCellModal editor={editor} pageId={addCellPage}
@@ -705,6 +719,104 @@ function SelectionBar({ editor, color, bump, setMsg }: {
       <button title="Stretch wider" onClick={() => run("stretched wider", () => stretchSelection(editor, 1.25, 1))}>↔</button>
       <button title="Stretch taller" onClick={() => run("stretched taller", () => stretchSelection(editor, 1, 1.25))}>↕</button>
       <button title="Clear selection" onClick={() => { clearSelection(editor); setMsg("selection cleared"); bump(); }}>✕</button>
+    </div>
+  );
+}
+
+/** Cell-outline popup (§6.38f): opened by long-pressing the selected cell's
+ *  knob — thickness, colour, pattern, texture, switching to a saved segment
+ *  template, or drawing a new segment (replace mode). Every border edit is
+ *  one undo step, like the palette's border controls. */
+function CellOutlinePopup({ editor, bump, onClose, onDrawNew }: {
+  editor: BookEditor; bump(): void; onClose(): void; onDrawNew(): void;
+}) {
+  const [templates, setTemplates] = useState<CellTemplate[]>([]);
+  const [tplId, setTplId] = useState("");
+  const cell = editor.cellsOf(editor.activePageId)
+    .find((x) => x.id === editor.selectedCellId) ?? null;
+  useEffect(() => {
+    void new CellTemplateStore(editor.store).list().then(setTemplates);
+  }, [editor]);
+  useEffect(() => { if (!cell) onClose(); }, [cell]);
+  if (!cell) return null;
+  const pageId = editor.activePageId;
+  const patch = (p: Partial<Cell["border"]>) => {
+    const before = editor.snapshotScene(pageId);
+    editor.setCells(pageId, editor.cellsOf(pageId).map((c) =>
+      c.id === cell.id ? { ...c, border: { ...c.border, ...p } } : c));
+    editor.commitVector(pageId, "style", before,
+      { cells: editor.cellsOf(pageId), objects: editor.objectsOf(pageId) });
+    void editor.saveBook();
+    bump();
+  };
+  const applyTemplate = () => {
+    const t = templates.find((x) => x.id === tplId);
+    if (!t) return;
+    const before = editor.snapshotScene(pageId);
+    const cells = editor.cellsOf(pageId);
+    const i = cells.findIndex((c) => c.id === cell.id);
+    if (i >= 0) {
+      // the saved segment's built shape replaces this cell's outline,
+      // fitted to the box it already occupies
+      cells[i] = { ...cells[i], shape: fitShapeToBox(buildRepeatCell(t.spec), shapeBounds(cells[i].shape)) };
+      editor.setCells(pageId, cells);
+      editor.commitVector(pageId, "cells", before,
+        { cells: editor.cellsOf(pageId), objects: editor.objectsOf(pageId) });
+      void editor.saveBook();
+    }
+    bump();
+    onClose();
+  };
+  return (
+    <div className="modal-back" onClick={onClose}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label="Cell outline"
+        data-cell-outline-popup onClick={(e) => e.stopPropagation()}>
+        <h2>Cell outline</h2>
+        <div className="row" style={{ flexWrap: "wrap", marginTop: 0 }}>
+          <label>thickness
+            <input type="number" data-outline-width min={1} max={48} value={cell.border.width}
+              onChange={(e) => patch({ width: Math.max(1, Math.min(48, Number(e.target.value) || 1)) })} />
+          </label>
+          <label>color
+            <input type="color" data-outline-color value={rgbHex(cell.border.color)}
+              onChange={(e) => patch({ color: hexRgb(e.target.value) })} />
+          </label>
+          <label>pattern
+            <select data-outline-style value={cell.border.style}
+              onChange={(e) => patch({ style: e.target.value as Cell["border"]["style"] })}>
+              <option value="solid">solid</option>
+              <option value="dashed">dashed</option>
+              <option value="calligraphy">calligraphy</option>
+              <option value="jagged">jagged</option>
+              <option value="none">none</option>
+            </select>
+          </label>
+          <label>texture
+            <select data-outline-texture value={cell.border.texture ? "textured" : "smooth"}
+              onChange={(e) => patch({ texture: e.target.value === "textured" })}>
+              <option value="smooth">smooth</option>
+              <option value="textured">textured</option>
+            </select>
+          </label>
+        </div>
+        <div className="row">
+          <label style={{ flex: 1 }}>segment template
+            <select data-outline-template value={tplId} onChange={(e) => setTplId(e.target.value)} style={{ width: "100%" }}>
+              <option value="">(select a saved segment…)</option>
+              {templates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </select>
+          </label>
+          <button data-outline-apply disabled={!tplId} onClick={applyTemplate}>Apply</button>
+        </div>
+        <div className="row spread">
+          <span className="sub">Or sketch a new segment border for this cell.</span>
+          <button data-outline-draw onClick={onDrawNew}>Draw new…</button>
+        </div>
+        <div className="row spread">
+          <span />
+          <button onClick={onClose}>Done</button>
+        </div>
+      </div>
     </div>
   );
 }

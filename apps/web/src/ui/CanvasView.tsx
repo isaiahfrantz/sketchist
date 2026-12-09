@@ -13,8 +13,10 @@ import { useEffect, useRef, useState } from "react";
 import {
   shapeBounds, withMovedVertex, withResizedBox, pointInShape, newCellId, makeCell,
   cellDocId, PagePersistence, pageToCanvas, rotateCellView, wrapText,
-  pageContentBounds, clampPointToBox, clampShapeToBox, floodSelect, rotateCellShape,
+  pageContentBounds, clampPointToBox, clampShapeToBox, floodSelect, rotateCellShape, scaleCellShape,
+  CellTemplateStore,
   type Cell, type CellTransform, type StylusSample, type TopObject, type TileGrid, type Pt,
+  type CellTemplate,
 } from "@gutterpen/engine";
 import { PAGE_W, PAGE_H, type BookEditor } from "../lib/editor";
 import { view, setViewportSize, fitWidth, subscribeView, notifyView, viewReset } from "../lib/view";
@@ -22,7 +24,7 @@ import { subscribeRotation } from "../lib/orientation";
 import { clipboard } from "../lib/clipboard";
 import { toolCursorCss } from "./toolCursors";
 import {
-  drawFrame, hitTestCells, nearCellEdge, screenToPage, cellRotateHandlePos, cellShapeRotateHandlePos,
+  drawFrame, hitTestCells, nearCellEdge, screenToPage, cellRotateHandlePos,
   hitTestTopObjects, resizeBalloonCorner, rotateBalloonTo,
 } from "../lib/compositor";
 import { exportPagePngBytes, exportBookCbzBytes, exportBookPdfBytes, exportBookWebtoonBytes } from "../lib/exporter";
@@ -32,15 +34,19 @@ interface Props {
   version: number;             // bump → re-attach scene state
   requestRerender(): void;     // chrome refresh after model edits
   notify?: (msg: string) => void; // status-line feedback (§6.37c)
+  /** §6.38f: long-press on the selected cell's knob opens the outline popup */
+  onCellOutline?: () => void;
 }
 
-export function CanvasView({ editor, requestRerender, notify }: Props) {
+export function CanvasView({ editor, requestRerender, notify, onCellOutline }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   // notify arrives as a fresh closure each render; the pointer effect lives
   // for the editor's lifetime, so read it through a ref (§6.37c)
   const notifyRef = useRef(notify);
   notifyRef.current = notify;
+  const outlineRef = useRef(onCellOutline);
+  outlineRef.current = onCellOutline;
   // inline lettering editor (M4): double-click a balloon/text to edit content
   const [textEdit, setTextEdit] = useState<{ id: string; value: string; left: number; top: number; width: number } | null>(null);
 
@@ -252,9 +258,30 @@ export function CanvasView({ editor, requestRerender, notify }: Props) {
       | { kind: "move"; cellId: string; start: { x: number; y: number }; orig: Cell["shape"] }
       | { kind: "resize"; cellId: string; anchor: { x: number; y: number } }
       | { kind: "vertex"; cellId: string; index: number }
-      | { kind: "rotshape"; cellId: string; cp: Pt; angle0: number; origShape: Cell["shape"] }
+      | { kind: "knob"; cellId: string; cp: Pt; angle0: number; dist0: number; origShape: Cell["shape"] }
       | { kind: "newfreehand"; points: { x: number; y: number }[] };
     let cellDrag: CellDrag | null = null;
+
+    // §6.38f: long-press on the multi-use knob (450ms, <10px — same pattern
+    // as the tool buttons) opens the cell-outline popup instead of gesturing
+    let knobTimer: number | null = null;
+    let knobPress: { x: number; y: number } | null = null;
+    const clearKnobPress = () => {
+      if (knobTimer !== null) { clearTimeout(knobTimer); knobTimer = null; }
+      knobPress = null;
+    };
+    const startKnobPress = (e: PointerEvent) => {
+      clearKnobPress();
+      knobPress = { x: e.clientX, y: e.clientY };
+      knobTimer = window.setTimeout(() => {
+        knobTimer = null;
+        knobPress = null;
+        cellDrag = null;      // it was a press, not a gesture
+        vecBefore = null;
+        outlineRef.current?.();
+        requestRerender();
+      }, 450);
+    };
 
     // --- letter-mode drag state (M4) ---
     type ObjDrag =
@@ -380,40 +407,37 @@ export function CanvasView({ editor, requestRerender, notify }: Props) {
     function beginCellsInteraction(e: PointerEvent, emptyAction: "freehand" | "none"): boolean {
       const s = surface();
       const p = pagePoint(e);
-      // rotate handle on the selected cell: drag turns the cell VIEW about its
-      // center (checked before the shape hit-test so it wins over move/resize)
+      // multi-use knob on the selected cell (§6.38f): checked before the
+      // shape hit-test so it wins over move/resize. Plain drag = rotate the
+      // SHAPE (horizontal) + grow/shrink it (radial); Alt-drag = the legacy
+      // VIEW rotation; a 450ms hold without movement opens the outline popup.
       const selForRotate = selectedCellForGesture();
       if (selForRotate) {
         const hp = cellRotateHandlePos(selForRotate, view.scale);
         if (Math.hypot(hp.x - p.x, hp.y - p.y) <= 14 / view.scale) {
           const b = shapeBounds(selForRotate.shape);
           const cp = { x: b.x + b.w / 2, y: b.y + b.h / 2 };
-          cellRotate = {
-            cellId: selForRotate.id, cp,
+          if (e.altKey) {
+            cellRotate = {
+              cellId: selForRotate.id, cp,
+              angle0: Math.atan2(p.y - cp.y, p.x - cp.x),
+              orig: { ...selForRotate.transform },
+            };
+            return true;
+          }
+          vecBefore = { pageId: s.pageId, ...editor.snapshotScene(s.pageId) };
+          cellDrag = {
+            kind: "knob", cellId: selForRotate.id, cp,
             angle0: Math.atan2(p.y - cp.y, p.x - cp.x),
-            orig: { ...selForRotate.transform },
+            dist0: Math.max(1, Math.hypot(p.x - cp.x, p.y - cp.y)),
+            origShape: JSON.parse(JSON.stringify(selForRotate.shape)) as Cell["shape"],
           };
+          startKnobPress(e);
+          requestRerender();
           return true;
         }
       }
       vecBefore = { pageId: s.pageId, ...editor.snapshotScene(s.pageId) };
-      // shape-rotate handle (§6.38e): the orange disc beyond the top-right
-      // corner turns the cell SHAPE about its centre (the blue top-centre
-      // handle above turns the cell's VIEW instead). Checked before the
-      // vertex/edge tests so the handle always wins.
-      if (selForRotate) {
-        const sp = cellShapeRotateHandlePos(selForRotate, view.scale);
-        const sb = shapeBounds(selForRotate.shape);
-        const cp = { x: sb.x + sb.w / 2, y: sb.y + sb.h / 2 };
-        if (Math.hypot(sp.x - p.x, sp.y - p.y) <= 14 / view.scale) {
-          cellDrag = {
-            kind: "rotshape", cellId: selForRotate.id, cp,
-            angle0: Math.atan2(p.y - cp.y, p.x - cp.x),
-            origShape: JSON.parse(JSON.stringify(selForRotate.shape)) as Cell["shape"],
-          };
-          return true;
-        }
-      }
       const cells = editor.cellsOf(s.pageId);
       const hit = hitTestCells(cells, p, view.scale, editor.selectedCellId);
       if (hit && hit.vertexIndex >= 0) {
@@ -515,13 +539,25 @@ export function CanvasView({ editor, requestRerender, notify }: Props) {
         }
         return; // fingers never draw
       }
+      // §6.38f: alt+drag ON the selected cell's knob turns the cell VIEW —
+      // the knob gesture must win over both alt-pan blocks below, so detect
+      // the knob hit here and exempt it
+      const sPre = surface();
+      const selPre = sPre.kind === "page" && editor.mode === "cells"
+        ? selectedCellForGesture() : null;
+      let onKnob = false;
+      if (selPre) {
+        const pk = pagePoint(e);
+        const hp = cellRotateHandlePos(selPre, view.scale);
+        onKnob = Math.hypot(hp.x - pk.x, hp.y - pk.y) <= 14 / view.scale;
+      }
       // cells mode + selected cell: alt-drag pans the CELL VIEW (not the page)
       const selCell = selectedCellForGesture();
-      if (e.button === 0 && e.altKey && selCell) {
+      if (e.button === 0 && e.altKey && selCell && !onKnob) {
         cellPan = { cellId: selCell.id, x: e.clientX, y: e.clientY, orig: { ...selCell.transform }, ox0: view.ox, oy0: view.oy, s0: view.scale };
         return;
       }
-      const wantPan = spaceDown || e.button === 1 || (e.button === 0 && e.altKey);
+      const wantPan = spaceDown || e.button === 1 || (e.button === 0 && e.altKey && !onKnob);
       if (wantPan) { panStart = { x: e.clientX, y: e.clientY, ox: view.ox, oy: view.oy }; return; }
 
       // magic select tool (§6.37): the click turns the topmost shape under the
@@ -722,11 +758,23 @@ export function CanvasView({ editor, requestRerender, notify }: Props) {
       } else if (drag.kind === "vertex" && idx >= 0) {
         cells[idx] = { ...cells[idx], shape: withMovedVertex(cells[idx].shape, drag.index, clampPointToBox(p, contentBox)) };
         editor.setCells(s.pageId, cells);
-      } else if (drag.kind === "rotshape" && idx >= 0) {
-        // rotate from the gesture-start shape (no drift); Shift snaps to 15°
+      } else if (drag.kind === "knob" && idx >= 0) {
+        // §6.38f multi-use knob: horizontal drag rotates the shape, radial
+        // drag grows/shrinks it; both apply from the gesture-start shape
+        // (no drift). Shift snaps the rotation to 15°. A hold under 10px is
+        // a long-press (popup), never a gesture.
+        if (knobPress) {
+          if (Math.hypot(e.clientX - knobPress.x, e.clientY - knobPress.y) <= 10) return;
+          clearKnobPress();
+        }
         let d = Math.atan2(p.y - drag.cp.y, p.x - drag.cp.x) - drag.angle0;
         if (e.shiftKey) { const step = Math.PI / 12; d = Math.round(d / step) * step; }
-        cells[idx] = { ...cells[idx], shape: rotateCellShape(drag.origShape, d, drag.cp) };
+        const f = Math.max(0.1, Math.min(10,
+          Math.hypot(p.x - drag.cp.x, p.y - drag.cp.y) / drag.dist0));
+        cells[idx] = {
+          ...cells[idx],
+          shape: scaleCellShape(rotateCellShape(drag.origShape, d, drag.cp), f, drag.cp),
+        };
         editor.setCells(s.pageId, cells);
       } else if (drag.kind === "newfreehand") {
         const last = drag.points[drag.points.length - 1];
@@ -764,6 +812,7 @@ export function CanvasView({ editor, requestRerender, notify }: Props) {
         scheduleCellSave();
       }
       if (cellRotate) { cellRotate = null; scheduleCellSave(); }
+      clearKnobPress();
 
       if (objDrag) {
         objDrag = null;
@@ -857,6 +906,9 @@ export function CanvasView({ editor, requestRerender, notify }: Props) {
       exportBookPdfBytes: (dpi?: number) => exportBookPdfBytes(editor, { dpi }),
       exportBookWebtoonBytes: () => exportBookWebtoonBytes(editor),
       forceFullRedraw: (docId: string) => fullyBlitted.delete(docId ?? editor.activeDocId),
+      // §6.38f e2e: seed/read the custom-cell template library
+      listTemplates: () => new CellTemplateStore(editor.store).list(),
+      saveTemplate: (t: CellTemplate) => new CellTemplateStore(editor.store).save(t),
       screenToPage: (sx: number, sy: number) => screenToPage(view, sx, sy),
       floodSelect: (g: TileGrid, x: number, y: number) => floodSelect(g, x, y),
       /** page-space position of the selected cell's rotate handle (cells mode) */
@@ -865,10 +917,6 @@ export function CanvasView({ editor, requestRerender, notify }: Props) {
         if (s.kind !== "page" || !editor.selectedCellId) return null;
         const c = editor.cellsOf(s.pageId).find((x) => x.id === editor.selectedCellId);
         return c ? cellRotateHandlePos(c, view.scale) : null;
-      },
-      cellShapeRotateHandlePos: (cellId: string) => {
-        const c = editor.cellsOf(editor.activePageId).find((x) => x.id === cellId);
-        return c ? cellShapeRotateHandlePos(c, view.scale) : null;
       },
     };
 
