@@ -407,6 +407,165 @@ export async function runSpec({ url }) {
       JSON.stringify(bar));
     }
 
+    // ---------- NEW-03: template input accessible name ----------
+    await page.locator("button:visible", { hasText: "Save as template" }).first().click();
+    await page.waitForTimeout(120);
+    const tplAcc = await page.evaluate(() =>
+      document.querySelector("[data-template-name]")?.getAttribute("aria-label"));
+    check("NEW-03: template input has an accessible name", tplAcc === "Template name", String(tplAcc));
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(100);
+
+    // ---------- NEW-04: Escape on the page-template popup preserves selection ----------
+    await page.evaluate(async () => {
+      await window.__gpen.editor.openPage(window.__gpen.editor.book.pageOrder[0]);
+    });
+    const cellId = await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const c = ed.cellsOf(ed.activePageId)[0];
+      ed.selectedCellId = c ? c.id : null;
+      return c ? c.id : null;
+    });
+    const thumbEl = await page.$("#thumbs .thumb");
+    const tb = await thumbEl.boundingBox();
+    await page.mouse.move(tb.x + tb.width / 2, tb.y + tb.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(600);
+    await page.mouse.up();
+    await page.waitForTimeout(150);
+    const popOpen = (await page.locator("[data-page-template-popup]").count()) === 1;
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(150);
+    const popClosed = (await page.locator("[data-page-template-popup]").count()) === 0;
+    const selAfter = await page.evaluate(() => window.__gpen.editor.selectedCellId);
+    check("NEW-04: Escape closes the template popup without clearing the selection",
+      popOpen && popClosed && cellId !== null && selAfter === cellId,
+      JSON.stringify({ popOpen, popClosed, cellId, selAfter }));
+
+    // ---------- BUG-03b: containInCell stack balance ----------
+    await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const cell = ed.cellsOf(ed.activePageId)[0];
+      const cx = cell ? (cell.shape.points[0].x + cell.shape.points[1].x) / 2 : 800;
+      const cy = cell ? (cell.shape.points[0].y + cell.shape.points[1].y) / 2 : 1100;
+      const mk = (id, x, y, contain) => ({
+        kind: "balloon", id, x, y, w: 200, h: 90, rotation: 0,
+        fillMode: "opaque", fillColor: { r: 20, g: 20, b: 20 },
+        borderColor: { r: 20, g: 20, b: 20 }, borderWidth: 2,
+        containInCell: contain,
+        text: { content: "", fontSize: 20, color: { r: 255, g: 255, b: 255 } },
+      });
+      ed.setObjects(ed.activePageId, [
+        mk("b1", cx - 100, cy - 45, true), // centered inside the cell
+        mk("b2", 150, 150, false),         // elsewhere: must still draw
+      ]);
+    });
+    await page.evaluate(() => window.__gpen.drawFrame());
+    await page.waitForTimeout(120);
+    const b2rgb = await canvasRGB(250, 195);
+    const dark3 = (c) => c[0] < 90 && c[1] < 90 && c[2] < 90;
+    check("BUG-03b: balloon after a containInCell one still draws (stack balanced)",
+      dark3(b2rgb), JSON.stringify(b2rgb));
+    await page.evaluate(() => {
+      window.__gpen.editor.setObjects(window.__gpen.editor.activePageId, []);
+    });
+
+    // ---------- BUG-14 delete pair via the UI affordances ----------
+    await page.click("[data-letter-mode]");
+    await page.click("[data-add-balloon]");
+    // MERGE_MS = 800: space the vector commits apart or the undo stack merges
+    // balloon+text+delete into a single command and undo cannot restore both
+    await page.waitForTimeout(900);
+    await page.click("[data-add-text]");
+    await page.waitForTimeout(900);
+    const objs14 = await page.evaluate(() =>
+      window.__gpen.editor.objectsOf(window.__gpen.editor.activePageId).length);
+    await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const b = ed.objectsOf(ed.activePageId).find((o) => o.kind === "balloon");
+      ed.selectedObjectId = b ? b.id : null;
+    });
+    await page.keyboard.press("Delete");
+    await page.waitForTimeout(300);
+    const afterDel14 = await page.evaluate(() =>
+      window.__gpen.editor.objectsOf(window.__gpen.editor.activePageId).length);
+    check("BUG-14: deleting the balloon deletes its child text",
+      objs14 === 2 && afterDel14 === 0, `objs=${objs14} after=${afterDel14}`);
+    await page.keyboard.press("Control+z");
+    await page.waitForTimeout(200);
+    const afterUndo14 = await page.evaluate(() =>
+      window.__gpen.editor.objectsOf(window.__gpen.editor.activePageId).length);
+    check("BUG-14: undo restores balloon + child together", afterUndo14 === 2, `after=${afterUndo14}`);
+    await page.evaluate(() => {
+      window.__gpen.editor.setObjects(window.__gpen.editor.activePageId, []);
+    });
+
+    // ---------- BUG-05 export parity with a never-opened front cell ----------
+    const bug05 = await page.evaluate(async () => {
+      const ed = window.__gpen.editor;
+      const pid = await ed.addPage("single");
+      await ed.openPage(pid);
+      const c1 = ed.cellsOf(pid)[0];
+      await ed.openCellCanvas(pid, c1.id);
+      return { pid, c1: c1.id };
+    });
+    {
+      const A = await toClient(600, 600);
+      const B = await toClient(1000, 600);
+      await page.mouse.move(A.x, A.y);
+      await page.mouse.down();
+      await page.mouse.move(B.x, B.y, { steps: 8 });
+      await page.mouse.up();
+      await page.waitForTimeout(150);
+    }
+    const bug05b = await page.evaluate(async ({ pid, c1 }) => {
+      const ed = window.__gpen.editor;
+      await ed.openPage(pid);
+      const rect = (x, y, w, h) => ({ kind: "rect", points: [{ x, y }, { x: x + w, y: y + h }] });
+      const border = { style: "solid", width: 4, color: { r: 20, g: 20, b: 20 }, texture: false };
+      const tr = { x: 0, y: 0, scale: 1, rotation: 0 };
+      const base = ed.cellsOf(pid).find((c) => c.id === c1);
+      const front = { id: "c-front", shape: rect(750, 500, 350, 200), border, transform: tr, clipOverlying: true, canvasDocId: "c-front-canvas" };
+      ed.setCells(pid, [base, front]);
+      window.__gpen.viewReset();
+      await new Promise((r) => setTimeout(r, 200));
+      window.__gpen.drawFrame();
+      const bytes = await window.__gpen.exportPagePngBytes(pid);
+      const bmp = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+      const oc = new OffscreenCanvas(bmp.width, bmp.height);
+      const octx = oc.getContext("2d");
+      octx.drawImage(bmp, 0, 0);
+      bmp.close();
+      const at = (x, y) => { const d = octx.getImageData(x, y, 1, 1).data; return [d[0], d[1], d[2]]; };
+      return { ink: at(650, 600), underFront: at(850, 600), gap: at(745, 600) };
+    }, bug05);
+    const isInk = (c) => c[0] < 120; // dark pen ink vs light paper
+    check("BUG-05: export keeps behind-cell ink outside the front cell", isInk(bug05b.ink), JSON.stringify(bug05b));
+    check("BUG-05: export clips behind-cell ink under the never-opened front cell",
+      !isInk(bug05b.underFront) && !isInk(bug05b.gap), JSON.stringify(bug05b));
+
+    // ---------- BUG-16 immediate hash navigation ----------
+    await page.evaluate(async () => {
+      await window.__gpen.editor.openPage(window.__gpen.editor.book.pageOrder[0]);
+    });
+    await page.click("text=✏️ Draw");
+    await page.click('[data-tool="core.pen"]');
+    await stroke([500, 1200], [650, 1200]);
+    await page.waitForTimeout(120);
+    const pre16 = await gridAlpha(550, 1200);
+    const bookId16 = await page.evaluate(() => window.__gpen.editor.book.meta.id);
+    await page.evaluate(() => { location.hash = "/"; });
+    await page.waitForSelector("#shelf h1", { timeout: 15000 });
+    await page.evaluate((id) => { location.hash = `/b/${id}`; }, bookId16);
+    await page.waitForSelector("#editor", { timeout: 15000 });
+    await page.waitForFunction(() => !!window.__gpen, null, { timeout: 15000 });
+    await page.waitForTimeout(250);
+    const post16 = await page.evaluate(() => {
+      const g = window.__gpen.editor.surface.page.grid.getPixel(550, 1200);
+      return g ? g[3] : 0;
+    });
+    check("BUG-16: stroke survives immediate hash navigation", pre16 > 0 && post16 > 0, `pre=${pre16} post=${post16}`);
+
     if (failures.length) throw new Error(`${failures.length} check(s) failed: ${failures.join("; ")}`);
     console.log("R2 lock E2E: all checks passed");
   } finally {

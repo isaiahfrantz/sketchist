@@ -120,6 +120,9 @@ export class BookEditor {
   ) {}
 
   static async open(bookId: string, store: PageStore, codec: TileCodec, hooks: EditorHooks = {}): Promise<BookEditor> {
+    // NEW-05: an unmount-time `void editor.saveAll()` must finish writing
+    // before a reopen reads the store, or the load races the flush.
+    await lastFlush;
     const ed = new BookEditor(store, codec, hooks);
     const lib = new LibraryStore(store);
     const book = await lib.loadBook(bookId);
@@ -363,7 +366,12 @@ export class BookEditor {
   async saveBook() {
     await new LibraryStore(this.store).saveBook(this.book);
   }
-  async saveAll() {
+  async saveAll(): Promise<void> {
+    lastFlush = this.runSaveAll();
+    return lastFlush;
+  }
+
+  private async runSaveAll(): Promise<void> {
     // BUG-16: flush in-progress strokes and any undrained dirty tiles first —
     // saveNow() alone skips tiles recorded in dirtyByDoc but not yet blitted
     for (const s of this.surfaces.values()) {
@@ -378,6 +386,9 @@ export class BookEditor {
     await this.saveBook();
   }
 }
+
+/** NEW-05: the in-flight unmount flush, awaited by BookEditor.open(). */
+let lastFlush: Promise<void> = Promise.resolve();
 
 export function pageLabel(book: BookFile, pageId: string): string {
   const i = book.pageOrder.indexOf(pageId);

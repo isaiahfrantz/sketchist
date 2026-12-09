@@ -127,6 +127,10 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   // `exporting` exactly like the backdrop click does.
   const escRef = useRef<() => void>(() => {});
   escRef.current = () => {
+    // NEW-04: SidePanel's own Escape listener closes the page-template popup
+    // on the same event; bail before the fall-through can clear a selection
+    // or exit a cell canvas.
+    if (document.querySelector("[data-page-template-popup]")) return;
     if (showPacks) setShowPacks(false);
     else if (showStampEditor) setShowStampEditor(false);
     else if (toolSettingsFor) setToolSettingsFor(null);
@@ -436,15 +440,18 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   }
 
   async function removeSelectedObject() {
-    if (s.kind !== "page" || !editor.selectedObjectId) return;
+    // read the surface fresh: the key handler's closure can hold a stale one
+    // after a page switch, which would delete from the wrong page
+    const cur = editor.surface;
+    if (cur.kind !== "page" || !editor.selectedObjectId) return;
     const selId = editor.selectedObjectId;
-    const before = editor.snapshotScene(s.pageId);
+    const before = editor.snapshotScene(cur.pageId);
     // BUG-14 / §6.38i: child text dies with its bubble (text is a child of
     // the bubble — deleting the parent deletes the children)
-    editor.setObjects(s.pageId, editor.objectsOf(s.pageId)
+    editor.setObjects(cur.pageId, editor.objectsOf(cur.pageId)
       .filter((o) => o.id !== selId && !(o.kind === "text" && o.parent?.id === selId)));
-    editor.commitVector(s.pageId, "objects", before,
-      { cells: editor.cellsOf(s.pageId), objects: editor.objectsOf(s.pageId) });
+    editor.commitVector(cur.pageId, "objects", before,
+      { cells: editor.cellsOf(cur.pageId), objects: editor.objectsOf(cur.pageId) });
     editor.selectedObjectId = null;
     await editor.saveBook();
     bump();
@@ -586,7 +593,7 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
           <div className="modal" role="dialog" aria-modal="true" aria-label="Save as template"
             onClick={(e) => e.stopPropagation()}>
             <h2>Save as template</h2>
-            <input ref={tplNameRef} data-template-name autoFocus
+            <input ref={tplNameRef} data-template-name type="text" aria-label="Template name" style={{ width: "100%" }} autoFocus
               defaultValue={`${editor.book.meta.title} layout`}
               onKeyDown={(e) => { if (e.key === "Enter") void saveTemplate(); }} />
             <div className="row spread">

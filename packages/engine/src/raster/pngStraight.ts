@@ -102,7 +102,10 @@ export function decodePngStraight(
       if (width === 0 || height === 0 || width > maxDim || height > maxDim)
         throw new Error("PNG dimensions out of bounds");
       sawIhdr = true;
-    } else if (type === "IDAT") idat.push(data);
+    } else if (type === "IDAT") {
+      if (!sawIhdr) throw new Error("IDAT before IHDR");
+      idat.push(data);
+    }
     else if (type === "IEND") { sawIend = true; break; }
     off += 12 + len;
   }
@@ -110,9 +113,13 @@ export function decodePngStraight(
   if (!sawIend) throw new Error("missing IEND");
   const comp = concat(idat);
   if (comp.length > maxCompressed) throw new Error("IDAT stream too large");
-  const raw = unzlibSync(comp);
   const stride = width * 4;
-  if (raw.length !== height * (1 + stride)) throw new Error("IDAT size mismatch");
+  const expect = height * (1 + stride);
+  // NEW-05: pre-bound the inflate so a crafted bomb cannot allocate gigabytes
+  // before the length check; the +1 sentinel lets us detect truncation (a
+  // bomb inflates past `expect` and is cut at expect+1 → rejected below).
+  const raw = unzlibSync(comp, { out: new Uint8Array(expect + 1) });
+  if (raw.length !== expect) throw new Error("IDAT size mismatch");
   const out = new Uint8ClampedArray(width * height * 4);
   const prev = new Uint8Array(stride);
   let pos = 0;

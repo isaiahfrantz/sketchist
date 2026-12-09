@@ -11,7 +11,7 @@
 cd ~/dev/gutterpen
 pnpm test          # expect: 231 passed (15 files — includes apps/desktop server/sftp/ipc tests)
 pnpm build         # expect: 6 packages/apps build Done (incl. apps/desktop)
-pnpm test:e2e      # expect: 325 PASS total, sixteen specs (M2 41 + M3 49 + M4 26 + M4b 22 + M5 14 + Storage 17 + TabletUI 14 + A11y 26 + RepeatCell 15 + CellView 8 + Rotation 13 + Layout 11 + ViewControls 13 + IDBfallback 6 + CellsManage 30)
+pnpm test:e2e      # expect: 333 PASS total, sixteen specs (M2 41 + M3 49 + M4 26 + M4b 22 + M5 14 + Storage 17 + TabletUI 14 + A11y 26 + RepeatCell 15 + CellView 8 + Rotation 13 + Layout 11 + ViewControls 13 + IDBfallback 6 + CellsManage 30)
                    #         (needs pnpm build first; system Chromium-family browser)
 pnpm dev           # stylus-lab at http://localhost:5173
 pnpm dev:web       # GutterPen app (bookshelf + editor) at http://localhost:5174
@@ -186,3 +186,4 @@ M4 leftovers: SFX stylized-text presets (style-registry generators); clipboard a
 - 2026-12-08 (review round 2 — Batch B) — Escape-everywhere (escRef), save flush on hide/unmount (saveAll endStroke + dirtyByDoc drain, pagehide/visibilitychange), template-save modal (no prompt()), ensureSurface dedupe, StampEditor checkerboard+filters, undo/redo mask sync (Command onUndo/onRedo), shared canvasLocalPoint + rotation draw E2E. Gates: **231 unit**, **6/6 builds**, **E2E 305/305** (rotation +2). Still open per REVIEW_HANDOFF: BUG-03/05/07/08/14/15 dedicated regression tests, PERF-01..05, IMP-01, IMP-04.
 - 2026-12-08 (review round 3 — regression locks) — `e2e/r2-lock.mjs` +20 checks (BUG-03/07/08/09/12/14-partial/17/19.3/19.4), `canvasLocalSample` unit tests (+2), Editor-unmount `saveAll()` flush. Gates: **233 unit**, **6/6 builds**, **E2E 325/325** (sixteen specs). Open: BUG-05 export parity, BUG-14 delete pair, BUG-16 remount flush, PERF-01..05, IMP-01, IMP-04.
 - 2026-12-08 (review round 4) — PERF-05 dynamic pdf-lib import (bundle <500 kB). Open with recorded diagnostics: BUG-14 delete pair (selection cleared async before Delete), BUG-16 remount (spec strokes the wrong page post-19.3), BUG-05 (cell-canvas seed doc-id mismatch). Gates unchanged: **233 unit**, **6/6 builds**, **E2E 325/325**.
+- 2026-12-08 (review round 5 — Batch 1) — NEW-02..05 closed, stale-closure delete fix, +8 r2-lock checks (BUG-03b/05/14/16). Gates: **233 unit**, **6/6 builds**, **E2E 333/333** (sixteen specs). Open: PERF-01..04, IMP-01, IMP-04.
