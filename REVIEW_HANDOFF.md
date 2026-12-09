@@ -237,7 +237,7 @@
   4. **`StampEditor` invisible checkerboard & invalid scratch tools** (`apps/web/src/ui/StampEditor.tsx:41-46`, `133`): `ctx.putImageData` overwrites the checkerboard drawn onto `ctx` with transparent `(0,0,0,0)` pixels (making the checkerboard invisible — composite via an offscreen canvas + `drawImage`, or style the `<canvas>` CSS background with a repeating checkerboard gradient!), and filter `core.magic` and `core.stamp` out of `stampTools`.
   5. **`IncrementalDabber` vs `samplesToDabs` first-dab `angle` mismatch** (`packages/engine/src/raster/stroke.ts:52-55` vs `73-75`): `IncrementalDabber.push` emits dab 0 with `angle: undefined` (`0`), whereas `samplesToDabs(..., false)` (used by `Page` redo!) sets dab 0's `angle` to `atan2(samples[1] - samples[0])`. Make `samplesToDabs(..., false)` match `IncrementalDabber` (or defer dab 0 for angle-dependent brushes) so live == redo is pixel-exact even for diagonal `ribbon` and `smudge` strokes!
   6. **Stuck `spaceDown` pan lock** (`apps/web/src/ui/CanvasView.tsx:236-240`): ignore `Space` `keydown` when target is an `INPUT`/`TEXTAREA`/`SELECT`, and reset `spaceDown = false` on `window` `blur`.
-  7. **Remove accidental tracked 0-byte file `[`** at repo root (`/home/isaiah/dev/gutterpen/[`): `git rm '['`.
+  7. **Remove accidental tracked 0-byte file `[`** at repo root (`/home/isaiah/dev/gutterpen/[`): `git rm '['` — done in `d4e20df`.
 
 ---
 
@@ -301,7 +301,7 @@
 
 ## Section C — Security (`SEC-01` – `SEC-05`)
 
-### - [ ] `SEC-01` (High): Sibling-directory prefix path traversal in Electron static HTTP server
+### - [x] `SEC-01` (High): Sibling-directory prefix path traversal in Electron static HTTP server — fixed in `d4e20df`; tests: apps/desktop/test/server.test.ts (sibling-prefix literal + %2e%2e → 403)
 - **Where:** `apps/desktop/src/server.ts:38-44`; `apps/desktop/test/server.test.ts`.
 - **Root cause:** `const root = normalize(rootDir)` does not guarantee a trailing path separator (`main.ts` passes `.../apps/web/dist`), and line 43 checks `if (!filePath.startsWith(root))`. Requesting `/../dist-secrets/key.pem` resolves `filePath` to `.../apps/web/dist-secrets/key.pem`, which starts with `.../apps/web/dist` and bypasses the 403 guard!
 - **Required fix:** Use `const root = resolve(rootDir)` and `const filePath = resolve(root, "." + urlPath)` (after rejecting NUL bytes), and enforce `if (filePath !== root && !filePath.startsWith(root + sep)) { res.writeHead(403).end("forbidden"); return; }`.
@@ -309,7 +309,7 @@
 
 ---
 
-### - [ ] `SEC-02` (High): Electron main-process hardening (`sandbox`, navigation lock, CSP, IPC & `dav-fetch` SSRF / SFTP filename validation)
+### - [x] `SEC-02` (High): Electron main-process hardening (`sandbox`, navigation lock, CSP, IPC & `dav-fetch` SSRF / SFTP filename validation) — fixed in `d4e20df`; tests: apps/desktop/test/sftp.test.ts (unsafe names) + full e2e green under the CSP meta
 - **Where:** `apps/desktop/src/main.ts:19-31`; `apps/desktop/src/ipc.ts:6-46`; `apps/desktop/src/sftp.ts:53-56`; `apps/web/index.html:1-7`.
 - **Root cause:**
   1. `main.ts` omits explicit `sandbox: true` in `webPreferences`, and attaches no `will-navigate` or `setWindowOpenHandler` restrictions on `win.webContents`.
@@ -324,7 +324,7 @@
 
 ---
 
-### - [ ] `SEC-03` (High): SFTP client (`ssh2`) accepts any SSH host key without verification (MITM vulnerability)
+### - [x] `SEC-03` (High): SFTP client (`ssh2`) accepts any SSH host key without verification (MITM vulnerability) — fixed in `d4e20df`; tests: apps/desktop/test/sftp.test.ts (TOFU record/match/change + file persistence)
 - **Where:** `apps/desktop/src/sftp.ts:59-82`; `apps/web/src/ui/StoragePage.tsx:324-351`.
 - **Root cause:** `conn.connect(...)` in `ssh2Connector` omits `hostVerifier`, causing `ssh2` to unconditionally trust any host key presented by a remote server.
 - **Required fix:**
@@ -335,7 +335,7 @@
 
 ---
 
-### - [ ] `SEC-04` (Medium): Untrusted `.gtoolkit` and `.gpen` zip-bomb limits, `NaN` bypass, core-pack overwrite, and prototype-safe maps
+### - [x] `SEC-04` (Medium): Untrusted `.gtoolkit` and `.gpen` zip-bomb limits, `NaN` bypass, core-pack overwrite, and prototype-safe maps — fixed in `d4e20df`; tests: packages/engine/test/tools.test.ts + packages/format/test/format.test.ts
 - **Where:** `packages/engine/src/tools/pack.ts:55-138`, `184-211`; `packages/format/src/index.ts:50-60`.
 - **Root cause:**
   1. **Zip bomb DoS:** `unzipSync(bytes)` in `importGtoolkit` and `loadBook` has no compressed/uncompressed byte cap or entry-count cap.
@@ -351,7 +351,7 @@
 
 ---
 
-### - [ ] `SEC-05` (Medium): OAuth `state` CSRF protection, Google Drive query escaping, and desktop secret storage
+### - [x] `SEC-05` (Medium): OAuth `state` CSRF protection, Google Drive query escaping, and desktop secret storage — fixed in `d4e20df`; tests: packages/engine/test/storage.test.ts (state round-trip/mismatch, escaping, constant-time); secret-at-rest: OPFS trust boundary documented (no OS keyring headless)
 - **Where:** `packages/engine/src/storage/gdrive.ts:17-34`, `61-63`, `104-116`; `apps/web/src/lib/storages.ts:127-146`; `apps/web/src/main.tsx:67-81`.
 - **Root cause:**
   1. `buildDriveAuthUrl` / `openDriveConnect` / `parseDriveTokenFromHash` do not generate or verify an OAuth 2.0 `state` nonce (CSRF protection on the OAuth callback).

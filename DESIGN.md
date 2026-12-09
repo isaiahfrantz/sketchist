@@ -800,6 +800,39 @@ Four user requests in one pass:
 
 ---
 
+### 6.38h Bubble click jumps to Letter with the gesture; lettering scales; long-press page templates (2026-12-08)
+
+`CanvasView.onDown`: on any mode except Letter, a pointerdown that hits a top
+object (`hitTestTopObjects`) flips `editor.mode` to `"letter"` and falls through
+to the letter branch, which selects the object and starts the drag — the gesture
+the user started IS the manipulation (no mode-button round trip). The touch path
+got the same grab (a finger on a bubble selects + starts an object drag), and
+the object-drag apply loop was extracted into `applyObjDrag(e)` shared by the
+mouse and touch move paths — bubbles are draggable/resizable by finger now.
+Corner-resizing a bubble scales `text.fontSize` by the width ratio computed from
+the gesture-start object (`drag.orig`, no drift, clamp 6–200); move/rotate
+already carried the lettering via the rotated frame. `SidePanel` +
+`PageTemplatePopup`: long-press (450 ms, <10 px) a page thumb or the ＋Add page
+button opens the stock page-template modal (Blank included); from the button it
+creates a new page via `editor.addPage(tplId)`, from a thumb it re-templates
+that page in one undo step (`commitVector`); a quick click/tap keeps its normal
+action (the long-press sets a `fired` flag the click handler swallows).
+
+### 6.38i Text objects are children of bubbles (2026-12-08)
+
+`TextObject.parent?: { id, dx, dy }` — centre offsets in the parent bubble's
+**unrotated** frame, so every bubble transform carries the text with it (move
+and rotate need no extra code; the local frame *is* the parentage).
+`compositor.ts`: `textWorldFrame` / `textCenter` / `syncTextParent`; child text
+draws inside the bubble's rotated frame and hit-tests in it. Parentage
+lifecycle: `+ Text` onto a bubble parents at creation; dragging a text clear of
+its bubble detaches it (world position frozen); dropping a free text into a
+bubble parents it (`onUp` runs `syncTextParent` before the undo commit, so one
+Ctrl+Z reverts); dragging a child moves it in the bubble's local frame;
+corner-resize scales children's offsets and font sizes by the same no-drift
+ratio. E2E note: with a child mid-bubble a centre pointerdown grabs the *child*
+(topmost wins) — correct UX; the carry check grabs the bubble clear of it.
+
 ## 7. Testing & quality (kept current per AGENTS.md)
 
 | Layer | What | Tooling |
@@ -900,3 +933,6 @@ Recorded device traces from the iPad (M6) get committed as regression fixtures.
 - 2026-12-08 (navigation determinism + resize/rotate handles) — user: row-button navigation is "pretty flakey" and they still can't see how to resize or rotate a cell. Fixes: openPage/openCellCanvas take an openSeq generation so rapid row clicks land on the LAST clicked page (and callers bail when superseded); page rows fitWidth after opening; cell rows fit + centre deterministically. Resize became visible: selected rect/ellipse cells draw four white corner squares, and a grab on the selected cell's corner/edge resizes even exactly on the outline (pointInShape is boundary-ambiguous — without the nearCellEdge fallback, grabbing a corner spawned a stray freehand cell; the new e2e grabs the exact corner and caught it). Rotate became real: the blue top-centre handle still turns the cell VIEW, and a new orange disc beyond the top-right corner rotates the cell SHAPE via engine rotateCellShape (rect/ellipse convert to freehand polygons; Shift snaps 15°; rides the cellDrag undo/save path). Lock-in: engine +3, cells-manage +2 (284 e2e). DESIGN 6.38e.
 - 2026-12-08 (multi-use knob + outline popup + texture) — user: make the blue knob multi-use (drag left/right to rotate, towards/away to shrink/grow) so the orange one is not needed, keep the vertex handles, and long-press the knob (no movement) for a popup with outline thickness/color/pattern/texture, saved segment templates, or draw-a-new. Shipped: the knob decomposes a plain drag into angular (rotate shape, Shift snaps 15°) + radial (grow/shrink, clamped 0.1-10) components applied to the gesture-start shape; a pure radial drag keeps the kind (rotateCellShape no-ops at ~0); Alt+knob-drag keeps the legacy cell-VIEW rotation and the knob hit is exempted from both alt-pan blocks that used to swallow it; the orange handle is gone. Long-press (450ms, <10px) opens the cell-outline popup: thickness/colour/pattern + a new CellBorder.texture flag (deterministic hash jitter in borderPolylines — flows through render and export), saved segment templates (built shape replaces the outline, fitShapeToBox), and Draw-new which opens the builder in replace mode. Every edit is one undo step. Lock-in: engine +3, cells-manage 20→25, m2 rotation checks re-pointed at Alt+knob. DESIGN 6.38f.
 - 2026-12-08 (overlap gap lines + bubble lock-in) — user: when a cell infiltrates another the UNDER one should draw the separation line parallel to the shape at the default gap, with the under cell's border width; the gap must be removable (no line then). And bubbles should move/resize like cells and be able to sit outside of and above cells. The gap line used to be a 1px hairline in the FRONT cell's colour; it is now drawn by the behind cell at its own border width and colour, path = the front outline offset by gap + width/2 so the full-width line sits just outside the clip hole; gap 0 (existing 0-32 setting) or a borderless behind cell draws none. Bubbles: probes proved move/resize already work in Letter mode (body drag, corner handles, rotate knob, tail anchor) and the lettering layer draws over cells with containInCell off by default — so the request became a lock-in: two pixel checks show a straddling bubble rendering pure white outside the cell and over its border. Probe fixes while locking in: the old gap e2e sampled the new line's antialiased rim (moved to the solid core); the bubble outside-sample sat on the page outline (moved inside the page). DESIGN 6.38g.
+- 2026-12-08 (§6.38h) — **clicking a bubble in any mode flips to Letter mode and starts the manipulation in the same gesture** (the letter branch falls through), with the same grab on touch; object drags extracted to a shared `applyObjDrag` (bubbles draggable by finger now). Corner-resize scales `text.fontSize` by the width ratio from the gesture-start object (no drift) — lettering already followed move/rotate via the rotated frame. Long-press (450 ms) on a page thumb / Add-page opens a stock page-template popup; Blank is one of the options; from a thumb it re-templates that page in one undo step.
+- 2026-12-08 (§6.38i) — **text objects are children of bubbles**: `TextObject.parent {id, dx, dy}` in the bubble's unrotated frame; `+ Text` onto a bubble parents it, drag-out detaches, drop-in parents (one undo step), child drags run in the bubble's local frame, corner-resize scales children's offsets + fonts. Move and rotate follow via the local frame with no extra code. E2E must grab the bubble clear of its child (topmost wins).
+- 2026-12-08 (review phase 1 — SECURITY) — remediation pass from REVIEW_HANDOFF.md on branch `review_handoff`: SEC-01 static server resolves against the root and requires a `root+sep` boundary (sibling-prefix traversal 403s); SEC-02 Electron sandbox + will-navigate/window-open lock + IPC sender origin guard + dav-fetch limited to http(s) and WebDAV methods + CSP meta on the web app (all 15 E2E specs pass under it); SEC-03 TOFU SSH host-key pinning (known-hosts JSON under userData, fingerprint surfaced in sftpTest, changed key rejects with an actionable SftpError); SEC-04 bounded unzip (500 entries / 32 MB .gtoolkit / 256 MB .gpen, cap enforced in fflate's pre-decompression filter), `Number.isFinite` in range/taper/color validation, reserved `core` id + `core.` prefix rejected for external packs, proto-safe asset maps; SEC-05 OAuth `state` CSRF nonce (sessionStorage, constant-time verify in popup callback and opener), Drive query escaping (backslash before quote, encoded ids). Desktop credentials stay in the app store: on headless Linux there is no OS keyring, and the OPFS/IDB boundary is documented as the trust edge (safeStorage encryption deferred — browser-first rule).
