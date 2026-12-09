@@ -39,7 +39,7 @@ Out of **33** items in Round 1:
 
 ### 1. Regressions & Flawed Fixes from Round 1 (Fix First)
 
-#### - [ ] `NEW-01` / `BUG-18` (High — Security & Compatibility): Harden `decodePngStraight` against PNG bombs/malformed chunks & preserve non-RGBA `.gtoolkit` stamp PNGs
+#### - [x] `NEW-01` / `BUG-18` (High — Security & Compatibility): Harden `decodePngStraight` against PNG bombs/malformed chunks & preserve non-RGBA `.gtoolkit` stamp PNGs — fixed in `27255d8`
 - **Where:** `packages/engine/src/raster/pngStraight.ts:65-115`; `apps/web/src/ui/StampEditor.tsx:161-166`.
 - **Re-review finding:**
   1. `PngCodec.decode` now delegates to `decodePngStraight`, which is called on **untrusted `.gtoolkit` PNG assets** (`Editor.tsx:357 -> stampPngToMask`). `decodePngStraight` has:
@@ -57,7 +57,7 @@ Out of **33** items in Round 1:
 
 ---
 
-#### - [ ] `BUG-11` (High — Broken Fix): `growMask` is called without `bounds` in the app AND has a row-stride wrap-around bug when `bounds` IS passed
+#### - [x] `BUG-11` (High — Broken Fix): `growMask` is called without `bounds` in the app AND has a row-stride wrap-around bug when `bounds` IS passed — fixed in `27255d8`
 - **Where:** `apps/web/src/lib/selectionOps.ts:46-49`; `packages/engine/src/raster/selection.ts:189-225`.
 - **Re-review finding:**
   1. `growSelection` (`apps/web/src/lib/selectionOps.ts:47`) calls `growMask(m, r)` **without passing `bounds`** (`{ w: grid.size.width, h: grid.size.height }`). Thus in the actual app, growing a selection near `(0, 0)` still produces negative `ox`/`oy`, and `(px & 0xffff)` in `edgesOf` wraps `px = -2` to `65534`!
@@ -82,7 +82,7 @@ Out of **33** items in Round 1:
 
 ---
 
-#### - [ ] `SEC-02` (Medium — Re-opened): Fix `will-navigate` origin prefix bypass + add `dav-fetch` / IPC guard unit tests
+#### - [x] `SEC-02` (Medium — Re-opened): Fix `will-navigate` origin prefix bypass + add `dav-fetch` / IPC guard unit tests — fixed in `27255d8`
 - **Where:** `apps/desktop/src/main.ts:28-35`; `apps/desktop/src/ipc.ts:7-62`.
 - **Re-review finding:**
   1. `main.ts:31` checks `if (!url.startsWith(origin)) e.preventDefault();`. If `origin` is `http://127.0.0.1:5174` or `http://localhost:5174`, an attacker URL like `http://localhost:5174.evil.example/` or `http://127.0.0.1:51749/` passes `url.startsWith(origin)`!
@@ -94,7 +94,7 @@ Out of **33** items in Round 1:
 
 ---
 
-#### - [ ] `SEC-03` (Medium — Re-opened): Remove shared `/tmp/gpen-known-hosts.json` fallback in `sftp.ts`
+#### - [x] `SEC-03` (Medium — Re-opened): Remove shared `/tmp/gpen-known-hosts.json` fallback in `sftp.ts` — fixed in `27255d8`
 - **Where:** `apps/desktop/src/sftp.ts:94-96`.
 - **Re-review finding:** `defaultKnownHosts()` falls back to `makeFileKnownHosts(knownHostsPath ?? join(tmpdir(), "gpen-known-hosts.json"))`. On multi-user systems, a predictable filename in world-writable `/tmp` allows a local attacker to pre-create a symlink or plant bogus host fingerprints whenever `knownHostsPath` wasn't initialized.
 - **Required fix:** Fall back to a process-scoped in-memory `KnownHostsStore` (`Map<string, string>`) when `knownHostsPath === null`, never a predictable file in `tmpdir()`.
@@ -102,7 +102,7 @@ Out of **33** items in Round 1:
 
 ---
 
-#### - [ ] `BUG-01` (High — Re-opened): Fix rotated pointer coordinates in `RepeatCellBuilder` & `StampEditor` modals, and add the rotated-drawing E2E test
+#### - [x] `BUG-01` (High — Re-opened): Fix rotated pointer coordinates in `RepeatCellBuilder` & `StampEditor` modals, and add the rotated-drawing E2E test — fixed in `c69dce3`
 - **Where:** `apps/web/src/ui/RepeatCellBuilder.tsx:92-98`; `apps/web/src/ui/StampEditor.tsx:57-65`; `apps/web/src/lib/orientation.ts`; `e2e/rotation.mjs`.
 - **Re-review finding:**
   1. `CanvasView.tsx` fixed its own `locOf`, **but** `RepeatCellBuilder` (`segPoint`) and `StampEditor` (`toSample`) also sit inside `#root.rotated` (`DESIGN.md` §6.27: modals rotate 90° with the app) and still compute `e.clientX - r.left, e.clientY - r.top`! On any portrait tablet (`effectiveRotation() === 90`), sketching a custom cell segment or a stamp draws 90° sideways.
@@ -113,7 +113,7 @@ Out of **33** items in Round 1:
 
 ---
 
-#### - [ ] `BUG-09` (Medium — Re-opened): Sync `selectionMask` across Undo/Redo, remove duplicate `noteDirty` calls, and add Undo/Redo regression tests
+#### - [ ] `BUG-09` — NOTE: code fixed in `c69dce3` (Command onUndo/onRedo restore the selection mask; redundant noteDirty removed) — dedicated regression test still pending, left unchecked per instruction 2. (Medium — Re-opened): Sync `selectionMask` across Undo/Redo, remove duplicate `noteDirty` calls, and add Undo/Redo regression tests
 - **Where:** `apps/web/src/lib/selectionOps.ts:15-100`; `apps/web/src/lib/clipboard.ts:37-180`; `packages/engine/src/undo/history.ts`.
 - **Re-review finding:**
   1. When `flipSelection`, `rotateSelection` (90° swaps `w` and `h`), or `stretchSelection` (scales `w` and `h`) runs, `editor.selectionMask` is replaced with the transformed mask `next`. Pressing `Ctrl+Z` (`Page.undo`) restores the pre-transform pixels **without** restoring the pre-transform `editor.selectionMask` (and `Ctrl+Y` does not re-apply `next`), leaving the marching ants out of sync with the ink!
@@ -138,7 +138,7 @@ Out of **33** items in Round 1:
 
 ### 2. Remaining Unfinished Bugs from Round 1
 
-#### - [ ] `BUG-12` (Medium): Stale `Escape` key closure & unclosable modals in `Editor.tsx`
+#### - [ ] `BUG-12` — NOTE: code fixed in `c69dce3` (escRef closers ref, export respects exporting, SidePanel popup Escape) — e2e check pending, left unchecked. (Medium): Stale `Escape` key closure & unclosable modals in `Editor.tsx`
 - **Where:** `apps/web/src/ui/Editor.tsx:121-136`, `178`, `623`.
 - **Root cause:**
   - `onKey` reads `toolSettingsFor` and `showCellOutline`, but line 178's `useEffect` dependency array (`[editor, version, packsVersion, showPacks, showStampEditor, showExport]`) omits both! Long-pressing a tool sets `toolSettingsFor` without bumping `version`, so pressing `Escape` executes a stale closure where `toolSettingsFor === null` and fails to close the popup.
@@ -149,7 +149,7 @@ Out of **33** items in Round 1:
 
 ---
 
-#### - [ ] `BUG-16` (Medium): Unsaved edits lost on browser Back, hash navigation, tab close, or within 500 ms of cell-view transform
+#### - [ ] `BUG-16` — NOTE: code fixed in `c69dce3` (saveAll flush + pagehide/visibilitychange + unmount flush) — e2e check pending, left unchecked. (Medium): Unsaved edits lost on browser Back, hash navigation, tab close, or within 500 ms of cell-view transform
 - **Where:** `apps/web/src/main.tsx:31-45`; `apps/web/src/ui/CanvasView.tsx:396-399`, `1055`; `apps/web/src/lib/editor.ts:350-353`.
 - **Root cause:**
   1. Navigating via browser Back/Forward, clicking `Add storage…` inside Export (`location.hash = "/storage"` at `Editor.tsx:645`), or hiding/closing the tab unmounts `Editor` without calling `editor.saveAll()`.
@@ -163,7 +163,7 @@ Out of **33** items in Round 1:
 
 ---
 
-#### - [ ] `BUG-17` (Low/Medium — Remaining Parts): Replace `window.prompt()` in "Save as template" & fix remaining synchronous `URL.revokeObjectURL` sites
+#### - [ ] `BUG-17` — NOTE: code fixed in `c69dce3` (template modal + deferred revoke both sites) — e2e check pending, left unchecked. (Low/Medium — Remaining Parts): Replace `window.prompt()` in "Save as template" & fix remaining synchronous `URL.revokeObjectURL` sites
 - **Where:** `apps/web/src/ui/Editor.tsx:218-221`, `391-399`; `apps/stylus-lab/src/main.ts:275-281`.
 - **Remaining issues:**
   1. `Editor.tsx:219` still calls `prompt("Template name:", ...)` which fails in Electron (`apps/desktop` does not implement `window.prompt()`). Replace with an accessible React modal (`role="dialog" aria-modal="true"` + autofocused input + Enter to save + Escape/Cancel to close).
@@ -173,7 +173,7 @@ Out of **33** items in Round 1:
 
 ---
 
-#### - [ ] `BUG-19.3` & `BUG-19.4` (Low): Deduplicate concurrent `BookEditor.ensureSurface` loads & fix `StampEditor` checkerboard + tool list
+`BUG-19.3` — NOTE: code fixed in `c69dce3` (in-flight surface dedupe) — unit test pending, left unchecked. & `BUG-19.4` (Low): Deduplicate concurrent `BookEditor.ensureSurface` loads & fix `StampEditor` checkerboard + tool list BUG-19.4 code fixed in `c69dce3` (CSS checkerboard + tool filters) — e2e pending.
 - **Where:**
   - `BUG-19.3`: `apps/web/src/lib/editor.ts:270-301` — wrap surface creation/loading in an `inFlightSurfaces = new Map<string, Promise<void>>()` map so two concurrent `ensureSurface(docId)` calls share one load instead of racing and overwriting `this.surfaces.get(docId)`. Add a unit test with a delayed store `read` calling `openPage`/`openCellCanvas` concurrently.
   - `BUG-19.4`: `apps/web/src/ui/StampEditor.tsx:41-47`, `133` — `ctx.putImageData` overwrites the canvas checkerboard with transparent `[0,0,0,0]` bytes (making the checkerboard 100% invisible — put the checkerboard in CSS `background` on the `<canvas>` element, or `drawImage` from an `OffscreenCanvas`!), and filter `t.id !== "core.magic" && t.renderer !== "stamp"` out of `stampTools` at line 133. Add an E2E check in `e2e/m3-tools.mjs` asserting `core.magic` and `core.stamp` are not listed as drawing brushes inside `StampEditor`.
