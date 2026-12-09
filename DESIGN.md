@@ -769,6 +769,35 @@ Four user requests in one pass:
   land on the border, template apply = 4·3·48 points, Draw-new replace fits
   the old box); m2's view-rotation checks re-pointed at the Alt+knob drag.
 
+### 6.38g Overlap gap lines belong to the behind cell; bubbles verified above/outside (2026-12-08)
+
+- **User requests**: when a cell infiltrates another, "the under one should
+  draw a line parallel to the shape with the under cell's border width and
+  the default gap. The gap should be removable which would result in no
+  border line for the under cell." Plus: word bubbles resizable/moveable like
+  cells, able to be outside of and above cells.
+- **Gap line (§6.38g)**: it used to be a 1px hairline in the FRONT cell's
+  colour — easy to miss and not the behind cell's. Now the BEHIND cell draws
+  the separation line: `lineWidth` = the behind cell's border width, colour =
+  its border colour, path = the front cell's outline offset by
+  `gap + width/2` so the whole line sits just outside the clip hole (outside
+  the gap band) at full width. `gap = 0` (the existing 0–32 setting) or a
+  borderless behind cell draws **no** line — the gap is removable.
+- **Bubbles**: move/resize already worked in Letter mode (drag the body,
+  corner handles, rotate knob, tail anchor — verified by probe before any
+  change), the lettering layer draws OVER cells, and `containInCell`
+  defaults off, so bubbles can sit outside cells and cross their edges. The
+  request became a lock-in instead of a rewrite: two pixel checks prove a
+  straddling bubble renders pure-white OUTSIDE the cell and OVER the cell's
+  border (the "in cell" checkbox remains the opt-in clip).
+- **Probe fixes found while locking in**: the old gap e2e sampled the line's
+  antialiased rim after the geometry change (dark=0) — moved to the stroke's
+  solid core; the bubble "outside" sample sat on the page outline, which
+  strokes over everything — moved inside the page.
+- **Lock-in**: cells-manage +2 (line takes the behind cell's width+colour;
+  borderless behind draws none); m4-letter +2 (outside the cell; above the
+  border).
+
 ---
 
 ## 7. Testing & quality (kept current per AGENTS.md)
@@ -870,3 +899,4 @@ Recorded device traces from the iPad (M6) get committed as regression fixtures.
 - 2026-12-08 (cell-row navigation + shape presets + builder tiling) — four user requests: child cell rows show just the cell number (no page label); clicking a cell row opens its page, enters cells mode, selects and centres the cell (ready to move/resize/edit borders — the cell canvas stays one double-click away); the add-cell popup gains triangle + trapezoid presets; and the custom-segment builder "wasn't laying them end to end, it was doing a strange wrapping" — root cause: unitProfile normalised the deviation by the drawn bbox HEIGHT, so tiling amplified it by spanX/spanY (a gentle 10:1 wave became a +/-0.5-tile zigzag tangle). It now normalises by the drawn WIDTH (clamped +/-0.5) so tiles keep the drawn aspect, plus an edges selector for rect cells (all four, the 6.34 default, or top-only closed with straight sides). Lock-in: engine +2 (aspect regression, edges=1 geometry), repeat-cell +2 (selector + top-only creation), cells-manage +2 (row label, row-click navigation/centring); m2 section 9 rewritten for the new row contract, with viewReset + a Draw-button click so the fixed-coordinate sections after it stay deterministic. DESIGN 6.38d.
 - 2026-12-08 (navigation determinism + resize/rotate handles) — user: row-button navigation is "pretty flakey" and they still can't see how to resize or rotate a cell. Fixes: openPage/openCellCanvas take an openSeq generation so rapid row clicks land on the LAST clicked page (and callers bail when superseded); page rows fitWidth after opening; cell rows fit + centre deterministically. Resize became visible: selected rect/ellipse cells draw four white corner squares, and a grab on the selected cell's corner/edge resizes even exactly on the outline (pointInShape is boundary-ambiguous — without the nearCellEdge fallback, grabbing a corner spawned a stray freehand cell; the new e2e grabs the exact corner and caught it). Rotate became real: the blue top-centre handle still turns the cell VIEW, and a new orange disc beyond the top-right corner rotates the cell SHAPE via engine rotateCellShape (rect/ellipse convert to freehand polygons; Shift snaps 15°; rides the cellDrag undo/save path). Lock-in: engine +3, cells-manage +2 (284 e2e). DESIGN 6.38e.
 - 2026-12-08 (multi-use knob + outline popup + texture) — user: make the blue knob multi-use (drag left/right to rotate, towards/away to shrink/grow) so the orange one is not needed, keep the vertex handles, and long-press the knob (no movement) for a popup with outline thickness/color/pattern/texture, saved segment templates, or draw-a-new. Shipped: the knob decomposes a plain drag into angular (rotate shape, Shift snaps 15°) + radial (grow/shrink, clamped 0.1-10) components applied to the gesture-start shape; a pure radial drag keeps the kind (rotateCellShape no-ops at ~0); Alt+knob-drag keeps the legacy cell-VIEW rotation and the knob hit is exempted from both alt-pan blocks that used to swallow it; the orange handle is gone. Long-press (450ms, <10px) opens the cell-outline popup: thickness/colour/pattern + a new CellBorder.texture flag (deterministic hash jitter in borderPolylines — flows through render and export), saved segment templates (built shape replaces the outline, fitShapeToBox), and Draw-new which opens the builder in replace mode. Every edit is one undo step. Lock-in: engine +3, cells-manage 20→25, m2 rotation checks re-pointed at Alt+knob. DESIGN 6.38f.
+- 2026-12-08 (overlap gap lines + bubble lock-in) — user: when a cell infiltrates another the UNDER one should draw the separation line parallel to the shape at the default gap, with the under cell's border width; the gap must be removable (no line then). And bubbles should move/resize like cells and be able to sit outside of and above cells. The gap line used to be a 1px hairline in the FRONT cell's colour; it is now drawn by the behind cell at its own border width and colour, path = the front outline offset by gap + width/2 so the full-width line sits just outside the clip hole; gap 0 (existing 0-32 setting) or a borderless behind cell draws none. Bubbles: probes proved move/resize already work in Letter mode (body drag, corner handles, rotate knob, tail anchor) and the lettering layer draws over cells with containInCell off by default — so the request became a lock-in: two pixel checks show a straddling bubble rendering pure white outside the cell and over its border. Probe fixes while locking in: the old gap e2e sampled the new line's antialiased rim (moved to the solid core); the bubble outside-sample sat on the page outline (moved inside the page). DESIGN 6.38g.

@@ -99,6 +99,35 @@ export async function runSpec({ url }) {
     const balloonInk = await ink(230, 350, 380, 460);
     check("balloon renders on the page", balloonInk > 50, `got ${balloonInk}`);
 
+    // ---------- 1b. bubbles live above cells and may cross their edges (§6.38g) ----------
+    // the template cell spans the content box (right edge 1536): drag the
+    // balloon right so it straddles that edge, centre still inside
+    await drag([S(b0.x + b0.w / 2, b0.y + b0.h / 2), S(b0.x + b0.w / 2 + 700, b0.y + b0.h / 2)]);
+    await frame();
+    const straddle = await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => {
+      const canvas = document.getElementById("view");
+      const dpr = window.devicePixelRatio || 1;
+      const ctx = canvas.getContext("2d");
+      const at = (px, py) => {
+        const d = ctx.getImageData(Math.round((20 + 0.35 * px) * dpr), Math.round((20 + 0.35 * py) * dpr), 1, 1).data;
+        return [d[0], d[1], d[2]];
+      };
+      // pure white = the opaque balloon fill (paper is 244,241,234; the cell
+      // border is near-black). (1560,1080) is outside the cell but inside the
+      // page (the page outline at x=1600 strokes over everything); (1536,1080)
+      // sits on the cell's right border — both inside the moved balloon.
+      resolve({ outside: at(1560, 1080), over: at(1536, 1080) });
+    }))));
+    check("a bubble renders outside the cell it straddles",
+      straddle.outside[0] > 250 && straddle.outside[1] > 250 && straddle.outside[2] > 250,
+      JSON.stringify(straddle.outside));
+    check("a bubble draws above the cell border",
+      straddle.over[0] > 250 && straddle.over[1] > 250 && straddle.over[2] > 250,
+      JSON.stringify(straddle.over));
+    // put the balloon back where the sections below expect it
+    await drag([S(b0.x + b0.w / 2 + 700, b0.y + b0.h / 2), S(b0.x + b0.w / 2, b0.y + b0.h / 2)]);
+    await frame();
+
     // ---------- 2. inline text editing ----------
     await dblclick(...S(b0.x + b0.w / 2, b0.y + b0.h / 2));
     await page.waitForSelector("[data-text-edit]");

@@ -144,18 +144,22 @@ export function paintPage(ctx: AnyCtx, opts: {
     ctx.restore(); // page space again, clips still active
     if (opts.borders !== false) drawCellBorder(ctx, cell);
     if (fronts.length) {
-      // gap line: stroke each front offset outline; the clip keeps the visible
-      // half on this (behind) cell, outside the exclusion hole
-      for (const f of fronts) {
-        ctx.save();
-        ctx.strokeStyle = f.cell.border.style === "none"
-          ? "#39414e"
-          : `rgb(${f.cell.border.color.r},${f.cell.border.color.g},${f.cell.border.color.b})`;
-        ctx.lineWidth = opts.hairline ?? 1;
-        ctx.lineJoin = "round";
-        pathFromPoly(ctx, offsetPolygon(shapePolygon(f.cell.shape), gap));
-        ctx.stroke();
-        ctx.restore();
+      // gap line (§6.38g): the BEHIND cell draws the separation line parallel
+      // to the front cell's outline at the default gap, at the behind cell's
+      // own border width and colour. gap 0 (or a borderless behind cell)
+      // draws none — "the gap is removable".
+      if (gap > 0 && cell.border.style !== "none") {
+        for (const f of fronts) {
+          ctx.save();
+          ctx.strokeStyle = `rgb(${cell.border.color.r},${cell.border.color.g},${cell.border.color.b})`;
+          ctx.lineWidth = cell.border.width;
+          ctx.lineJoin = "round";
+          // centred half a width outside the clip hole, so the line sits just
+          // outside the gap band at the behind cell's full border width
+          pathFromPoly(ctx, offsetPolygon(shapePolygon(f.cell.shape), gap + cell.border.width / 2));
+          ctx.stroke();
+          ctx.restore();
+        }
       }
     }
     ctx.restore();

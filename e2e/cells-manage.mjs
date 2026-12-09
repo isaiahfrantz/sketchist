@@ -345,7 +345,9 @@ export async function runSpec({ url }) {
       ed.setCells(pid, [mk("cell-back", 400, 500, 800, 600), mk("cell-front", 700, 700, 800, 600)]);
       ed.selectedCellId = null;
     });
-    // dark-pixel count along the column 8px left of the front cell's left edge
+    // dark-pixel count along the column through the line's solid core
+    // (front edge 700 − gap 8 − half the behind width 2 = 690; sampled at
+    // 689 so the probe lands inside the stroke, not its antialiased rim)
     const darkAt = (gap) => page.evaluate((g) => {
       const ed = window.__gpen.editor;
       ed.cellGap = g;
@@ -355,10 +357,10 @@ export async function runSpec({ url }) {
         const ctx = canvas.getContext("2d");
         let n = 0;
         for (let y = 800; y <= 1200; y += 20) {
-          const px = Math.round((20 + 0.35 * 692) * dpr);
+          const px = Math.round((20 + 0.35 * 689) * dpr);
           const py = Math.round((20 + 0.35 * y) * dpr);
           const d = ctx.getImageData(px, py, 1, 1).data;
-          // "not paper" — robust to the hairline's antialiased edges
+          // "not paper" — robust to the line's antialiased edges
           if (Math.abs(d[0] - 244) + Math.abs(d[1] - 241) + Math.abs(d[2] - 234) > 40) n++;
         }
         resolve(n);
@@ -368,6 +370,39 @@ export async function runSpec({ url }) {
     const gap0 = await darkAt(0);
     check("gap=8 strokes the offset outline on the behind cell", gap8 >= 15, `dark=${gap8}`);
     check("gap=0 leaves no offset line (shared-border case)", gap0 === 0, `dark=${gap0}`);
+    // §6.38g: the line uses the BEHIND cell's border width and colour, and a
+    // borderless behind cell draws none (the gap is removable)
+    await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const cells = ed.cellsOf(ed.activePageId);
+      cells[0] = { ...cells[0], border: { ...cells[0].border, width: 16, color: { r: 255, g: 0, b: 0 } } };
+      ed.setCells(ed.activePageId, cells);
+      ed.cellGap = 8;
+    });
+    const redBand = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => {
+      const canvas = document.getElementById("view");
+      const dpr = window.devicePixelRatio || 1;
+      const ctx = canvas.getContext("2d");
+      let n = 0;
+      // the 16-wide red line spans x 676..692 at gap 8 (front edge 700)
+      for (let x = 676; x <= 692; x += 2) {
+        for (let y = 980; y <= 1020; y += 10) {
+          const d = ctx.getImageData(Math.round((20 + 0.35 * x) * dpr), Math.round((20 + 0.35 * y) * dpr), 1, 1).data;
+          if (d[0] > 150 && d[1] < 100 && d[2] < 100) n++;
+        }
+      }
+      resolve(n);
+    }))));
+    const red16 = await redBand();
+    check("the gap line uses the behind cell's border width and colour", red16 >= 4, `red=${red16}`);
+    await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const cells = ed.cellsOf(ed.activePageId);
+      cells[0] = { ...cells[0], border: { ...cells[0].border, style: "none" } };
+      ed.setCells(ed.activePageId, cells);
+    });
+    const redNone = await redBand();
+    check("a borderless behind cell draws no gap line", redNone === 0, `red=${redNone}`);
 
     // ---------- 6. z-order reorder ----------
     // select the front cell through a real canvas tap (1350,1200 is inside the
