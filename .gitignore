@@ -3,3 +3,7 @@ dist/
 coverage/
 *.log
 .DS_Store
+rust/target/
+.dart_tool/
+flutter/build/
+flutter/.dart_tool/
