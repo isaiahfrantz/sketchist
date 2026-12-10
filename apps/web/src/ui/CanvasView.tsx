@@ -15,7 +15,7 @@ import {
   cellDocId, PagePersistence, pageToCanvas, rotateCellView, wrapText,
   pageContentBounds, clampPointToBox, clampShapeToBox, floodSelect, rotateCellShape, scaleCellShape,
   CellTemplateStore,
-  type Cell, type CellTransform, type StylusSample, type TopObject, type TileGrid, type Pt,
+  type Cell, type CellTransform, type StylusSample, type TopObject, type TileGrid, type Pt, type TextObject,
   type CellTemplate,
 } from "@gutterpen/engine";
 import { PAGE_W, PAGE_H, type BookEditor } from "../lib/editor";
@@ -27,7 +27,7 @@ import { toolCursorCss } from "./toolCursors";
 import {
   drawFrame, hitTestCells, nearCellEdge, screenToPage, cellRotateHandlePos,
   hitTestTopObjects, resizeBalloonCorner, rotateBalloonTo,
-  syncTextParent, textWorldFrame,
+  syncTextParent, textWorldFrame, clampTextInsideBubble,
 } from "../lib/compositor";
 import { exportPagePngBytes, exportBookCbzBytes, exportBookPdfBytes, exportBookWebtoonBytes } from "../lib/exporter";
 
@@ -842,13 +842,13 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline, onT
         // font AND box (a stale box re-wraps text against the wrong width)
         const out = objects.map((o2) =>
           o2.kind === "text" && o2.parent && o2.parent.id === drag.id
-            ? {
+            ? clampTextInsideBubble({
                 ...o2,
                 w: Math.max(20, o2.w * f),
                 h: Math.max(12, o2.h * f),
                 parent: { ...o2.parent, dx: o2.parent.dx * f, dy: o2.parent.dy * f },
                 text: { ...o2.text, fontSize: Math.max(6, Math.min(200, o2.text.fontSize * f)) },
-              }
+              } as TextObject, next)
             : o2,
         );
         const k = out.findIndex((x) => x.id === drag.id);
@@ -957,7 +957,13 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline, onT
           const sUp = surface();
           const objsUp = editor.objectsOf(sUp.pageId);
           const syncedUp = syncTextParent(objsUp, idUp);
-          if (syncedUp !== objsUp) editor.setObjects(sUp.pageId, syncedUp);
+          // user batch: a child that stays in the bubble ends locked inside it
+          const clampedUp = syncedUp.map((o2) => {
+            if (o2.kind !== "text" || !o2.parent) return o2;
+            const par = syncedUp.find((x) => x.id === o2.parent!.id);
+            return par?.kind === "balloon" ? clampTextInsideBubble(o2, par) : o2;
+          });
+          editor.setObjects(sUp.pageId, clampedUp);
         }
         void editor.saveBook();
         if (vecBefore) {

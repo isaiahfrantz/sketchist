@@ -754,6 +754,69 @@ export async function runSpec({ url }) {
     });
     check("user batch: inherit falls back to the user default (medium = 15)", w7 === 15, String(w7));
 
+    // ---------- user batch: caption lands on the selected bubble, locked ----------
+    await page.evaluate(() => {
+      window.__gpen.editor.setObjects(window.__gpen.editor.activePageId, []);
+    });
+    await page.click("[data-letter-mode]");
+    await page.click("[data-add-balloon]");
+    await page.waitForTimeout(150);
+    // tap the bubble body to select it (refreshes React state for addText)
+    const tapB7 = await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const b = ed.objectsOf(ed.activePageId).find((o) => o.kind === "balloon");
+      return { x: b.x + 40, y: b.y + 30 };
+    });
+    const tap7 = await toClient(tapB7.x, tapB7.y);
+    await page.mouse.click(tap7.x, tap7.y);
+    await page.waitForTimeout(150);
+    await page.click("[data-add-text]");
+    await page.waitForTimeout(200);
+    const cap6 = await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const objs = ed.objectsOf(ed.activePageId);
+      const t = objs.find((o) => o.kind === "text");
+      const b = objs.find((o) => o.kind === "balloon");
+      return {
+        parent: t.parent ? t.parent.id : null, bid: b.id,
+        dx: t.parent ? Math.round(t.parent.dx) : 99,
+        dy: t.parent ? Math.round(t.parent.dy) : 99,
+        w: Math.round(t.w), iw: Math.round(b.w * 0.84),
+      };
+    });
+    check("user batch: caption parents to the selected bubble, locked and sized",
+      cap6.parent === cap6.bid && Math.abs(cap6.dx) < 4 && Math.abs(cap6.dy) < 30 && cap6.w <= cap6.iw,
+      JSON.stringify(cap6));
+    // translating the bubble keeps the caption locked in the bubble frame
+    const pre7 = await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const t = ed.objectsOf(ed.activePageId).find((o) => o.kind === "text");
+      return { dx: t.parent.dx, dy: t.parent.dy };
+    });
+    await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const objs = ed.objectsOf(ed.activePageId).map((o) =>
+        o.kind === "balloon" ? { ...o, x: o.x + 200, y: o.y + 150 } : o);
+      ed.setObjects(ed.activePageId, objs);
+    });
+    const tapB7c = await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const b = ed.objectsOf(ed.activePageId).find((o) => o.kind === "balloon");
+      return { x: b.x + 40, y: b.y + 30 };
+    });
+    const tap7b = await toClient(tapB7c.x, tapB7c.y);
+    await page.mouse.click(tap7b.x, tap7b.y);
+    await page.waitForTimeout(150);
+    const post7 = await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const objs = ed.objectsOf(ed.activePageId);
+      const t = objs.find((o) => o.kind === "text");
+      const b = objs.find((o) => o.kind === "balloon");
+      return { dx: t.parent ? t.parent.dx : 99, dy: t.parent ? t.parent.dy : 99, bx: b.x };
+    });
+    check("user batch: translating the bubble keeps the caption locked in its frame",
+      post7.dx === pre7.dx && post7.dy === pre7.dy, JSON.stringify({ pre7, post7 }));
+
     if (failures.length) throw new Error(`${failures.length} check(s) failed: ${failures.join("; ")}`);
     console.log("R2 lock E2E: all checks passed");
   } finally {

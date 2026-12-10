@@ -253,10 +253,16 @@ export async function runSpec({ url }) {
     && Math.abs(afterH[0].x - beforeH[0].x - 100) < 2
     && Math.abs(afterH[0].y - beforeH[0].y - 60) < 2,
     JSON.stringify({ modeH, dx: afterH[0].x - beforeH[0].x, dy: afterH[0].y - beforeH[0].y }));
-  // lettering is a child of the bubble: corner-resize scales the font
+  // lettering is a child of the bubble: corner-resize scales the font.
+  // select the balloon explicitly — a centred caption now sits over the body
+  await page.evaluate(() => {
+    const ed = window.__gpen.editor;
+    const b = ed.objectsOf(ed.activePageId).find((o) => o.kind === "balloon");
+    ed.selectedObjectId = b.id;
+  });
   const fs0 = afterH[0].text?.fontSize;
   await drag([S(afterH[0].x + afterH[0].w, afterH[0].y + afterH[0].h),
-    S(afterH[0].x + afterH[0].w + afterH[0].w * 0.5, afterH[0].y + afterH[0].h)]);
+    S(afterH[0].x + afterH[0].w + afterH[0].w * 0.5, afterH[0].y + afterH[0].h + afterH[0].h * 0.25)]);
   await page.waitForTimeout(150);
   const afterR = await objects();
   const fs1 = afterR[0].text?.fontSize;

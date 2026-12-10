@@ -699,17 +699,45 @@ export function syncTextParent(objects: TopObject[], textId: string): TopObject[
       const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
       const cos = Math.cos(-b.rotation), sin = Math.sin(-b.rotation);
       const out = objects.slice();
-      out[i] = {
+      out[i] = clampTextInsideBubble({
         ...t, parent: {
           id: b.id,
           dx: (center.x - cx) * cos - (center.y - cy) * sin,
           dy: (center.x - cx) * sin + (center.y - cy) * cos,
         },
-      };
+      } as TextObject, b);
       return out;
     }
   }
   return objects;
+}
+
+/** User batch: measure a lettering block the way the renderer wraps it, so a
+ *  new caption's box starts at the text size instead of a fixed default. */
+export function measureTextBlock(style: LetteringStyle, maxW: number): { w: number; h: number } {
+  const m = document.createElement("canvas").getContext("2d")!;
+  const baseSize = style.smallCaps ? style.fontSize * 0.82 : style.fontSize;
+  m.font = letteringFont(style, baseSize);
+  const transform = letteringTransform(style);
+  const lines = wrapText(style.content, Math.max(40, maxW), (w) => m.measureText(w).width, transform);
+  let lw = 0;
+  for (const l of lines) lw = Math.max(lw, m.measureText(l).width);
+  return {
+    w: Math.min(Math.ceil(lw) + 8, Math.ceil(maxW)),
+    h: Math.ceil(lines.length * baseSize * 1.15) + 8,
+  };
+}
+
+/** User batch: keep a child text box locked inside the bubble's inner box —
+ *  shrink the box to the interior and clamp its anchored offset. */
+export function clampTextInsideBubble(t: TextObject, b: BalloonObject): TextObject {
+  if (!t.parent || t.parent.id !== b.id) return t;
+  const iw = b.w * 0.84, ih = b.h * 0.78;
+  const w = Math.min(t.w, iw), h = Math.min(t.h, ih);
+  const mx = (iw - w) / 2, my = (ih - h) / 2;
+  const dx = Math.max(-mx, Math.min(mx, t.parent.dx));
+  const dy = Math.max(-my, Math.min(my, t.parent.dy));
+  return { ...t, w, h, parent: { ...t.parent, dx, dy } };
 }
 
 /**

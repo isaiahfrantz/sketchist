@@ -6,11 +6,11 @@ import {
   StampStore, makeBalloon, makeText, defaultLettering, LETTERING_PRESETS, readJson, writeJson,
   makeCell, newCellId, buildRepeatCell, CellTemplateStore, shapeBounds, fitShapeToBox,
   TEMPLATES, getTemplate, CELL_BORDER_PRESETS, defaultBorder,
-  type Cell, type StampMeta, type StampMask, type ToolSpec, type TopObject, type BalloonObject, type LetteringStyle,
+  type Cell, type StampMeta, type StampMask, type ToolSpec, type TopObject, type BalloonObject, type LetteringStyle, type TextObject,
   type CellShape, type CellTemplate, type Pt,
 } from "@gutterpen/engine";
 import { clipboard, copySelection, copyShapeSelection, copyMaskSelection, eraseShapeSelection, pasteRasterAt, pasteObjects } from "../lib/clipboard";
-import { syncTextParent } from "../lib/compositor";
+import { syncTextParent, measureTextBlock } from "../lib/compositor";
 import { primePrefs, cachedBorderWidth } from "../lib/prefs";
 import { growSelection, shrinkSelection, recolorSelection, invertSelection, flipSelection, rotateSelection, stretchSelection, eraseSelection, clearSelection } from "../lib/selectionOps";
 import { PAGE_W, PAGE_H, pageLabel, DEFAULT_CELL_GAP, CELLS_CONFIG, type BookEditor } from "../lib/editor";
@@ -1515,8 +1515,18 @@ function LetterControls({ editor, bump }: { editor: BookEditor; bump(): void }) 
   const addText = () => {
     if (s.kind !== "page") return;
     const before = editor.snapshotScene(s.pageId);
-    const t = makeText(PAGE_W / 2 - 160, PAGE_H / 2 - 30, { text: defaultLettering("CAPTION") });
-    // §6.38i: a caption dropped onto a bubble becomes its child
+    // user batch: drop the caption onto the SELECTED bubble (or page centre)
+    // sized to the text, so the box never starts oversized or unattached
+    const selO = objects.find((o) => o.id === editor.selectedObjectId);
+    const parB = selO?.kind === "balloon" ? selO : undefined;
+    const base = makeText(0, 0, { text: defaultLettering("CAPTION") });
+    const mb = measureTextBlock(base.text, parB ? parB.w * 0.84 : 320);
+    const t: TextObject = {
+      ...base, w: mb.w, h: mb.h,
+      x: parB ? parB.x + parB.w / 2 - mb.w / 2 : PAGE_W / 2 - mb.w / 2,
+      y: parB ? parB.y + parB.h / 2 - mb.h / 2 : PAGE_H / 2 - mb.h / 2,
+    };
+    // §6.38i: a caption dropped onto a bubble becomes its child (locked inside)
     editor.setObjects(s.pageId, syncTextParent([...objects, t], t.id));
     editor.commitVector(s.pageId, "objects", before,
       { cells: editor.cellsOf(s.pageId), objects: editor.objectsOf(s.pageId) });
