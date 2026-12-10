@@ -7,20 +7,17 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `drain_dirty`, `lock`, `registry`, `spec_for`
+// These functions are ignored because they are not marked as `pub`: `drain_dirty`, `lock`, `registry`, `spec_for`, `stabilize_with`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Session`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `eq`, `eq`, `fmt`, `fmt`
 
-/// Open a stroke session on a fresh page grid. Returns the session handle.
-Future<int> strokeOpen({
-  required String toolId,
-  required int width,
-  required int height,
-}) => RustLib.instance.api.crateStrokeStrokeOpen(
-  toolId: toolId,
-  width: width,
-  height: height,
-);
+/// Open a stroke session ONTO an existing surface. Returns the session handle
+/// (0 when the surface handle is unknown).
+Future<int> strokeOpen({required int surface, required String toolId}) =>
+    RustLib.instance.api.crateStrokeStrokeOpen(
+      surface: surface,
+      toolId: toolId,
+    );
 
 /// Push one batch of raw samples; returns the tiles that changed.
 Future<List<DirtyTile>> strokePush({
@@ -31,24 +28,25 @@ Future<List<DirtyTile>> strokePush({
   samples: samples,
 );
 
-/// Read one tile's bytes (for full re-upload / debugging).
+/// Read one tile's bytes from a SURFACE (full re-upload / debugging).
 Future<Uint8List> strokeTile({
-  required int session,
+  required int surface,
   required int tx,
   required int ty,
 }) => RustLib.instance.api.crateStrokeStrokeTile(
-  session: session,
+  surface: surface,
   tx: tx,
   ty: ty,
 );
 
-/// PNG bytes of one tile (the Dart upload path decodes these to ui.Image).
+/// PNG bytes of one tile of a SURFACE (disk persistence / debug only; the live
+/// upload path uses raw RGBA from stroke_push — review BUG-RASTER-01).
 Future<Uint8List> strokeTilePng({
-  required int session,
+  required int surface,
   required int tx,
   required int ty,
 }) => RustLib.instance.api.crateStrokeStrokeTilePng(
-  session: session,
+  surface: surface,
   tx: tx,
   ty: ty,
 );

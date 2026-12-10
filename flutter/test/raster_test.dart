@@ -14,14 +14,27 @@ const kPngB64 =
 class FakeRasterBackend implements RasterBackend {
   int next = 1;
   int pngCalls = 0;
-  final opened = <String>[];
+  final surfaces = <int>[];
+  final closedSurfaces = <int>[];
+  final sessions = <int>[];
+  final closedSessions = <int>[];
   final pushes = <int>[];
-  final closed = <int>[];
 
   @override
-  Future<int> open(String toolId, int width, int height) async {
-    opened.add(toolId);
-    return next++;
+  Future<int> openSurface(int width, int height) async => next++;
+
+  @override
+  Future<bool> closeSurface(int surface) async {
+    closedSurfaces.add(surface);
+    return true;
+  }
+
+  @override
+  Future<int> beginStroke(int surface, String toolId) async {
+    surfaces.add(surface);
+    final s = next++;
+    sessions.add(s);
+    return s;
   }
 
   @override
@@ -34,16 +47,13 @@ class FakeRasterBackend implements RasterBackend {
   }
 
   @override
-  Future<bool> close(int session) async {
-    closed.add(session);
+  Future<bool> endStroke(int session) async {
+    closedSessions.add(session);
     return true;
   }
 
   @override
-  Future<Uint8List> tile(int session, int tx, int ty) async => _bytes;
-
-  @override
-  Future<Uint8List> tilePng(int session, int tx, int ty) async {
+  Future<Uint8List> tilePng(int surface, int tx, int ty) async {
     pngCalls++;
     return base64Decode(kPngB64);
   }
@@ -58,9 +68,9 @@ void main() {
   group('StrokeController', () {
     test('begin opens a session and creates the tile cache', () async {
       final backend = FakeRasterBackend();
-      final c = StrokeController(backend: backend);
-      await c.begin('core.pen', 512, 512);
-      expect(backend.opened, ['core.pen']);
+      final c = StrokeController(backend: backend, surface: 1);
+      await c.begin('core.pen');
+      expect(backend.surfaces, [1]);
       expect(c.cache, isNotNull);
       expect(c.cache!.tiles, isEmpty);
     });
@@ -70,9 +80,10 @@ void main() {
       final keys = <String>[];
       final c = StrokeController(
         backend: backend,
+        surface: 1,
         onDirty: keys.add,
       );
-      await c.begin('core.pen', 512, 512);
+      await c.begin('core.pen');
       await c.feed(const [SampleDto(x: 1, y: 2, t: 0, pressure: 0.5)]);
       expect(backend.pushes, [c.session]);
       expect(c.cache!.tiles.keys, ['0,0', '1,0']);
@@ -81,20 +92,20 @@ void main() {
 
     test('feed with no samples is a no-op', () async {
       final backend = FakeRasterBackend();
-      final c = StrokeController(backend: backend);
-      await c.begin('core.pen', 512, 512);
+      final c = StrokeController(backend: backend, surface: 1);
+      await c.begin('core.pen');
       await c.feed(const []);
       expect(backend.pushes, isEmpty);
     });
 
     test('end closes the session and clears the cache', () async {
       final backend = FakeRasterBackend();
-      final c = StrokeController(backend: backend);
-      await c.begin('core.pen', 512, 512);
+      final c = StrokeController(backend: backend, surface: 1);
+      await c.begin('core.pen');
       final s = c.session;
       await c.feed(const [SampleDto(x: 1, y: 1, t: 0, pressure: 0.5)]);
       await c.end();
-      expect(backend.closed, [s]);
+      expect(backend.closedSessions, [s]);
       expect(c.cache, isNull);
       // feeding after end is a no-op
       await c.feed(const [SampleDto(x: 1, y: 1, t: 0, pressure: 0.5)]);
@@ -103,12 +114,12 @@ void main() {
 
     test('begin twice closes the previous session', () async {
       final backend = FakeRasterBackend();
-      final c = StrokeController(backend: backend);
-      await c.begin('core.pen', 512, 512);
+      final c = StrokeController(backend: backend, surface: 1);
+      await c.begin('core.pen');
       final first = c.session;
-      await c.begin('core.eraser', 512, 512);
-      expect(backend.closed, [first]);
-      expect(backend.opened, ['core.pen', 'core.eraser']);
+      await c.begin('core.eraser');
+      expect(backend.closedSessions, [first]);
+      expect(backend.surfaces, [1, 1]);
     });
   });
 
@@ -145,8 +156,12 @@ void main() {
     test('controller feed loads images for every dirty tile', () async {
       final backend = FakeRasterBackend();
       final images = FfiTileImages(backend);
-      final c = StrokeController(backend: backend, images: images);
-      await c.begin('core.pen', 512, 512);
+      final c = StrokeController(
+        backend: backend,
+        surface: 1,
+        images: images,
+      );
+      await c.begin('core.pen');
       await c.feed(const [SampleDto(x: 1, y: 1, t: 0, pressure: 0.5)]);
       // parallel decodes finish in arbitrary order
       expect(images.loaded.keys, unorderedEquals(['0,0', '1,0']));

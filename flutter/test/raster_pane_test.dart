@@ -13,8 +13,12 @@ void main() {
       (tester) async {
     final backend = FakeRasterBackend();
     final images = FfiTileImages(backend);
-    final c = StrokeController(backend: backend, images: images);
-    await c.begin('core.pen', 512, 512);
+    final c = StrokeController(
+      backend: backend,
+      surface: 1,
+      images: images,
+    );
+    await c.begin('core.pen');
     // codec decoding needs the real async zone, not the widget-test fake clock
     await tester.runAsync(
       () => c.feed(const [SampleDto(x: 10, y: 10, t: 0, pressure: 0.5)]),
@@ -43,13 +47,13 @@ void main() {
 
 class _DeadBackend extends FakeRasterBackend {
   @override
-  Future<int> open(String toolId, int width, int height) async => -1;
+  Future<int> beginStroke(int surface, String toolId) async => -1;
 
   @override
   Future<List<DirtyTile>> push(int session, List<SampleDto> samples) async =>
       const [];
 
   @override
-  Future<Uint8List> tilePng(int session, int tx, int ty) async =>
+  Future<Uint8List> tilePng(int surface, int tx, int ty) async =>
       Uint8List(0);
 }

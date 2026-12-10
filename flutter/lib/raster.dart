@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'bridge/selection.dart';
 import 'bridge/stroke.dart';
 
 /// Page-side raster pipeline (M2b): stroke sessions live in Rust (`gpen-ffi`);
@@ -8,34 +9,42 @@ import 'bridge/stroke.dart';
 /// backend is injectable so all controller logic is testable without the
 /// native library (same pattern as `StatsBackend`).
 abstract class RasterBackend {
-  Future<int> open(String toolId, int width, int height);
+  /// Open a persistent surface (page/cell canvas); survives strokes.
+  Future<int> openSurface(int width, int height);
+  Future<bool> closeSurface(int surface);
+
+  /// Attach a stroke session to a surface (BUG-FFI-02: sessions no longer
+  /// own grids, so stroke N sees stroke N-1's pixels).
+  Future<int> beginStroke(int surface, String toolId);
   Future<List<DirtyTile>> push(int session, List<SampleDto> samples);
-  Future<bool> close(int session);
-  Future<Uint8List> tile(int session, int tx, int ty);
-  Future<Uint8List> tilePng(int session, int tx, int ty);
+  Future<bool> endStroke(int session);
+  Future<Uint8List> tilePng(int surface, int tx, int ty);
 }
 
 class FfiRasterBackend implements RasterBackend {
   const FfiRasterBackend();
 
   @override
-  Future<int> open(String toolId, int width, int height) =>
-      strokeOpen(toolId: toolId, width: width, height: height);
+  Future<int> openSurface(int width, int height) =>
+      pageOpen(width: width, height: height);
+
+  @override
+  Future<bool> closeSurface(int surface) => pageClose(page: surface);
+
+  @override
+  Future<int> beginStroke(int surface, String toolId) =>
+      strokeOpen(surface: surface, toolId: toolId);
 
   @override
   Future<List<DirtyTile>> push(int session, List<SampleDto> samples) =>
       strokePush(session: session, samples: samples);
 
   @override
-  Future<bool> close(int session) => strokeClose(session: session);
+  Future<bool> endStroke(int session) => strokeClose(session: session);
 
   @override
-  Future<Uint8List> tile(int session, int tx, int ty) =>
-      strokeTile(session: session, tx: tx, ty: ty);
-
-  @override
-  Future<Uint8List> tilePng(int session, int tx, int ty) =>
-      strokeTilePng(session: session, tx: tx, ty: ty);
+  Future<Uint8List> tilePng(int surface, int tx, int ty) =>
+      strokeTilePng(surface: surface, tx: tx, ty: ty);
 }
 
 /// Tiles touched since the last frame, keyed "tx,ty".
@@ -58,7 +67,7 @@ class TileCache {
 
 /// Decoded tile images with in-flight dedupe (M2c upload path).
 abstract class TileImages {
-  void bind(int session);
+  void bind(int surface);
   Future<ui.Image?> image(String key);
   Map<String, ui.Image> get loaded;
   void dispose();
@@ -71,11 +80,11 @@ class FfiTileImages implements TileImages {
   final RasterBackend backend;
   final Map<String, ui.Image> _loaded = {};
   final Map<String, Future<ui.Image?>> _inflight = {};
-  int _session = -1;
+  int _surface = -1;
 
   @override
-  void bind(int session) {
-    _session = session;
+  void bind(int surface) {
+    _surface = surface;
   }
 
   @override
@@ -88,7 +97,7 @@ class FfiTileImages implements TileImages {
     return _inflight.putIfAbsent(key, () async {
       final parts = key.split(',');
       final png = await backend.tilePng(
-        _session,
+        _surface,
         int.parse(parts[0]),
         int.parse(parts[1]),
       );
@@ -117,9 +126,17 @@ class FfiTileImages implements TileImages {
 
 /// Drives a Rust stroke session and caches its dirty tiles.
 class StrokeController {
-  StrokeController({required this.backend, this.onDirty, this.images});
+  StrokeController({
+    required this.backend,
+    required this.surface,
+    this.onDirty,
+    this.images,
+  });
 
   final RasterBackend backend;
+
+  /// The persistent surface strokes draw onto (BUG-FFI-02).
+  final int surface;
   final void Function(String tileKey)? onDirty;
   final TileImages? images;
 
@@ -128,16 +145,11 @@ class StrokeController {
 
   int get session => _session ?? (throw StateError('stroke session not open'));
 
-  Future<void> begin(
-    String toolId,
-    int width,
-    int height, {
-    int tileSize = 256,
-  }) async {
+  Future<void> begin(String toolId, {int tileSize = 256}) async {
     await end();
-    _session = await backend.open(toolId, width, height);
+    _session = await backend.beginStroke(surface, toolId);
     cache = TileCache(tileSize);
-    images?.bind(_session!);
+    images?.bind(surface);
   }
 
   Future<void> feed(List<SampleDto> samples) async {
@@ -160,10 +172,11 @@ class StrokeController {
     }
   }
 
+  /// Close the session; the surface and its pixels survive (BUG-FFI-02).
   Future<void> end() async {
     final s = _session;
     _session = null;
     cache = null;
-    if (s != null) await backend.close(s);
+    if (s != null) await backend.endStroke(s);
   }
 }

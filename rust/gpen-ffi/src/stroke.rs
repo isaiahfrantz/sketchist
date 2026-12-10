@@ -13,7 +13,6 @@ use gpen_core::input::PointerType;
 use gpen_core::raster::stroke::IncrementalDabber;
 use gpen_core::raster::tool::{CORE_PACK, ToolSpec};
 use gpen_core::raster::TileGrid;
-use gpen_core::raster::PageSize;
 
 /// One raw pointer sample as delivered by the platform (page coords, ms).
 #[frb]
@@ -35,7 +34,8 @@ pub struct DirtyTile {
 }
 
 struct Session {
-    grid: TileGrid,
+    /// BUG-FFI-02: the shared surface this stroke draws onto (never owned).
+    surface: u32,
     spec: ToolSpec,
     dabber: IncrementalDabber,
     /// BUG-RUST-01: smoothing state lives for the whole stroke, not per push.
@@ -69,19 +69,24 @@ fn spec_for(tool_id: &str) -> ToolSpec {
         .unwrap_or_else(|| CORE_PACK[0].clone())
 }
 
-/// Open a stroke session on a fresh page grid. Returns the session handle.
+/// Open a stroke session ONTO an existing surface. Returns the session handle
+/// (0 when the surface handle is unknown).
 #[frb]
-pub fn stroke_open(tool_id: String, width: u32, height: u32) -> u32 {
+pub fn stroke_open(surface: u32, tool_id: String) -> u32 {
+    if !crate::surface::has(surface) {
+        return 0;
+    }
+    let spec = spec_for(&tool_id);
     let mut reg = lock();
     let id = reg.next;
     reg.next += 1;
     reg.sessions.insert(
         id,
         Session {
-            grid: TileGrid::new(PageSize { width, height }, 256),
-            spec: spec_for(&tool_id),
-            dabber: IncrementalDabber::new(spec_for(&tool_id)),
-            stabilizer: Stabilizer::new(spec_for(&tool_id).smoothing),
+            surface,
+            dabber: IncrementalDabber::new(spec.clone()),
+            stabilizer: Stabilizer::new(spec.smoothing),
+            spec,
         },
     );
     id
@@ -90,48 +95,57 @@ pub fn stroke_open(tool_id: String, width: u32, height: u32) -> u32 {
 /// Push one batch of raw samples; returns the tiles that changed.
 #[frb]
 pub fn stroke_push(session: u32, samples: Vec<SampleDto>) -> Vec<DirtyTile> {
-    let mut reg = lock();
-    let Some(s) = reg.sessions.get_mut(&session) else {
-        return Vec::new();
+    // Phase 1: stabilize + interpolate dabs under the session lock (no grid).
+    let (surface, spec, dabs) = {
+        let mut reg = lock();
+        let Some(s) = reg.sessions.get_mut(&session) else {
+            return Vec::new();
+        };
+        let mut pts: Vec<StylusSample> = samples
+            .iter()
+            .map(|p| StylusSample {
+                x: p.x,
+                y: p.y,
+                t: p.t,
+                pressure: p.pressure,
+                tilt_x: 0.0,
+                tilt_y: 0.0,
+                altitude_angle: None,
+                azimuth_angle: None,
+                twist: None,
+                pointer_type: PointerType::Pen,
+                buttons: 0,
+                is_primary: true,
+            })
+            .collect();
+        // streamline smoothing lives in Rust (one source of truth with TS); the
+        // Stabilizer is per-session so single-sample frames keep smoothing state.
+        stabilize_with(&mut s.stabilizer, &mut pts);
+        let mut dabs = Vec::new();
+        for p in &pts {
+            // live path: stamp exactly the dabs this batch covered
+            dabs.extend(s.dabber.push(*p));
+        }
+        (s.surface, s.spec.clone(), dabs)
     };
-    let mut pts: Vec<StylusSample> = samples
-        .iter()
-        .map(|p| StylusSample {
-            x: p.x,
-            y: p.y,
-            t: p.t,
-            pressure: p.pressure,
-            tilt_x: 0.0,
-            tilt_y: 0.0,
-            altitude_angle: None,
-            azimuth_angle: None,
-            twist: None,
-            pointer_type: PointerType::Pen,
-            buttons: 0,
-            is_primary: true,
-        })
-        .collect();
-    // streamline smoothing lives in Rust (one source of truth with TS); the
-    // Stabilizer is per-session so single-sample frames keep smoothing state.
-    stabilize_with(&mut s.stabilizer, &mut pts);
+    // Phase 2: stamp onto the SHARED surface (separate lock; never nested).
     let color = gpen_core::raster::dab::Rgba {
-        r: s.spec.color.0,
-        g: s.spec.color.1,
-        b: s.spec.color.2,
+        r: spec.color.0,
+        g: spec.color.1,
+        b: spec.color.2,
         a: 1.0,
     };
-    let eraser = matches!(s.spec.renderer, gpen_core::raster::tool::DabRenderer::Eraser);
-    let seed = (s.spec.id.len() * 7919) as i32;
-    for p in &pts {
-        // live path: stamp exactly the dabs this batch covered (no closing tip)
-        let dabs = s.dabber.push(*p);
+    let eraser = matches!(spec.renderer, gpen_core::raster::tool::DabRenderer::Eraser);
+    let seed = (spec.id.len() * 7919) as i32;
+    crate::surface::with_grid(surface, |grid| {
         for d in &dabs {
             gpen_core::raster::stroke::stamp_dab_for(
-                &mut s.grid, &s.spec, d, color, eraser, s.spec.texture_jitter, seed, None,
+                grid, &spec, d, color, eraser, spec.texture_jitter, seed, None,
             );
         }
-    }
-    drain_dirty(&mut s.grid)
+        drain_dirty(grid)
+    })
+    .unwrap_or_default()
 }
 
 /// Stabilize a batch in place with a session-owned Stabilizer.
@@ -158,27 +172,21 @@ fn drain_dirty(grid: &mut TileGrid) -> Vec<DirtyTile> {
         .collect()
 }
 
-/// Read one tile's bytes (for full re-upload / debugging).
+/// Read one tile's bytes from a SURFACE (full re-upload / debugging).
 #[frb]
-pub fn stroke_tile(session: u32, tx: u32, ty: u32) -> Vec<u8> {
-    let reg = lock();
-    match reg.sessions.get(&session) {
-        Some(s) => s.grid.tile_bytes(tx as usize, ty as usize),
-        None => Vec::new(),
-    }
+pub fn stroke_tile(surface: u32, tx: u32, ty: u32) -> Vec<u8> {
+    crate::surface::with_grid_ro(surface, |g| g.tile_bytes(tx as usize, ty as usize))
+        .unwrap_or_default()
 }
 
-/// PNG bytes of one tile (the Dart upload path decodes these to ui.Image).
+/// PNG bytes of one tile of a SURFACE (disk persistence / debug only; the live
+/// upload path uses raw RGBA from stroke_push — review BUG-RASTER-01).
 #[frb]
-pub fn stroke_tile_png(session: u32, tx: u32, ty: u32) -> Vec<u8> {
-    let reg = lock();
-    match reg.sessions.get(&session) {
-        Some(s) => gpen_format::encode_tile_png(
-            &s.grid.tile_bytes(tx as usize, ty as usize),
-            s.grid.tile_size,
-        ),
-        None => Vec::new(),
-    }
+pub fn stroke_tile_png(surface: u32, tx: u32, ty: u32) -> Vec<u8> {
+    crate::surface::with_grid_ro(surface, |g| {
+        gpen_format::encode_tile_png(&g.tile_bytes(tx as usize, ty as usize), g.tile_size)
+    })
+    .unwrap_or_default()
 }
 
 /// Close a session; returns false if the handle was unknown.
@@ -205,7 +213,8 @@ mod tests {
 
     #[test]
     fn stroke_session_emits_dirty_tiles_and_closes() {
-        let s = stroke_open("core.pen".to_string(), 512, 512);
+        let surf = crate::surface::surface_open(512, 512);
+        let s = stroke_open(surf, "core.pen".to_string());
         let tiles = stroke_push(s, samples(12));
         assert!(!tiles.is_empty(), "a stroke must dirty tiles");
         // every emitted tile carries a full tile of bytes
@@ -217,22 +226,23 @@ mod tests {
         assert!(again.is_empty(), "no motion => no dirty tiles");
         // tile read matches what was emitted
         let tile0 = tiles[0].clone();
-        let read = stroke_tile(s, tile0.tx, tile0.ty);
+        let read = stroke_tile(surf, tile0.tx, tile0.ty);
         assert_eq!(read, tile0.data);
         // PNG upload path: magic bytes for a live tile, empty for dead ones
-        let png = stroke_tile_png(s, tile0.tx, tile0.ty);
+        let png = stroke_tile_png(surf, tile0.tx, tile0.ty);
         assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n");
         assert!(stroke_close(s));
-        assert!(stroke_tile_png(s, 0, 0).is_empty());
         assert!(!stroke_close(s), "closing twice is false");
-        assert!(stroke_tile(s, 0, 0).is_empty());
+        // BUG-FFI-02: the surface outlives its sessions — stroke 1's ink stays
+        assert!(!stroke_tile(surf, tile0.tx, tile0.ty).is_empty());
         assert!(stroke_push(s, samples(3)).is_empty());
     }
 
     #[test]
     fn stroke_frame_budget_under_8ms() {
         // M2 gate: stamping a 60-sample frame (120 Hz => ~8ms budget headroom)
-        let s = stroke_open("core.brush".to_string(), 1600, 2200);
+        let surf = crate::surface::surface_open(1600, 2200);
+        let s = stroke_open(surf, "core.brush".to_string());
         stroke_push(s, samples(4)); // warmup: tile alloc + caches
         let start = std::time::Instant::now();
         for f in 0..8 {

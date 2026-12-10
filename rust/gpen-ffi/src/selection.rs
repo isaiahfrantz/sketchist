@@ -1,12 +1,8 @@
 //! Selection over FFI (M4b): page-grid registry + magic-select endpoints and
 //! mask ops, so Flutter drives selection without touching TileGrid directly.
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
-
 use flutter_rust_bridge::frb;
 
 use gpen_core::raster::dab::deposit;
-use gpen_core::raster::{PageSize, TileGrid};
 use gpen_core::selection::{self, Clip, FlipAxis, SelMask};
 
 #[frb]
@@ -28,25 +24,6 @@ pub struct ClipDto {
     pub height: u32,
     pub ox: i32,
     pub oy: i32,
-}
-
-struct Registry {
-    next: u32,
-    pages: HashMap<u32, TileGrid>,
-}
-
-fn registry() -> &'static Mutex<Registry> {
-    static REG: OnceLock<Mutex<Registry>> = OnceLock::new();
-    REG.get_or_init(|| {
-        Mutex::new(Registry {
-            next: 1,
-            pages: HashMap::new(),
-        })
-    })
-}
-
-fn lock() -> std::sync::MutexGuard<'static, Registry> {
-    registry().lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn to_dto(m: &SelMask) -> SelMaskDto {
@@ -101,32 +78,25 @@ fn clip_from_dto(d: &ClipDto) -> Option<Clip> {
     })
 }
 
-/// Open an empty page grid; returns the page handle.
+/// Open a page surface (alias of the unified surface registry).
 #[frb]
 pub fn page_open(width: u32, height: u32) -> u32 {
-    let mut reg = lock();
-    let id = reg.next;
-    reg.next += 1;
-    reg.pages
-        .insert(id, TileGrid::new(PageSize { width, height }, 256));
-    id
+    crate::surface::surface_open(width, height)
 }
 
 /// Stamp one opaque pixel (test/UI ink).
 #[frb]
 pub fn page_stamp(page: u32, x: i32, y: i32, r: u8, g: u8, b: u8) {
-    if let Some(grid) = lock().pages.get_mut(&page) {
+    crate::surface::with_grid(page, |grid| {
         deposit(grid, x, y, r, g, b, 1.0, false);
-    }
+    });
 }
 
 /// Read one pixel (None outside the page); used by tests and overlays.
 #[frb]
 pub fn page_pixel(page: u32, x: i32, y: i32) -> Option<Vec<u8>> {
-    lock()
-        .pages
-        .get(&page)
-        .and_then(|g| g.get_pixel(x, y))
+    crate::surface::with_grid_ro(page, |g| g.get_pixel(x, y))
+        .flatten()
         .map(|p| p.to_vec())
 }
 
@@ -138,11 +108,11 @@ pub fn sel_flood(page: u32, x: i32, y: i32, tolerance: i32, gap: i32) -> Option<
         gap: Some(gap),
         ink_alpha: None,
     };
-    lock()
-        .pages
-        .get(&page)
-        .and_then(|g| selection::flood_select(g, x as f64, y as f64, &opts))
-        .map(|m| to_dto(&m))
+    crate::surface::with_grid_ro(page, |g| {
+        selection::flood_select(g, x as f64, y as f64, &opts)
+    })
+    .flatten()
+    .map(|m| to_dto(&m))
 }
 
 /// Dilate a mask by r px, optionally clamped to page bounds.
@@ -173,46 +143,46 @@ pub fn sel_shrink(mask: SelMaskDto, r: i32) -> Option<SelMaskDto> {
 /// Masked ink as a tight clip (clipboard copy/cut).
 #[frb]
 pub fn sel_extract(page: u32, mask: SelMaskDto) -> Option<ClipDto> {
-    lock()
-        .pages
-        .get(&page)
-        .and_then(|g| from_dto(&mask).map(|m| clip_to_dto(&selection::extract_mask(g, &m))))
+    crate::surface::with_grid_ro(page, |g| {
+        from_dto(&mask).map(|m| clip_to_dto(&selection::extract_mask(g, &m)))
+    })
+    .flatten()
 }
 
 /// Erase every masked pixel (cut / Delete).
 #[frb]
 pub fn sel_erase(page: u32, mask: SelMaskDto) {
-    if let Some(grid) = lock().pages.get_mut(&page) {
+    crate::surface::with_grid(page, |grid| {
         if let Some(m) = from_dto(&mask) {
             selection::erase_mask(grid, &m);
         }
-    }
+    });
 }
 
 /// Paint masked ink flat, keeping alpha; returns the recolored count.
 #[frb]
 pub fn sel_recolor(page: u32, mask: SelMaskDto, r: u8, g: u8, b: u8) -> u32 {
-    lock()
-        .pages
-        .get_mut(&page)
-        .and_then(|grid| from_dto(&mask).map(|m| selection::recolor_mask(grid, &m, [r, g, b]) as u32))
-        .unwrap_or(0)
+    crate::surface::with_grid(page, |grid| {
+        from_dto(&mask).map(|m| selection::recolor_mask(grid, &m, [r, g, b]) as u32)
+    })
+    .flatten()
+    .unwrap_or(0)
 }
 
 /// Invert masked RGB; returns the count.
 #[frb]
 pub fn sel_invert(page: u32, mask: SelMaskDto) -> u32 {
-    lock()
-        .pages
-        .get_mut(&page)
-        .and_then(|grid| from_dto(&mask).map(|m| selection::invert_mask(grid, &m) as u32))
-        .unwrap_or(0)
+    crate::surface::with_grid(page, |grid| {
+        from_dto(&mask).map(|m| selection::invert_mask(grid, &m) as u32)
+    })
+    .flatten()
+    .unwrap_or(0)
 }
 
 /// Flip masked ink h/v in place; returns the new mask.
 #[frb]
 pub fn sel_flip(page: u32, mask: SelMaskDto, horizontal: bool) -> Option<SelMaskDto> {
-    lock().pages.get_mut(&page).and_then(|g| {
+    crate::surface::with_grid(page, |g| {
         from_dto(&mask).and_then(|m| {
             selection::flip_mask(
                 g,
@@ -222,48 +192,45 @@ pub fn sel_flip(page: u32, mask: SelMaskDto, horizontal: bool) -> Option<SelMask
             .map(|nm| to_dto(&nm))
         })
     })
+    .flatten()
 }
 
 /// Rotate masked ink 90/180/270 clockwise about the bbox corner.
 #[frb]
 pub fn sel_rotate(page: u32, mask: SelMaskDto, deg: u32) -> Option<SelMaskDto> {
-    lock()
-        .pages
-        .get_mut(&page)
-        .and_then(|g| {
-            from_dto(&mask)
-                .and_then(|m| selection::rotate_mask(g, &m, deg))
-                .map(|nm| to_dto(&nm))
-        })
+    crate::surface::with_grid(page, |g| {
+        from_dto(&mask)
+            .and_then(|m| selection::rotate_mask(g, &m, deg))
+            .map(|nm| to_dto(&nm))
+    })
+    .flatten()
 }
 
 /// Stretch masked ink by (fx, fy).
 #[frb]
 pub fn sel_stretch(page: u32, mask: SelMaskDto, fx: f64, fy: f64) -> Option<SelMaskDto> {
-    lock()
-        .pages
-        .get_mut(&page)
-        .and_then(|g| {
-            from_dto(&mask)
-                .and_then(|m| selection::stretch_mask(g, &m, fx, fy))
-                .map(|nm| to_dto(&nm))
-        })
+    crate::surface::with_grid(page, |g| {
+        from_dto(&mask)
+            .and_then(|m| selection::stretch_mask(g, &m, fx, fy))
+            .map(|nm| to_dto(&nm))
+    })
+    .flatten()
 }
 
 /// Paste a clip onto a page (cross-surface clipboard put).
 #[frb]
 pub fn sel_paste(page: u32, clip: ClipDto, dx: i32, dy: i32) {
-    if let Some(grid) = lock().pages.get_mut(&page) {
+    crate::surface::with_grid(page, |grid| {
         if let Some(c) = clip_from_dto(&clip) {
             selection::paste_clip(grid, &c, dx, dy);
         }
-    }
+    });
 }
 
 /// Close a page; returns false for an unknown handle.
 #[frb]
 pub fn page_close(page: u32) -> bool {
-    lock().pages.remove(&page).is_some()
+    crate::surface::surface_close(page)
 }
 
 #[cfg(test)]
