@@ -39,8 +39,20 @@ pub_get_once() {
 
 case "$MODE" in
   setup)
+    echo "==> refreshing apt index (stale lists on this box caused the"
+    echo "    'not going to be installed' dependency conflicts)"
+    sudo apt update
     echo "==> installing Linux desktop toolchain (sudo apt)"
-    sudo apt install -y clang libgtk-3-dev mesa-utils
+    if ! sudo apt install -y clang libgtk-3-dev mesa-utils; then
+      echo "" >&2
+      echo "install failed — diagnostics:" >&2
+      apt-mark showhold >&2 || true
+      apt-cache policy clang clang-22 libx11-6 libgtk-3-dev 2>&1 | head -25 >&2 || true
+      echo "" >&2
+      echo "If candidates still trail installed versions the mirror is behind:" >&2
+      echo "  sudo apt full-upgrade    # or point sources at archive.ubuntu.com" >&2
+      exit 1
+    fi
     flutter doctor 2>/dev/null | sed -n '/Linux toolchain/,/Connected/p' || true
     ;;
   run)
