@@ -1,13 +1,19 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gutterpen/bridge/stroke.dart';
 import 'package:gutterpen/raster.dart';
 
+/// 2x2 opaque red PNG (uploaded tile fixture).
+const kPngB64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII=';
+
 /// In-memory backend: records calls, returns canned dirty tiles. The real
 /// [FfiRasterBackend] needs the native lib and is exercised on-device.
 class FakeRasterBackend implements RasterBackend {
   int next = 1;
+  int pngCalls = 0;
   final opened = <String>[];
   final pushes = <int>[];
   final closed = <int>[];
@@ -36,10 +42,19 @@ class FakeRasterBackend implements RasterBackend {
   @override
   Future<Uint8List> tile(int session, int tx, int ty) async => _bytes;
 
+  @override
+  Future<Uint8List> tilePng(int session, int tx, int ty) async {
+    pngCalls++;
+    return base64Decode(kPngB64);
+  }
+
   static final Uint8List _bytes = Uint8List(4);
 }
 
 void main() {
+  // ui codec decoding needs the bindings even outside testWidgets
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   group('StrokeController', () {
     test('begin opens a session and creates the tile cache', () async {
       final backend = FakeRasterBackend();
@@ -96,4 +111,53 @@ void main() {
       expect(backend.opened, ['core.pen', 'core.eraser']);
     });
   });
+
+  group('FfiTileImages', () {
+    test('decodes a tile once and dedupes repeat requests', () async {
+      final backend = FakeRasterBackend();
+      final images = FfiTileImages(backend);
+      images.bind(7);
+      final a = await images.image('0,0');
+      final b = await images.image('0,0');
+      expect(a, isNotNull);
+      expect(identical(a, b), isTrue, reason: 'second request must hit the cache');
+      expect(images.loaded.keys, ['0,0']);
+      expect(backend.pngCalls, 1);
+    });
+
+    test('empty png bytes yield null and no cache entry', () async {
+      final backend = _EmptyPngBackend();
+      final images = FfiTileImages(backend);
+      images.bind(1);
+      expect(await images.image('3,4'), isNull);
+      expect(images.loaded, isEmpty);
+    });
+
+    test('dispose clears loaded images', () async {
+      final backend = FakeRasterBackend();
+      final images = FfiTileImages(backend);
+      images.bind(1);
+      await images.image('0,0');
+      images.dispose();
+      expect(images.loaded, isEmpty);
+    });
+
+    test('controller feed loads images for every dirty tile', () async {
+      final backend = FakeRasterBackend();
+      final images = FfiTileImages(backend);
+      final c = StrokeController(backend: backend, images: images);
+      await c.begin('core.pen', 512, 512);
+      await c.feed(const [SampleDto(x: 1, y: 1, t: 0, pressure: 0.5)]);
+      // parallel decodes finish in arbitrary order
+      expect(images.loaded.keys, unorderedEquals(['0,0', '1,0']));
+      expect(backend.pngCalls, 2);
+    });
+  });
+}
+
+/// Backend whose tilePng returns nothing (dead session / unknown tile).
+class _EmptyPngBackend extends FakeRasterBackend {
+  @override
+  Future<Uint8List> tilePng(int session, int tx, int ty) async =>
+      Uint8List(0);
 }

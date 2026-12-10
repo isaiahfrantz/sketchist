@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 gpen-core = { path = "../gpen-core" }
+gpen-format = { path = "../gpen-format" }
 flutter_rust_bridge = "=2.13.0"
 
 [lints.rust]

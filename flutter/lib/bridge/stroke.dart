@@ -42,6 +42,17 @@ Future<Uint8List> strokeTile({
   ty: ty,
 );
 
+/// PNG bytes of one tile (the Dart upload path decodes these to ui.Image).
+Future<Uint8List> strokeTilePng({
+  required int session,
+  required int tx,
+  required int ty,
+}) => RustLib.instance.api.crateStrokeStrokeTilePng(
+  session: session,
+  tx: tx,
+  ty: ty,
+);
+
 /// Close a session; returns false if the handle was unknown.
 Future<bool> strokeClose({required int session}) =>
     RustLib.instance.api.crateStrokeStrokeClose(session: session);

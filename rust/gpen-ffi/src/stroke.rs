@@ -154,6 +154,19 @@ pub fn stroke_tile(session: u32, tx: u32, ty: u32) -> Vec<u8> {
     }
 }
 
+/// PNG bytes of one tile (the Dart upload path decodes these to ui.Image).
+#[frb]
+pub fn stroke_tile_png(session: u32, tx: u32, ty: u32) -> Vec<u8> {
+    let reg = lock();
+    match reg.sessions.get(&session) {
+        Some(s) => gpen_format::encode_tile_png(
+            &s.grid.tile_bytes(tx as usize, ty as usize),
+            s.grid.tile_size,
+        ),
+        None => Vec::new(),
+    }
+}
+
 /// Close a session; returns false if the handle was unknown.
 #[frb]
 pub fn stroke_close(session: u32) -> bool {
@@ -192,7 +205,11 @@ mod tests {
         let tile0 = tiles[0].clone();
         let read = stroke_tile(s, tile0.tx, tile0.ty);
         assert_eq!(read, tile0.data);
+        // PNG upload path: magic bytes for a live tile, empty for dead ones
+        let png = stroke_tile_png(s, tile0.tx, tile0.ty);
+        assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n");
         assert!(stroke_close(s));
+        assert!(stroke_tile_png(s, 0, 0).is_empty());
         assert!(!stroke_close(s), "closing twice is false");
         assert!(stroke_tile(s, 0, 0).is_empty());
         assert!(stroke_push(s, samples(3)).is_empty());

@@ -68,7 +68,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -1267216489;
+  int get rustContentHash => -1068616531;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -107,6 +107,12 @@ abstract class RustLibApi extends BaseApi {
   });
 
   Future<Uint8List> crateStrokeStrokeTile({
+    required int session,
+    required int tx,
+    required int ty,
+  });
+
+  Future<Uint8List> crateStrokeStrokeTilePng({
     required int session,
     required int tx,
     required int ty,
@@ -396,6 +402,42 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateStrokeStrokeTileConstMeta => const TaskConstMeta(
     debugName: "stroke_tile",
+    argNames: ["session", "tx", "ty"],
+  );
+
+  @override
+  Future<Uint8List> crateStrokeStrokeTilePng({
+    required int session,
+    required int tx,
+    required int ty,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_32(session, serializer);
+          sse_encode_u_32(tx, serializer);
+          sse_encode_u_32(ty, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 10,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_prim_u_8_strict,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateStrokeStrokeTilePngConstMeta,
+        argValues: [session, tx, ty],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateStrokeStrokeTilePngConstMeta => const TaskConstMeta(
+    debugName: "stroke_tile_png",
     argNames: ["session", "tx", "ty"],
   );
 
