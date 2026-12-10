@@ -320,19 +320,34 @@ Commits: `f4b45d9` (Phase A), `037c44c` (Phase B), `93bb6fc` (Phase C), `7c0163b
   (verified: `target/debug/libgpen_ffi.so` builds); `main()` is async and awaits
   `WidgetsFlutterBinding.ensureInitialized()` + `RustLib.init()`; `just ffi-lib` builds the host lib.
 
+### Fixes D–H (this session, all gate-green)
+
+- **D — BUG-STORAGE-01**: `gpen-format` gains fallible `encode_tile_png` (→ `FormatResult`) and
+  `decode_tile_png` with NEW-01/BUG-18 bomb bounds (IHDR validated + allocation bounded before
+  inflate; only Rgba accepted; `MAX_DIM` ceiling). `gpen-storage`: queue-time tile snapshots
+  (`mark_dirty(grid, keys)` captures bytes at queue time), `PagePersistence::load` restores docs
+  from PNG tiles, `TileGrid::set_tile`, `LocalFsStore` (atomic temp+rename, recursive list), and
+  store writes now propagate errors so `index.json` never references missing files.
+- **F — UX-01/04**: `CanvasViewport` gains `screenToPage`/`pageToScreen`, rotation-aware focal-pinned
+  `zoomAt`, new `rotateAt` (pivots on screen focal, not page origin), width-bound top-aligned `fit`
+  (DESIGN §6.29) with tiny-constraint clamp; main.dart refits on resize until the user transforms and
+  never fits sub-120px constraints.
+- **G — UX-03**: cell borders stroke as CLOSED `ui.Path`s (the missing last→first edge is back),
+  `dashed` support plumbed from `BorderStyle`, `CellEditPainter` takes a color + mid-grey
+  screen-fixed `framePolygon` (cell shape) instead of the widget-bounds rect; `AntsPainter` draws a
+  white halo + #3B82F6 dashes sized in screen px; `maskEdgeOffsets` unpacks signed 16-bit halves
+  (Dart half of BUG-RUST-04).
+- **H — BUG-RUST-02 + UX-02 partial**: `ToolSpec.paints` rejects `core.fill`/`core.magic` at
+  `stroke_open`; new `surface_flood_fill(FloodFillDto)` endpoint; `ToolConfigDto` overrides
+  (color/size/spacing/smoothing/jitter); `SampleDto` carries pointer kind/buttons/tilt; lab readout
+  moved to a `ValueNotifier` (no whole-pane rebuild per sample) and lab timestamps are µs-precision.
+
 ### Remaining (planned, not yet fixed)
 - **BUG-FFI-01 rest**: Cargokit/build-hook bundling per platform runner; the generated io directory
   (`../rust/gpen-ffi/target/release/`) is wrong for the cargo workspace (output is
   `../rust/target/release/`); an `integration_test` that loads the real `libgpen_ffi`.
-- **BUG-RUST-02**: `core.fill` branch + cell-bound clip, non-painting tool rejection, `ToolConfigDto`
-  overrides, richer `SampleDto` (tilt/buttons/pointer kind), `surface_flood_fill` endpoint.
-- **BUG-STORAGE-01**: `decode_tile_png` + `PagePersistence::load`, queue-time tile snapshots,
-  `LocalFsStore`, store-write error propagation, `encode_tile_png` → `Result`.
-- **BUG-RUST-04 (Dart half)**: `maskEdgeOffsets` signed 16-bit unpack.
-- **UX-01..04**: rotation-aware `zoomAt`/`rotateAt` + `screenToPage`/`pageToScreen` + Fit-Width
-  default + resize-aware fit; input router with palm rejection + µs timestamps + pressure sentinel
-  + `ValueNotifier` repaint; closed `ui.Path` cell borders honoring None/Dashed/color; ants white
-  halo + blue screen-space sizing; `CellEditView` shape-frame outline + raster routing; `RasterPainter`
-  viewport transform + cell clipping.
-- **P2 checklist** (§5): history/undo port, authoring UI shell, exporters, storage backends, parity
-  verification before TS archival.
+- **UX-02 rest**: the pointer input router (palm rejection, device-kind gating, pressure sentinel for
+  mouse/touch) lands with stroke-input wiring in the authoring shell; `RasterPainter` viewport
+  transform + cell clipping.
+- **P2 checklist** (§5): history/undo port, authoring UI shell, exporters, storage backends, `.gpen`
+  zip container, parity verification before TS archival.
