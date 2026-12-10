@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = [
+  "gpen-core",
+  "gpen-format",
+  "gpen-export",
+  "gpen-storage",
+  "gpen-ffi",
+]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+repository = "https://example.invalid/gutterpen"
+
+[profile.release]
+lto = "thin"
