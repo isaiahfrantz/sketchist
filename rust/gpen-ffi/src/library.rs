@@ -41,10 +41,10 @@ static TEST_CONFIG_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// Library tests share the config-dir override; serialize them.
 #[cfg(test)]
-static TEST_LOCK: Mutex<()> = Mutex::new(());
+pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
-fn set_config_dir_for_test(p: PathBuf) {
+pub(crate) fn set_config_dir_for_test(p: PathBuf) {
     *TEST_CONFIG_DIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
 }
 
@@ -118,7 +118,7 @@ fn library<T>(f: impl FnOnce(&mut LibraryStore) -> T) -> T {
 
 /// Borrow the configured `LocalFsStore` itself (rebuilding it when the root
 /// changed) — used by the page/cell endpoints and raster persistence.
-fn with_local_store<T>(f: impl FnOnce(&mut LocalFsStore) -> T) -> T {
+pub(crate) fn with_local_store<T>(f: impl FnOnce(&mut LocalFsStore) -> T) -> T {
     let root = configured_root();
     let mut guard = cell().lock().unwrap_or_else(|e| e.into_inner());
     if guard.as_ref().map(|c| &c.root) != Some(&root) {

@@ -15,6 +15,7 @@ import 'library.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
+import 'providers.dart';
 import 'selection.dart';
 import 'stroke.dart';
 import 'surface.dart';
@@ -151,6 +152,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
 
   @protected
+  List<ProviderInfoDto> dco_decode_list_provider_info_dto(dynamic raw);
+
+  @protected
   List<PtDto> dco_decode_list_pt_dto(dynamic raw);
 
   @protected
@@ -208,6 +212,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PointerKindDto dco_decode_pointer_kind_dto(dynamic raw);
 
   @protected
+  ProviderInfoDto dco_decode_provider_info_dto(dynamic raw);
+
+  @protected
   PtDto dco_decode_pt_dto(dynamic raw);
 
   @protected
@@ -224,6 +231,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SelMaskDto dco_decode_sel_mask_dto(dynamic raw);
+
+  @protected
+  SyncReportDto dco_decode_sync_report_dto(dynamic raw);
 
   @protected
   TemplateDto dco_decode_template_dto(dynamic raw);
@@ -386,6 +396,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
+  List<ProviderInfoDto> sse_decode_list_provider_info_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<PtDto> sse_decode_list_pt_dto(SseDeserializer deserializer);
 
   @protected
@@ -453,6 +468,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PointerKindDto sse_decode_pointer_kind_dto(SseDeserializer deserializer);
 
   @protected
+  ProviderInfoDto sse_decode_provider_info_dto(SseDeserializer deserializer);
+
+  @protected
   PtDto sse_decode_pt_dto(SseDeserializer deserializer);
 
   @protected
@@ -469,6 +487,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SelMaskDto sse_decode_sel_mask_dto(SseDeserializer deserializer);
+
+  @protected
+  SyncReportDto sse_decode_sync_report_dto(SseDeserializer deserializer);
 
   @protected
   TemplateDto sse_decode_template_dto(SseDeserializer deserializer);
@@ -672,6 +693,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_provider_info_dto(
+    List<ProviderInfoDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_pt_dto(List<PtDto> self, SseSerializer serializer);
 
   @protected
@@ -759,6 +786,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_provider_info_dto(
+    ProviderInfoDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_pt_dto(PtDto self, SseSerializer serializer);
 
   @protected
@@ -775,6 +808,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_sel_mask_dto(SelMaskDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_sync_report_dto(SyncReportDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_template_dto(TemplateDto self, SseSerializer serializer);

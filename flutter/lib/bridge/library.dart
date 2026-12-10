@@ -57,7 +57,8 @@ Future<bool> libraryDeletePage({
   pageId: pageId,
 );
 
-/// Cell ids on a page (vector layer), in placement order.
+/// Cells on a page (vector layer) as JSON strings, in placement order;
+/// Dart parses geometry for rendering and ids for the cell list.
 Future<List<String>> libraryCells({
   required String bookId,
   required String pageId,

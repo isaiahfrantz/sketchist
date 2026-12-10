@@ -7,6 +7,7 @@ import 'bridge/cells.dart';
 import 'bridge/library.dart';
 import 'bridge/stroke.dart';
 import 'library.dart';
+import 'providers.dart';
 import 'raster.dart';
 import 'raster_pane.dart';
 import 'viewport.dart';
@@ -14,9 +15,14 @@ import 'viewport.dart';
 /// App entry flow: first run asks to configure storage, then the shelf
 /// (open / create / delete books), then the editor for the chosen book.
 class HomeGate extends StatefulWidget {
-  const HomeGate({super.key, this.library = const FfiLibraryBackend()});
+  const HomeGate({
+    super.key,
+    this.library = const FfiLibraryBackend(),
+    this.providers = const FfiProvidersBackend(),
+  });
 
   final LibraryBackend library;
+  final ProvidersBackend providers;
 
   @override
   State<HomeGate> createState() => _HomeGateState();
@@ -46,7 +52,7 @@ class _HomeGateState extends State<HomeGate> {
       );
     }
     return configured
-        ? BookshelfScreen(library: widget.library)
+        ? BookshelfScreen(library: widget.library, providers: widget.providers)
         : WelcomeScreen(
             library: widget.library,
             onConfigured: _load,
@@ -154,9 +160,14 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
 
 /// The shelf: existing books to open, plus create / delete.
 class BookshelfScreen extends StatefulWidget {
-  const BookshelfScreen({super.key, required this.library});
+  const BookshelfScreen({
+    super.key,
+    required this.library,
+    this.providers = const FfiProvidersBackend(),
+  });
 
   final LibraryBackend library;
+  final ProvidersBackend providers;
 
   @override
   State<BookshelfScreen> createState() => _BookshelfScreenState();
@@ -241,7 +252,19 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Your books')),
+      appBar: AppBar(
+        title: const Text('Your books'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.cloud_sync_outlined),
+            tooltip: 'Storage providers',
+            onPressed: () => showDialog<void>(
+              context: context,
+              builder: (_) => _StorageDialog(providers: widget.providers),
+            ),
+          ),
+        ],
+      ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _create,
         icon: const Icon(Icons.add),
@@ -790,4 +813,180 @@ class _CellOverlayPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_CellOverlayPainter old) => old.borders != borders;
+}
+
+/// Storage provider picker: kind dropdown, per-kind fields, save+activate and
+/// sync-now with a plain-text report. iCloud shows its capability probe state
+/// instead of fields (native-shell only, AGENTS.md rule 5).
+class _StorageDialog extends StatefulWidget {
+  const _StorageDialog({required this.providers});
+
+  final ProvidersBackend providers;
+
+  @override
+  State<_StorageDialog> createState() => _StorageDialogState();
+}
+
+class _StorageDialogState extends State<_StorageDialog> {
+  List<ProviderRow> _rows = const [];
+  String _active = 'local';
+  String _kind = 'local';
+  final TextEditingController _url = TextEditingController();
+  final TextEditingController _user = TextEditingController();
+  final TextEditingController _pass = TextEditingController();
+  final TextEditingController _token = TextEditingController();
+  final TextEditingController _folder = TextEditingController();
+  String _report = '';
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _url.dispose();
+    _user.dispose();
+    _pass.dispose();
+    _token.dispose();
+    _folder.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    final rows = await widget.providers.list();
+    final active = await widget.providers.active();
+    if (!mounted) return;
+    setState(() {
+      _rows = rows;
+      _active = active;
+      _kind = active;
+    });
+  }
+
+  Future<void> _save() async {
+    setState(() => _busy = true);
+    try {
+      await widget.providers.configure(
+        _kind,
+        url: _url.text,
+        user: _user.text,
+        pass: _pass.text,
+        token: _token.text,
+        folder: _folder.text,
+      );
+      if (!mounted) return;
+      setState(() => _report = 'Saved and activated: $_kind');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _report = 'Save failed: $e');
+    }
+    if (mounted) setState(() => _busy = false);
+    await _load();
+  }
+
+  Future<void> _sync() async {
+    setState(() => _busy = true);
+    try {
+      final r = await widget.providers.sync();
+      if (!mounted) return;
+      setState(() => _report = 'Synced: pushed ${r.pushed}, pulled ${r.pulled}'
+          '${r.conflicts.isEmpty ? '' : ', conflicts ${r.conflicts.join(", ")}'}'
+          '${r.errors.isEmpty ? '' : ', errors ${r.errors.join(", ")}'}');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _report = 'Sync failed: $e');
+    }
+    if (mounted) setState(() => _busy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Storage providers'),
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            DropdownButtonFormField<String>(
+              value: _rows.any((r) => r.kind == _kind) ? _kind : 'local',
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Provider'),
+              items: [
+                for (final r in _rows)
+                  DropdownMenuItem(
+                    value: r.kind,
+                    child: Text(
+                      '${r.label}'
+                      '${r.kind == _active ? ' (active)' : ''}'
+                      '${r.available ? '' : ' [unavailable]'}',
+                    ),
+                  ),
+              ],
+              onChanged: (v) => setState(() => _kind = v ?? 'local'),
+            ),
+            if (_kind == 'webdav') ...[
+              TextField(
+                controller: _url,
+                decoration: const InputDecoration(labelText: 'URL'),
+              ),
+              TextField(
+                controller: _user,
+                decoration: const InputDecoration(labelText: 'User'),
+              ),
+              TextField(
+                controller: _pass,
+                decoration: const InputDecoration(labelText: 'Password'),
+                obscureText: true,
+              ),
+            ],
+            if (_kind == 'googleDrive') ...[
+              TextField(
+                controller: _token,
+                decoration: const InputDecoration(
+                  labelText: 'Access token',
+                  helperText: 'OAuth consent flow deferred; paste a token',
+                ),
+                obscureText: true,
+              ),
+              TextField(
+                controller: _folder,
+                decoration: const InputDecoration(labelText: 'Folder id'),
+              ),
+            ],
+            if (_kind == 'iCloud')
+              const Text(
+                'iCloud Drive syncs through the native iOS shell (CloudKit). '
+                'On this platform the provider reports unavailable.',
+              ),
+            if (_kind == 'local')
+              const Text('Books live in the local library folder.'),
+            if (_report.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(_report),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.of(context).pop(),
+          child: const Text('Close'),
+        ),
+        OutlinedButton(
+          onPressed: _busy ? null : _sync,
+          child: const Text('Sync now'),
+        ),
+        FilledButton(
+          onPressed: _busy ? null : _save,
+          child: const Text('Save & activate'),
+        ),
+      ],
+    );
+  }
 }

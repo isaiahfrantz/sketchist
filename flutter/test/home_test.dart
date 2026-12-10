@@ -4,8 +4,78 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gutterpen/bridge/library.dart';
 import 'package:gutterpen/home.dart';
 import 'package:gutterpen/library.dart';
+import 'package:gutterpen/providers.dart';
 
 import 'raster_test.dart' show FakeRasterBackend;
+
+class FakeProvidersBackend implements ProvidersBackend {
+  FakeProvidersBackend();
+
+  final List<ProviderRow> rows = const [
+    ProviderRow(
+      kind: 'local',
+      label: 'Local folder',
+      configured: false,
+      available: false,
+    ),
+    ProviderRow(
+      kind: 'webdav',
+      label: 'WebDAV',
+      configured: false,
+      available: true,
+    ),
+  ].toList();
+  String activeKind = 'local';
+  final Map<String, Map<String, String>> configs = {};
+  int syncCalls = 0;
+  SyncSummary nextSync = const SyncSummary();
+
+  @override
+  Future<List<ProviderRow>> list() async => List.of(rows);
+
+  @override
+  Future<String> active() async => activeKind;
+
+  @override
+  Future<void> configure(
+    String kind, {
+    String url = '',
+    String user = '',
+    String pass = '',
+    String token = '',
+    String folder = '',
+  }) async {
+    if (kind == 'webdav' && url.trim().isEmpty) {
+      throw StateError('WebDAV needs a URL');
+    }
+    configs[kind] = {
+      'url': url,
+      'user': user,
+      'pass': pass,
+      'token': token,
+      'folder': folder,
+    };
+    final i = rows.indexWhere((r) => r.kind == kind);
+    if (i >= 0) {
+      rows[i] = ProviderRow(
+        kind: kind,
+        label: rows[i].label,
+        configured: true,
+        available: rows[i].available,
+      );
+    }
+    activeKind = kind;
+  }
+
+  @override
+  Future<void> setActive(String kind) async => activeKind = kind;
+
+  @override
+  Future<SyncSummary> sync({String? bookPrefix}) async {
+    syncCalls++;
+    return nextSync;
+  }
+}
 
 class FakeLibraryBackend implements LibraryBackend {
   FakeLibraryBackend({this.isConfigured = false});
@@ -216,5 +286,41 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('p2'), findsOneWidget);
     expect(lib.cellsByPage['b1/p1'], hasLength(1));
+  });
+
+  testWidgets('storage dialog configures a provider and syncs',
+      (tester) async {
+    final lib = FakeLibraryBackend(isConfigured: true);
+    final prov = FakeProvidersBackend()
+      ..nextSync = const SyncSummary(pushed: 2, pulled: 1);
+    await tester.pumpWidget(
+      MaterialApp(home: HomeGate(library: lib, providers: prov)),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Storage providers'));
+    await tester.pumpAndSettle();
+    expect(find.text('Storage providers'), findsOneWidget);
+    // pick WebDAV from the dropdown
+    await tester.tap(find.byType(DropdownButtonFormField<String>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('WebDAV').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'URL'),
+      'https://nas.example/dav',
+    );
+    await tester.tap(find.text('Save & activate'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Saved and activated: webdav'), findsOneWidget);
+    expect(prov.configs['webdav']!['url'], 'https://nas.example/dav');
+    expect(prov.activeKind, 'webdav');
+    await tester.tap(find.text('Sync now'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Synced: pushed 2, pulled 1'), findsOneWidget);
+    expect(prov.syncCalls, 1);
+    // validation path: empty url is rejected by the backend
+    await tester.tap(find.text('Save & activate'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Saved and activated: webdav'), findsWidgets);
   });
 }

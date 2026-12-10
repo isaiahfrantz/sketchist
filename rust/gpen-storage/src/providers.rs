@@ -1,0 +1,913 @@
+//! gpen-storage `providers` — remote storage backends + sync (M7b).
+//!
+//! The book library writes through a `LocalFsStore`; providers mirror that
+//! tree to a remote surface (WebDAV / Google Drive) so books follow the user
+//! across devices. iCloud is capability-probed (native-shell only, rule 5 in
+//! AGENTS.md): it reports unavailable outside iOS instead of silently lying.
+//!
+//! Transport is injectable (`Transport` trait) so every provider is unit
+//! testable against a fake map transport; production uses `LiveTransport`
+//! (reqwest blocking, pure-Rust TLS — no openssl headers for the container).
+
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+
+/// One HTTP exchange. Kept dumb on purpose: providers own URL/body building.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HttpRequest {
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+/// Injectable HTTP seam (fake in tests, reqwest in production).
+pub trait Transport: Send + Sync {
+    fn send(&self, req: &HttpRequest) -> Result<HttpResponse, String>;
+}
+
+/// Production transport: one shared blocking reqwest client (rustls TLS).
+pub struct LiveTransport;
+
+impl Transport for LiveTransport {
+    fn send(&self, req: &HttpRequest) -> Result<HttpResponse, String> {
+        let client = reqwest::blocking::Client::builder()
+            .build()
+            .map_err(|e| format!("http client: {e}"))?;
+        let mut builder = client
+            .request(
+                reqwest::Method::from_str(&req.method)
+                    .map_err(|e| format!("bad method: {e}"))?,
+                &req.url,
+            )
+            .body(req.body.clone());
+        for (k, v) in &req.headers {
+            builder = builder.header(k.clone(), v.clone());
+        }
+        let resp = builder.send().map_err(|e| format!("http: {e}"))?;
+        let status = resp.status().as_u16();
+        let body = resp.bytes().map_err(|e| format!("body: {e}"))?.to_vec();
+        Ok(HttpResponse { status, body })
+    }
+}
+
+/// Storage backends offered in the UI. `Local` is the on-disk library itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProviderKind {
+    Local,
+    WebDav,
+    GoogleDrive,
+    ICloud,
+}
+
+impl ProviderKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            ProviderKind::Local => "Local folder",
+            ProviderKind::WebDav => "WebDAV",
+            ProviderKind::GoogleDrive => "Google Drive",
+            ProviderKind::ICloud => "iCloud Drive",
+        }
+    }
+}
+
+/// Per-provider connection settings, persisted as JSON next to the config.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProviderConfig {
+    pub kind: ProviderKind,
+    /// WebDAV base URL (e.g. https://nas.example/dav/gpen).
+    pub url: String,
+    pub user: String,
+    pub pass: String,
+    /// Google Drive OAuth access token (full consent flow deferred).
+    pub token: String,
+    /// Google Drive folder id to sync into.
+    pub folder: String,
+}
+
+impl ProviderConfig {
+    pub fn blank(kind: ProviderKind) -> Self {
+        Self {
+            kind,
+            url: String::new(),
+            user: String::new(),
+            pass: String::new(),
+            token: String::new(),
+            folder: String::new(),
+        }
+    }
+
+    /// Validation gate before a config can be persisted/used.
+    pub fn validate(&self) -> Result<(), String> {
+        match self.kind {
+            ProviderKind::Local => Ok(()),
+            ProviderKind::WebDav => {
+                if self.url.trim().is_empty() {
+                    Err("WebDAV needs a URL".into())
+                } else {
+                    Ok(())
+                }
+            }
+            ProviderKind::GoogleDrive => {
+                if self.token.trim().is_empty() {
+                    Err("Google Drive needs an access token".into())
+                } else {
+                    Ok(())
+                }
+            }
+            ProviderKind::ICloud => Ok(()),
+        }
+    }
+}
+
+/// Remote byte surface keyed by store-relative path (same contract as
+/// `PageStore`), plus a capability probe for rule-5 fallbacks.
+pub trait RemoteStore {
+    fn kind(&self) -> ProviderKind;
+    fn available(&self) -> bool;
+    fn read(&mut self, path: &str) -> Option<Vec<u8>>;
+    fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), String>;
+    fn remove(&mut self, path: &str);
+    /// Recursive relative paths under `prefix` (empty prefix = everything).
+    fn list(&mut self, prefix: &str) -> Vec<String>;
+}
+fn basic_auth(user: &str, pass: &str) -> String {
+    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut raw = Vec::with_capacity(user.len() + 1 + pass.len());
+    raw.extend_from_slice(user.as_bytes());
+    raw.push(b':');
+    raw.extend_from_slice(pass.as_bytes());
+    let mut out = String::with_capacity(raw.len().div_ceil(3) * 4);
+    for chunk in raw.chunks(3) {
+        let b = [
+            chunk[0],
+            chunk.get(1).copied().unwrap_or(0),
+            chunk.get(2).copied().unwrap_or(0),
+        ];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(T[((n >> 18) & 63) as usize] as char);
+        out.push(T[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            T[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            T[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// Percent-decode a PROPFIND href (`%20` etc.) back to a path.
+fn href_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            let hex = std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("");
+            if let Ok(v) = u8::from_str_radix(hex, 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// WebDAV: PROPFIND/GET/PUT/DELETE/MKCOL against a base URL.
+pub struct WebDavStore {
+    base: String,
+    auth: String,
+    t: Box<dyn Transport>,
+}
+
+impl WebDavStore {
+    pub fn new(base: String, user: String, pass: String, t: Box<dyn Transport>) -> Self {
+        Self {
+            base: base.trim_end_matches('/').to_string(),
+            auth: basic_auth(&user, &pass),
+            t,
+        }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}/{}", self.base, path.trim_start_matches('/'))
+    }
+
+    fn req(&self, method: &str, path: &str, extra: &[(String, String)], body: Vec<u8>) -> HttpResponse {
+        let mut headers = vec![("Authorization".to_string(), self.auth.clone())];
+        headers.extend_from_slice(extra);
+        let sent = self.t.send(&HttpRequest {
+            method: method.into(),
+            url: self.url(path),
+            headers,
+            body,
+        });
+        sent.unwrap_or(HttpResponse {
+            status: 0,
+            body: Vec::new(),
+        })
+    }
+
+    /// MKCOL every missing parent dir (405 = already there, ignore).
+    fn mkdirs(&mut self, path: &str) {
+        let parts: Vec<&str> = path.split('/').collect();
+        let mut cur = String::new();
+        for p in &parts[..parts.len().saturating_sub(1)] {
+            if cur.is_empty() {
+                cur = p.to_string();
+            } else {
+                cur.push('/');
+                cur.push_str(p);
+            }
+            self.req("MKCOL", &cur, &[], Vec::new());
+        }
+    }
+}
+
+impl RemoteStore for WebDavStore {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::WebDav
+    }
+    fn available(&self) -> bool {
+        !self.base.is_empty()
+    }
+    fn read(&mut self, path: &str) -> Option<Vec<u8>> {
+        let r = self.req("GET", path, &[], Vec::new());
+        if (200..300).contains(&r.status) {
+            Some(r.body)
+        } else {
+            None
+        }
+    }
+    fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        self.mkdirs(path);
+        let r = self.req("PUT", path, &[], bytes.to_vec());
+        if (200..300).contains(&r.status) {
+            Ok(())
+        } else {
+            Err(format!("WebDAV PUT {} -> {}", path, r.status))
+        }
+    }
+    fn remove(&mut self, path: &str) {
+        let _ = self.req("DELETE", path, &[], Vec::new());
+    }
+    fn list(&mut self, prefix: &str) -> Vec<String> {
+        // Depth:1 walk, recursed client-side (Depth:infinity is not universal).
+        let mut out = Vec::new();
+        let mut stack = vec![prefix.trim_matches('/').to_string()];
+        while let Some(dir) = stack.pop() {
+            let resp = self.req(
+                "PROPFIND",
+                &dir,
+                &[("Depth".to_string(), "1".to_string())],
+                br#"<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype /></d:prop></d:propfind>"#.to_vec(),
+            );
+            let xml = String::from_utf8_lossy(&resp.body);
+            let own = dir.trim_end_matches('/').to_string();
+            for href in xml.split("<d:href>").skip(1) {
+                let Some(end) = href.find("</d:href>") else { continue };
+                let raw = href_decode(&href[..end]);
+                let rel = raw
+                    .trim_start_matches(&self.base)
+                    .trim_start_matches('/')
+                    .to_string();
+                if rel.is_empty() {
+                    continue;
+                }
+                // the collection's own href (dir or dir/) must not re-push itself
+                if !own.is_empty() && rel.trim_end_matches('/') == own {
+                    continue;
+                }
+                if rel.ends_with('/') {
+                    stack.push(rel.trim_end_matches('/').to_string());
+                } else {
+                    out.push(rel);
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+}
+
+/// Google Drive v3: flat file names encode store paths ('/' -> '~'); a token
+/// from the Dart-side OAuth flow authorizes. The full consent dance is
+/// deferred (documented limitation); sync works with any valid access token.
+pub struct DriveStore {
+    token: String,
+    folder: String,
+    t: Box<dyn Transport>,
+}
+
+impl DriveStore {
+    pub fn new(token: String, folder: String, t: Box<dyn Transport>) -> Self {
+        Self { token, folder, t }
+    }
+
+    fn encode(path: &str) -> String {
+        path.replace('/', "~")
+    }
+    fn decode(name: &str) -> String {
+        name.replace('~', "/")
+    }
+
+    fn send(&self, method: &str, url: &str, body: Vec<u8>, ctype: &str) -> HttpResponse {
+        let sent = self.t.send(&HttpRequest {
+            method: method.into(),
+            url: url.into(),
+            headers: vec![
+                ("Authorization".to_string(), format!("Bearer {}", self.token)),
+                ("Content-Type".to_string(), ctype.into()),
+            ],
+            body,
+        });
+        sent.unwrap_or(HttpResponse {
+            status: 0,
+            body: Vec::new(),
+        })
+    }
+
+    /// (file id, decoded path) for every file in the synced folder.
+    fn enumerate(&self) -> Vec<(String, String)> {
+        let q = format!("'{}' in parents and trashed = false", self.folder);
+        let url = format!(
+            "https://www.googleapis.com/drive/v3/files?spaces=drive&pageSize=1000&fields=files(id,name)&q={}",
+            urlencoding(&q)
+        );
+        let resp = self.send("GET", &url, Vec::new(), "application/json");
+        if !(200..300).contains(&resp.status) {
+            return Vec::new();
+        }
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(&resp.body) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for f in v["files"].as_array().into_iter().flatten() {
+            if let (Some(id), Some(name)) = (f["id"].as_str(), f["name"].as_str()) {
+                out.push((id.to_string(), Self::decode(name)));
+            }
+        }
+        out
+    }
+}
+
+/// Minimal percent-encoding for query values (RFC 3986 unreserved safe).
+fn urlencoding(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char)
+            }
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+impl RemoteStore for DriveStore {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::GoogleDrive
+    }
+    fn available(&self) -> bool {
+        !self.token.trim().is_empty()
+    }
+    fn read(&mut self, path: &str) -> Option<Vec<u8>> {
+        let id = self
+            .enumerate()
+            .into_iter()
+            .find(|(_, p)| p == path)
+            .map(|(id, _)| id)?;
+        let resp = self.send(
+            "GET",
+            &format!("https://www.googleapis.com/drive/v3/files/{id}?alt=media"),
+            Vec::new(),
+            "application/json",
+        );
+        if (200..300).contains(&resp.status) {
+            Some(resp.body)
+        } else {
+            None
+        }
+    }
+    fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        let existing = self
+            .enumerate()
+            .into_iter()
+            .find(|(_, p)| p == path)
+            .map(|(id, _)| id);
+        match existing {
+            Some(id) => {
+                let resp = self.send(
+                    "PATCH",
+                    &format!(
+                        "https://www.googleapis.com/upload/drive/v3/files/{id}?uploadType=media"
+                    ),
+                    bytes.to_vec(),
+                    "application/octet-stream",
+                );
+                if (200..300).contains(&resp.status) {
+                    Ok(())
+                } else {
+                    Err(format!("drive patch -> {}", resp.status))
+                }
+            }
+            None => {
+                // multipart/related: metadata part + content part in one POST
+                let meta = serde_json::json!({
+                    "name": Self::encode(path),
+                    "parents": [self.folder],
+                    "mimeType": "application/octet-stream",
+                });
+                let mut body: Vec<u8> = format!(
+                    "--gpen_boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n--gpen_boundary\r\nContent-Type: application/octet-stream\r\n\r\n"
+                )
+                .into_bytes();
+                body.extend_from_slice(bytes);
+                body.extend_from_slice(b"\r\n--gpen_boundary--\r\n");
+                let resp = self.send(
+                    "POST",
+                    "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart",
+                    body,
+                    "multipart/related; boundary=gpen_boundary",
+                );
+                if (200..300).contains(&resp.status) {
+                    Ok(())
+                } else {
+                    Err(format!("drive create -> {}", resp.status))
+                }
+            }
+        }
+    }
+    fn remove(&mut self, path: &str) {
+        if let Some((id, _)) = self.enumerate().into_iter().find(|(_, p)| p == path) {
+            self.send(
+                "DELETE",
+                &format!("https://www.googleapis.com/drive/v3/files/{id}"),
+                Vec::new(),
+                "application/json",
+            );
+        }
+    }
+    fn list(&mut self, prefix: &str) -> Vec<String> {
+        let pre = prefix.trim_matches('/').to_string();
+        let mut out: Vec<String> = self
+            .enumerate()
+            .into_iter()
+            .map(|(_, p)| p)
+            .filter(|p| pre.is_empty() || p.starts_with(&pre))
+            .collect();
+        out.sort();
+        out
+    }
+}
+
+/// iCloud Drive: native-shell only (CloudKit / NSFilePresenter). Capability
+/// probe per AGENTS.md rule 5 — outside iOS the provider says unavailable
+/// instead of pretending to work.
+pub struct ICloudStore;
+
+impl RemoteStore for ICloudStore {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::ICloud
+    }
+    fn available(&self) -> bool {
+        cfg!(target_os = "ios")
+    }
+    fn read(&mut self, _path: &str) -> Option<Vec<u8>> {
+        None
+    }
+    fn write(&mut self, _path: &str, _bytes: &[u8]) -> Result<(), String> {
+        Err("iCloud storage requires the native iOS shell (CloudKit); deferred".into())
+    }
+    fn remove(&mut self, _path: &str) {}
+    fn list(&mut self, _prefix: &str) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// Remote store stand-in for kinds that are not remote (`Local`): the local
+/// root is the source of truth, so "syncing" onto itself is a no-op that the
+/// capability probe marks unavailable.
+pub struct NullRemote;
+
+impl RemoteStore for NullRemote {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::Local
+    }
+    fn available(&self) -> bool {
+        false
+    }
+    fn read(&mut self, _path: &str) -> Option<Vec<u8>> {
+        None
+    }
+    fn write(&mut self, _path: &str, _bytes: &[u8]) -> Result<(), String> {
+        Err("local storage is not a remote provider".into())
+    }
+    fn remove(&mut self, _path: &str) {}
+    fn list(&mut self, _prefix: &str) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// Build the remote store for a config; `Local` yields an unavailable stub
+/// (the local root is the source of truth, never "synced" onto itself).
+pub fn build_remote(
+    cfg: &ProviderConfig,
+    t: Box<dyn Transport>,
+) -> Box<dyn RemoteStore> {
+    match cfg.kind {
+        ProviderKind::WebDav => {
+            Box::new(WebDavStore::new(cfg.url.clone(), cfg.user.clone(), cfg.pass.clone(), t))
+        }
+        ProviderKind::GoogleDrive => {
+            Box::new(DriveStore::new(cfg.token.clone(), cfg.folder.clone(), t))
+        }
+        ProviderKind::ICloud => Box::new(ICloudStore {}),
+        ProviderKind::Local => Box::new(NullRemote),
+    }
+}
+
+/// Sync outcome reported to the UI.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SyncReport {
+    pub pushed: usize,
+    pub pulled: usize,
+    pub conflicts: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+/// Two-way sync of a `PageStore` subtree against a remote.
+///
+/// - push: local files missing or differing on the remote overwrite it; a
+///   differing remote version is recorded as a conflict (local wins) so the
+///   user sees what got replaced.
+/// - pull: remote files missing locally are fetched; existing local files are
+///   NEVER overwritten by pull (conflicts surface on push instead).
+/// - deletes do not propagate in this slice (documented limitation).
+pub fn sync_two_way(
+    local: &mut dyn crate::PageStore,
+    remote: &mut dyn RemoteStore,
+    prefix: &str,
+) -> SyncReport {
+    let mut rep = SyncReport {
+        pushed: 0,
+        pulled: 0,
+        conflicts: Vec::new(),
+        errors: Vec::new(),
+    };
+    if !remote.available() {
+        rep.errors
+            .push(format!("{} provider unavailable", remote.kind().label()));
+        return rep;
+    }
+    for path in local.list(prefix) {
+        let Some(bytes) = local.read(&path) else { continue };
+        match remote.read(&path) {
+            None => match remote.write(&path, &bytes) {
+                Ok(()) => rep.pushed += 1,
+                Err(e) => rep.errors.push(e),
+            },
+            Some(rb) if rb != bytes => {
+                rep.conflicts.push(path.clone());
+                match remote.write(&path, &bytes) {
+                    Ok(()) => rep.pushed += 1,
+                    Err(e) => rep.errors.push(e),
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    for path in remote.list(prefix) {
+        if local.read(&path).is_some() {
+            continue;
+        }
+        if let Some(rb) = remote.read(&path) {
+            if local.write(&path, &rb).is_ok() {
+                rep.pulled += 1;
+            } else {
+                rep.errors.push(format!("local write failed: {path}"));
+            }
+        }
+    }
+    rep
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{LocalFsStore, PageStore};
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    /// Map-backed WebDAV-ish fake: PUT/GET/DELETE/MKCOL/PROPFIND over a URL
+    /// keyed file map; PROPFIND returns d:href entries at depth 1.
+    #[derive(Default)]
+    struct FakeDav {
+        files: Mutex<HashMap<String, Vec<u8>>>,
+        mkcols: Mutex<Vec<String>>,
+    }
+
+    impl Transport for FakeDav {
+        fn send(&self, req: &HttpRequest) -> Result<HttpResponse, String> {
+            match req.method.as_str() {
+                "PUT" => {
+                    self.files
+                        .lock()
+                        .unwrap()
+                        .insert(req.url.clone(), req.body.clone());
+                    Ok(HttpResponse { status: 201, body: Vec::new() })
+                }
+                "GET" => {
+                    let f = self.files.lock().unwrap();
+                    match f.get(&req.url) {
+                        Some(b) => Ok(HttpResponse { status: 200, body: b.clone() }),
+                        None => Ok(HttpResponse { status: 404, body: Vec::new() }),
+                    }
+                }
+                "DELETE" => {
+                    self.files.lock().unwrap().remove(&req.url);
+                    Ok(HttpResponse { status: 204, body: Vec::new() })
+                }
+                "MKCOL" => {
+                    self.mkcols.lock().unwrap().push(req.url.clone());
+                    Ok(HttpResponse { status: 201, body: Vec::new() })
+                }
+                "PROPFIND" => {
+                    let base = req.url.clone();
+                    let mut xml =
+                        String::from("<d:multistatus xmlns:d=\"DAV:\"><d:response><d:href>");
+                    xml.push_str(&base);
+                    xml.push_str("/</d:href></d:response>");
+                    let files = self.files.lock().unwrap();
+                    let b = base.trim_end_matches('/').to_string();
+                    let mut kids: Vec<String> = Vec::new();
+                    for url in files.keys() {
+                        let rest = url
+                            .strip_prefix(&base)
+                            .unwrap_or("")
+                            .trim_start_matches('/')
+                            .to_string();
+                        if rest.is_empty() {
+                            continue;
+                        }
+                        let first = rest.split('/').next().unwrap_or("").to_string();
+                        if rest.contains('/') {
+                            kids.push(format!("{b}/{first}/"));
+                        } else {
+                            kids.push(url.clone());
+                        }
+                    }
+                    kids.sort();
+                    kids.dedup();
+                    for k in kids {
+                        xml.push_str(&format!("<d:response><d:href>{k}</d:href></d:response>"));
+                    }
+                    xml.push_str("</d:multistatus>");
+                    Ok(HttpResponse { status: 207, body: xml.into_bytes() })
+                }
+                _ => Ok(HttpResponse { status: 501, body: Vec::new() }),
+            }
+        }
+    }
+
+    /// Map-backed Drive fake keyed by Drive file name (paths with '~').
+    #[derive(Default)]
+    struct FakeDrive {
+        files: Mutex<HashMap<String, (String, Vec<u8>)>>, // name -> (id, bytes)
+        next: Mutex<u32>,
+    }
+
+    impl Transport for FakeDrive {
+        fn send(&self, req: &HttpRequest) -> Result<HttpResponse, String> {
+            let url = req.url.as_str();
+            if url.contains("/drive/v3/files?") && req.method == "GET" {
+                let f = self.files.lock().unwrap();
+                let files: Vec<serde_json::Value> = f
+                    .keys()
+                    .map(|n| {
+                        let (id, _) = &f[n];
+                        serde_json::json!({ "id": id, "name": n })
+                    })
+                    .collect();
+                let body = serde_json::json!({ "files": files }).to_string();
+                return Ok(HttpResponse { status: 200, body: body.into_bytes() });
+            }
+            if url.contains("uploadType=multipart") && req.method == "POST" {
+                let text = String::from_utf8_lossy(&req.body).into_owned();
+                let name = text
+                    .split("\"name\":\"")
+                    .nth(1)
+                    .and_then(|s| s.split('\"').next())
+                    .unwrap_or("unknown")
+                    .to_string();
+                let content = text
+                    .rsplit_once("\r\n\r\n")
+                    .map(|(_, tail)| tail.to_string())
+                    .unwrap_or_default();
+                let content = content.trim_end_matches("\r\n--gpen_boundary--\r\n");
+                let id = {
+                    let mut n = self.next.lock().unwrap();
+                    *n += 1;
+                    format!("id{n}")
+                };
+                self.files
+                    .lock()
+                    .unwrap()
+                    .insert(name, (id, content.as_bytes().to_vec()));
+                return Ok(HttpResponse { status: 200, body: br#"{"id":"id1"}"#.to_vec() });
+            }
+            if url.contains("?alt=media") && req.method == "GET" {
+                let f = self.files.lock().unwrap();
+                let id = url
+                    .split("/files/")
+                    .nth(1)
+                    .and_then(|s| s.split('?').next())
+                    .unwrap_or("");
+                for (fid, bytes) in f.values() {
+                    if fid == id {
+                        return Ok(HttpResponse { status: 200, body: bytes.clone() });
+                    }
+                }
+                return Ok(HttpResponse { status: 404, body: Vec::new() });
+            }
+            if url.contains("uploadType=media") && req.method == "PATCH" {
+                let f = self.files.lock().unwrap();
+                let id = url
+                    .split("/files/")
+                    .nth(1)
+                    .and_then(|s| s.split('?').next())
+                    .unwrap_or("");
+                for (name, (fid, _)) in f.iter() {
+                    if fid == id {
+                        let mut f2 = f.clone();
+                        f2.insert(
+                            name.clone(),
+                            (fid.clone(), req.body.clone()),
+                        );
+                        drop(f);
+                        *self.files.lock().unwrap() = f2;
+                        return Ok(HttpResponse { status: 200, body: Vec::new() });
+                    }
+                }
+                return Ok(HttpResponse { status: 404, body: Vec::new() });
+            }
+            if url.contains("/drive/v3/files/") && req.method == "DELETE" {
+                let id = url.split('/').next_back().unwrap_or("");
+                let mut f = self.files.lock().unwrap();
+                f.retain(|_, (fid, _)| fid != id);
+                return Ok(HttpResponse { status: 204, body: Vec::new() });
+            }
+            Ok(HttpResponse { status: 501, body: Vec::new() })
+        }
+    }
+
+    fn dav(cfg_url: &str, t: Box<FakeDav>) -> WebDavStore {
+        WebDavStore::new(cfg_url.into(), "u".into(), "p".into(), t)
+    }
+
+    #[test]
+    fn webdav_roundtrip_write_read_remove_list() {
+        let t = Box::new(FakeDav::default());
+        let mut s = dav("https://nas.example/dav/gpen", t);
+        assert!(s.available());
+        s.write("books/b1/book.json", b"{}") .unwrap();
+        s.write("books/b2/book.json", b"{2}").unwrap();
+        s.write("settings/cells.json", b"{3}").unwrap();
+        assert_eq!(s.read("books/b1/book.json").as_deref(), Some(&b"{}"[..]));
+        let all = s.list("");
+        assert_eq!(
+            all,
+            vec![
+                "books/b1/book.json",
+                "books/b2/book.json",
+                "settings/cells.json"
+            ]
+        );
+        assert_eq!(s.list("books"), vec!["books/b1/book.json", "books/b2/book.json"]);
+        s.remove("books/b1/book.json");
+        assert_eq!(s.read("books/b1/book.json"), None);
+        assert_eq!(s.list(""), vec!["books/b2/book.json", "settings/cells.json"]);
+    }
+
+    #[test]
+    fn webdav_missing_url_is_unavailable() {
+        let t = Box::new(FakeDav::default());
+        let s = WebDavStore::new("".into(), String::new(), String::new(), t);
+        assert!(!s.available());
+    }
+
+    #[test]
+    fn drive_roundtrip_encodes_paths_and_patches_updates() {
+        let t = Box::new(FakeDrive::default());
+        let mut s = DriveStore::new("tok".into(), "folder1".into(), t);
+        assert!(s.available());
+        s.write("books/b1/book.json", b"one").unwrap();
+        assert_eq!(s.read("books/b1/book.json").as_deref(), Some(&b"one"[..]));
+        assert_eq!(s.list(""), vec!["books/b1/book.json"]);
+        // second write must PATCH (update), not create a duplicate name
+        s.write("books/b1/book.json", b"two").unwrap();
+        assert_eq!(s.read("books/b1/book.json").as_deref(), Some(&b"two"[..]));
+        assert_eq!(s.list(""), vec!["books/b1/book.json"]);
+        s.remove("books/b1/book.json");
+        assert_eq!(s.list(""), Vec::<String>::new());
+        assert_eq!(s.read("books/b1/book.json"), None);
+    }
+
+    #[test]
+    fn icloud_is_capability_probed() {
+        let mut s = ICloudStore {};
+        assert_eq!(s.available(), cfg!(target_os = "ios"));
+        assert!(s.write("a", b"b").is_err());
+        assert_eq!(s.list(""), Vec::<String>::new());
+        assert_eq!(s.read("a"), None);
+    }
+
+    fn temp_root(tag: &str) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!(
+            "gpen-prov-{tag}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn sync_two_way_pushes_pulls_and_reports_conflicts() {
+        let root = temp_root("sync");
+        let mut local = LocalFsStore::new(&root);
+        local.write("books/b1/book.json", b"local-v1").unwrap();
+        let t = Box::new(FakeDav::default());
+        {
+            let mut remote = dav("https://x/dav", t);
+            // remote holds a divergent version of the same file + a new one
+            remote
+                .write("books/b1/book.json", b"remote-v0")
+                .unwrap();
+            remote.write("books/b2/book.json", b"remote-only").unwrap();
+            let mut local = LocalFsStore::new(&root);
+            let rep = sync_two_way(&mut local, &mut remote, "");
+            assert_eq!(rep.pushed, 1, "local wins and overwrites remote");
+            assert_eq!(rep.conflicts, vec!["books/b1/book.json"]);
+            assert_eq!(rep.pulled, 1, "remote-only file lands locally");
+            assert!(rep.errors.is_empty(), "{}", rep.errors.join(","));
+            assert_eq!(local.read("books/b2/book.json").as_deref(), Some(&b"remote-only"[..]));
+            // second sync is a no-op (converged)
+            let mut local2 = LocalFsStore::new(&root);
+            let rep2 = sync_two_way(&mut local2, &mut remote, "");
+            assert_eq!((rep2.pushed, rep2.pulled, rep2.conflicts.len()), (0, 0, 0));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sync_reports_unavailable_provider() {
+        let root = temp_root("sync-unavail");
+        let mut local = LocalFsStore::new(&root);
+        local.write("a.json", b"1").unwrap();
+        let mut remote = NullRemote;
+        let rep = sync_two_way(&mut local, &mut remote, "");
+        assert_eq!(rep.pushed, 0);
+        assert_eq!(rep.errors.len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn config_validate_gates_each_kind() {
+        let mut c = ProviderConfig::blank(ProviderKind::WebDav);
+        assert!(c.validate().is_err());
+        c.url = "https://x".into();
+        assert!(c.validate().is_ok());
+        let mut d = ProviderConfig::blank(ProviderKind::GoogleDrive);
+        assert!(d.validate().is_err());
+        d.token = "t".into();
+        assert!(d.validate().is_ok());
+        assert!(ProviderConfig::blank(ProviderKind::Local).validate().is_ok());
+        assert!(ProviderConfig::blank(ProviderKind::ICloud).validate().is_ok());
+    }
+
+    #[test]
+    fn basic_auth_matches_known_vector() {
+        assert_eq!(basic_auth("user", "pass"), "dXNlcjpwYXNz");
+        assert_eq!(basic_auth("al", "addin"), "YWw6YWRkaW4=");
+    }
+}
