@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -13,7 +12,6 @@ const kPngB64 =
 /// [FfiRasterBackend] needs the native lib and is exercised on-device.
 class FakeRasterBackend implements RasterBackend {
   int next = 1;
-  int pngCalls = 0;
   final surfaces = <int>[];
   final closedSurfaces = <int>[];
   final sessions = <int>[];
@@ -52,13 +50,7 @@ class FakeRasterBackend implements RasterBackend {
     return true;
   }
 
-  @override
-  Future<Uint8List> tilePng(int surface, int tx, int ty) async {
-    pngCalls++;
-    return base64Decode(kPngB64);
-  }
-
-  static final Uint8List _bytes = Uint8List(4);
+  static final Uint8List _bytes = Uint8List(16); // 2x2 tile
 }
 
 void main() {
@@ -124,55 +116,56 @@ void main() {
   });
 
   group('FfiTileImages', () {
-    test('decodes a tile once and dedupes repeat requests', () async {
-      final backend = FakeRasterBackend();
-      final images = FfiTileImages(backend);
-      images.bind(7);
-      final a = await images.image('0,0');
-      final b = await images.image('0,0');
-      expect(a, isNotNull);
-      expect(identical(a, b), isTrue, reason: 'second request must hit the cache');
-      expect(images.loaded.keys, ['0,0']);
-      expect(backend.pngCalls, 1);
+    test('uploadDirty decodes, replaces and notifies (no frozen tiles)', () async {
+      final images = FfiTileImages();
+      var notifies = 0;
+      images.addListener(() => notifies++);
+      await images.uploadDirty(
+        [
+          DirtyTile(tx: 0, ty: 0, data: Uint8List(16)),
+          DirtyTile(tx: 1, ty: 0, data: Uint8List(16)),
+        ],
+        2,
+      );
+      expect(images.loaded.keys, unorderedEquals(['0,0', '1,0']));
+      expect(notifies, 1);
+      // a second upload to the same key must invalidate, never freeze
+      final first = images.loaded['0,0'];
+      await images.uploadDirty([DirtyTile(tx: 0, ty: 0, data: Uint8List(16))], 2);
+      expect(
+        identical(images.loaded['0,0'], first),
+        isFalse,
+        reason: 'dirty tiles must invalidate the cached image',
+      );
+      images.dispose();
     });
 
-    test('empty png bytes yield null and no cache entry', () async {
-      final backend = _EmptyPngBackend();
-      final images = FfiTileImages(backend);
+    test('wrong-size payload is refused without a cache entry', () async {
+      final images = FfiTileImages();
       images.bind(1);
-      expect(await images.image('3,4'), isNull);
+      await images.uploadDirty([DirtyTile(tx: 3, ty: 4, data: Uint8List(7))], 2);
       expect(images.loaded, isEmpty);
     });
 
     test('dispose clears loaded images', () async {
-      final backend = FakeRasterBackend();
-      final images = FfiTileImages(backend);
+      final images = FfiTileImages();
       images.bind(1);
-      await images.image('0,0');
+      await images.uploadDirty([DirtyTile(tx: 0, ty: 0, data: Uint8List(16))], 2);
       images.dispose();
       expect(images.loaded, isEmpty);
     });
 
-    test('controller feed loads images for every dirty tile', () async {
+    test('controller feed uploads every dirty tile', () async {
       final backend = FakeRasterBackend();
-      final images = FfiTileImages(backend);
+      final images = FfiTileImages();
       final c = StrokeController(
         backend: backend,
         surface: 1,
         images: images,
       );
-      await c.begin('core.pen');
+      await c.begin('core.pen', tileSize: 2);
       await c.feed(const [SampleDto(x: 1, y: 1, t: 0, pressure: 0.5)]);
-      // parallel decodes finish in arbitrary order
       expect(images.loaded.keys, unorderedEquals(['0,0', '1,0']));
-      expect(backend.pngCalls, 2);
     });
   });
-}
-
-/// Backend whose tilePng returns nothing (dead session / unknown tile).
-class _EmptyPngBackend extends FakeRasterBackend {
-  @override
-  Future<Uint8List> tilePng(int session, int tx, int ty) async =>
-      Uint8List(0);
 }

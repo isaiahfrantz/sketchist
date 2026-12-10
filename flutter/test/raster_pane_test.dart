@@ -1,5 +1,3 @@
-import 'dart:typed_data';
-
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gutterpen/bridge/stroke.dart';
@@ -12,13 +10,13 @@ void main() {
   testWidgets('RasterPane paints loaded tiles without exceptions',
       (tester) async {
     final backend = FakeRasterBackend();
-    final images = FfiTileImages(backend);
+    final images = FfiTileImages();
     final c = StrokeController(
       backend: backend,
       surface: 1,
       images: images,
     );
-    await c.begin('core.pen');
+    await c.begin('core.pen', tileSize: 2);
     // codec decoding needs the real async zone, not the widget-test fake clock
     await tester.runAsync(
       () => c.feed(const [SampleDto(x: 10, y: 10, t: 0, pressure: 0.5)]),
@@ -36,24 +34,11 @@ void main() {
 
   testWidgets('RasterPane survives a dead session (no png bytes)',
       (tester) async {
-    final images = FfiTileImages(_DeadBackend());
+    final images = FfiTileImages();
     await tester.pumpWidget(RasterPane(tiles: images));
     await tester.pump();
     expect(tester.takeException(), isNull);
     expect(images.loaded, isEmpty);
     images.dispose();
   });
-}
-
-class _DeadBackend extends FakeRasterBackend {
-  @override
-  Future<int> beginStroke(int surface, String toolId) async => -1;
-
-  @override
-  Future<List<DirtyTile>> push(int session, List<SampleDto> samples) async =>
-      const [];
-
-  @override
-  Future<Uint8List> tilePng(int surface, int tx, int ty) async =>
-      Uint8List(0);
 }

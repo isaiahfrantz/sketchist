@@ -24,7 +24,10 @@ pub struct SampleDto {
     pub pressure: f64,
 }
 
-/// A tile that changed: origin + straight-alpha RGBA bytes (tile_size^2 * 4).
+/// A tile that changed: origin + PREMULTIPLIED RGBA bytes (tile_size^2 * 4).
+/// Premultiplied so Dart can feed `DirtyTile.data` straight into
+/// `ui.decodeImageFromPixels(..., PixelFormat.rgba8888, ...)` (review
+/// BUG-RASTER-01) without a PNG round-trip on the 120 Hz display path.
 #[frb]
 #[derive(Clone, Debug, PartialEq)]
 pub struct DirtyTile {
@@ -157,16 +160,25 @@ pub(crate) fn stabilize_with(st: &mut Stabilizer, pts: &mut [StylusSample]) {
     }
 }
 
-/// Tiles touched since the last drain, with their bytes.
+/// Tiles touched since the last drain, with premultiplied upload bytes.
 fn drain_dirty(grid: &mut TileGrid) -> Vec<DirtyTile> {
     let keys = grid.take_dirty();
     keys.into_iter()
         .map(|k| {
             let (tx, ty) = TileGrid::tile_index(&k);
+            let straight = grid.tile_bytes(tx, ty);
+            let mut data = straight.clone();
+            // premultiply: rgb *= a / 255 (dart:ui rgba8888 is premultiplied)
+            for i in (0..data.len()).step_by(4) {
+                let a = data[i + 3] as u32;
+                data[i] = (data[i] as u32 * a / 255) as u8;
+                data[i + 1] = (data[i + 1] as u32 * a / 255) as u8;
+                data[i + 2] = (data[i + 2] as u32 * a / 255) as u8;
+            }
             DirtyTile {
                 tx: tx as u32,
                 ty: ty as u32,
-                data: grid.tile_bytes(tx, ty),
+                data,
             }
         })
         .collect()
@@ -227,7 +239,15 @@ mod tests {
         // tile read matches what was emitted
         let tile0 = tiles[0].clone();
         let read = stroke_tile(surf, tile0.tx, tile0.ty);
-        assert_eq!(read, tile0.data);
+        // push emits PREMULTIPLIED bytes; the raw read is straight alpha
+        let mut prem = read.clone();
+        for i in (0..prem.len()).step_by(4) {
+            let a = prem[i + 3] as u32;
+            prem[i] = (prem[i] as u32 * a / 255) as u8;
+            prem[i + 1] = (prem[i + 1] as u32 * a / 255) as u8;
+            prem[i + 2] = (prem[i + 2] as u32 * a / 255) as u8;
+        }
+        assert_eq!(tile0.data, prem);
         // PNG upload path: magic bytes for a live tile, empty for dead ones
         let png = stroke_tile_png(surf, tile0.tx, tile0.ty);
         assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n");

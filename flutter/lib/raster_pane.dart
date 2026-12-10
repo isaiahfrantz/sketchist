@@ -12,8 +12,14 @@ class RasterPane extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return CustomPaint(
-      painter: RasterPainter(tiles: tiles, tileSize: tileSize),
+    // repaint on async tile uploads without widget-tree rebuilds
+    // (review BUG-RASTER-01); CustomPaint has no repaint param, so the
+    // notifier drives a ListenableBuilder around it.
+    return ListenableBuilder(
+      listenable: tiles.notifier,
+      builder: (context, _) => CustomPaint(
+        painter: RasterPainter(tiles: tiles, tileSize: tileSize),
+      ),
     );
   }
 }

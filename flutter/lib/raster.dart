@@ -1,5 +1,8 @@
+import 'dart:async';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart' show ChangeNotifier, Listenable;
 
 import 'bridge/selection.dart';
 import 'bridge/stroke.dart';
@@ -18,7 +21,6 @@ abstract class RasterBackend {
   Future<int> beginStroke(int surface, String toolId);
   Future<List<DirtyTile>> push(int session, List<SampleDto> samples);
   Future<bool> endStroke(int session);
-  Future<Uint8List> tilePng(int surface, int tx, int ty);
 }
 
 class FfiRasterBackend implements RasterBackend {
@@ -42,9 +44,6 @@ class FfiRasterBackend implements RasterBackend {
   @override
   Future<bool> endStroke(int session) => strokeClose(session: session);
 
-  @override
-  Future<Uint8List> tilePng(int surface, int tx, int ty) =>
-      strokeTilePng(surface: surface, tx: tx, ty: ty);
 }
 
 /// Tiles touched since the last frame, keyed "tx,ty".
@@ -65,62 +64,82 @@ class TileCache {
   void clear() => _tiles.clear();
 }
 
-/// Decoded tile images with in-flight dedupe (M2c upload path).
+/// Decoded tile images (review BUG-RASTER-01 fix): dirty tiles are uploaded
+/// as raw premultiplied RGBA (no PNG round-trip), superseded images are
+/// retired (disposed one generation later, never mid-paint) and listeners are
+/// notified so `CustomPaint(repaint:)` repaints without widget rebuilds.
 abstract class TileImages {
   void bind(int surface);
-  Future<ui.Image?> image(String key);
+  Future<void> uploadDirty(List<DirtyTile> dirty, int tileSize);
   Map<String, ui.Image> get loaded;
+  Listenable get notifier;
   void dispose();
 }
 
-/// PNG-decodes backend tiles into [ui.Image]s; keys are "tx,ty".
-class FfiTileImages implements TileImages {
-  FfiTileImages(this.backend);
+/// Uploads raw premultiplied dirty tiles straight into [ui.Image]s; keys are
+/// "tx,ty". Superseded images go to a retired list disposed one generation
+/// later so a frame mid-paint never touches a disposed handle.
+class FfiTileImages extends ChangeNotifier implements TileImages {
+  FfiTileImages();
 
-  final RasterBackend backend;
   final Map<String, ui.Image> _loaded = {};
-  final Map<String, Future<ui.Image?>> _inflight = {};
-  int _surface = -1;
+  final List<ui.Image> _retired = [];
 
   @override
   void bind(int surface) {
-    _surface = surface;
+    // retained for interface symmetry; raw upload needs no surface handle
   }
 
   @override
   Map<String, ui.Image> get loaded => Map.unmodifiable(_loaded);
 
   @override
-  Future<ui.Image?> image(String key) {
-    final hit = _loaded[key];
-    if (hit != null) return Future.value(hit);
-    return _inflight.putIfAbsent(key, () async {
-      final parts = key.split(',');
-      final png = await backend.tilePng(
-        _surface,
-        int.parse(parts[0]),
-        int.parse(parts[1]),
-      );
-      if (png.isEmpty) {
-        _inflight.remove(key);
-        return null;
-      }
-      final buf = await ui.ImmutableBuffer.fromUint8List(png);
-      final codec = await ui.instantiateImageCodecFromBuffer(buf);
-      final frame = await codec.getNextFrame();
-      codec.dispose();
-      _loaded[key] = frame.image;
-      _inflight.remove(key);
-      return frame.image;
-    });
+  Listenable get notifier => this;
+
+  @override
+  Future<void> uploadDirty(List<DirtyTile> dirty, int tileSize) async {
+    if (dirty.isEmpty) return;
+    for (final t in dirty) {
+      final key = '${t.tx},${t.ty}';
+      final img = await _decode(t.data, tileSize);
+      if (img == null) continue;
+      final prev = _loaded[key];
+      _loaded[key] = img;
+      if (prev != null) _retired.add(prev);
+    }
+    notifyListeners();
+    _disposeRetired();
+  }
+
+  /// Raw premultiplied RGBA -> ui.Image via dart:ui (no PNG codec).
+  static Future<ui.Image?> _decode(Uint8List rgba, int tileSize) {
+    if (rgba.length != tileSize * tileSize * 4) return Future.value(null);
+    final completer = Completer<ui.Image?>();
+    ui.decodeImageFromPixels(
+      rgba,
+      tileSize,
+      tileSize,
+      ui.PixelFormat.rgba8888,
+      (img) => completer.complete(img),
+    );
+    return completer.future;
+  }
+
+  void _disposeRetired() {
+    for (final img in _retired) {
+      img.dispose();
+    }
+    _retired.clear();
   }
 
   @override
   void dispose() {
+    _disposeRetired();
     for (final img in _loaded.values) {
       img.dispose();
     }
     _loaded.clear();
+    super.dispose();
   }
 }
 
@@ -166,9 +185,7 @@ class StrokeController {
     }
     final imgs = images;
     if (imgs != null) {
-      await Future.wait(
-        dirty.map((t) => imgs.image('${t.tx},${t.ty}')),
-      );
+      await imgs.uploadDirty(dirty, c.tileSize);
     }
   }
 
