@@ -246,7 +246,12 @@ impl TileGrid {
         for (k, data) in snap {
             let (tx, ty) = Self::tile_index(k);
             let i = self.idx(tx, ty);
-            {
+            if data.is_empty() {
+                // BUG-RUST-03a: the batch captured an unallocated tile;
+                // return it to the zero-memory transparent state instead of
+                // copying a 0-byte slice into an allocated tile (panic).
+                self.flat[i] = None;
+            } else {
                 let t = self.get_tile_mut(tx, ty);
                 t.copy_from_slice(data);
             }

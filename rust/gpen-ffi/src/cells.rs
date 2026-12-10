@@ -164,7 +164,9 @@ pub fn cell_border_polylines(
 /// Round-join outward offset of a flat polygon ([x,y,...]) by `d`.
 #[frb]
 pub fn cell_offset_polygon(points: Vec<f64>, d: f64) -> Vec<f64> {
-    let poly: Vec<Pt> = points.chunks(2).map(|c| Pt { x: c[0], y: c[1] }).collect();
+    // chunks_exact: an odd-length buffer drops the trailing coordinate instead
+    // of indexing out of bounds (BUG-RUST-03c)
+    let poly: Vec<Pt> = points.chunks_exact(2).map(|c| Pt { x: c[0], y: c[1] }).collect();
     flat(&cg::offset_polygon(&poly, d))
 }
 
@@ -187,8 +189,16 @@ pub fn cell_build_repeat(spec: RepeatSpecDto) -> Vec<f64> {
 /// Alpha clip mask (w*h bytes) for a shape, edge-faded within `edge_tol`.
 #[frb]
 pub fn cell_clip_mask(shape: CellShapeDto, w: u32, h: u32, edge_tol: f64) -> Vec<u8> {
+    // NEW-01/BUG-18: bound dimensions before allocating (32-bit overflow / OOM)
+    const MAX_DIM: usize = 8192;
     let (w, h) = (w as usize, h as usize);
-    let mut rgba = vec![0u8; w * h * 4];
+    if w == 0 || h == 0 || w > MAX_DIM || h > MAX_DIM {
+        return Vec::new();
+    }
+    let Some(total) = w.checked_mul(h).and_then(|px| px.checked_mul(4)) else {
+        return Vec::new();
+    };
+    let mut rgba = vec![0u8; total];
     cg::rasterize_shape_to_buffer(&shape_of(&shape), &mut rgba, w, h, None, edge_tol);
     rgba.iter().skip(3).step_by(4).copied().collect() // alpha channel
 }
@@ -295,5 +305,20 @@ mod tests {
         assert_eq!(mask.len(), 32);
         assert_eq!(mask[1], 255); // inside (1.5, 0.5)
         assert_eq!(mask[(3 * 8 + 7) as usize], 0); // outside
+    }
+
+    #[test]
+    fn offset_polygon_odd_length_does_not_panic() {
+        // BUG-RUST-03c: chunks_exact drops the trailing odd coordinate
+        let out = cell_offset_polygon(vec![0.0, 0.0, 10.0], 2.0);
+        assert_eq!(out, vec![0.0, 0.0]);
+    }
+
+    #[test]
+    fn clip_mask_guards_degenerate_and_huge_dims() {
+        // NEW-01/BUG-18: no overflow panic / OOM on bogus dims
+        let shape = rect_dto();
+        assert!(cell_clip_mask(shape.clone(), 0, 4, 0.0).is_empty());
+        assert!(cell_clip_mask(shape, 1_000_000, 4, 0.0).is_empty());
     }
 }

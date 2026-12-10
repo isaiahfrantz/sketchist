@@ -5,6 +5,11 @@ pub const ELLIPSE_SEGMENTS: usize = 48;
 
 /// Flatten a shape to a closed polygon (page space). ellipse/rect generated.
 pub fn shape_polygon(shape: &CellShape) -> Vec<Pt> {
+    if matches!(shape.kind, CellShapeKind::Rect | CellShapeKind::Ellipse)
+        && shape.points.len() < 2
+    {
+        return Vec::new(); // degenerate box: no outline
+    }
     match shape.kind {
         CellShapeKind::Rect => {
             let a = shape.points[0];
@@ -38,6 +43,9 @@ pub fn shape_polygon(shape: &CellShape) -> Vec<Pt> {
 pub fn point_in_polygon(p: Pt, poly: &[Pt]) -> bool {
     let mut inside = false;
     let n = poly.len();
+    if n < 3 {
+        return false; // empty/degenerate ring: nothing is inside
+    }
     let mut j = n - 1;
     for i in 0..n {
         let a = poly[i];
@@ -127,7 +135,10 @@ pub struct Nearest {
     pub edge: usize,
 }
 
-pub fn nearest_point_on_polygon(p: Pt, poly: &[Pt]) -> Nearest {
+pub fn nearest_point_on_polygon(p: Pt, poly: &[Pt]) -> Option<Nearest> {
+    if poly.is_empty() {
+        return None;
+    }
     let mut best = Nearest { point: poly[0], dist: f64::INFINITY, edge: 0 };
     for i in 0..poly.len() {
         let a = poly[i];
@@ -146,7 +157,7 @@ pub fn nearest_point_on_polygon(p: Pt, poly: &[Pt]) -> Nearest {
             best = Nearest { point: q, dist: d, edge: i };
         }
     }
-    best
+    Some(best)
 }
 
 /// Move vertex i of a polygon/freehand shape (cell designer point editing).
@@ -290,9 +301,10 @@ pub fn rasterize_shape_to_buffer(
             let p = Pt { x: x as f64 + 0.5, y: y as f64 + 0.5 };
             let mut a = if point_in_polygon(p, &poly) { 1.0 } else { 0.0 };
             if a == 1.0 && edge_tol > 0.0 {
-                let n = nearest_point_on_polygon(p, &poly);
-                if n.dist < edge_tol {
-                    a = 0.5 + 0.5 * (n.dist / edge_tol); // near edge -> fade out
+                if let Some(n) = nearest_point_on_polygon(p, &poly) {
+                    if n.dist < edge_tol {
+                        a = 0.5 + 0.5 * (n.dist / edge_tol); // near edge -> fade out
+                    }
                 }
             }
             if a > 0.0 {

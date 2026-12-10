@@ -7,6 +7,7 @@ use std::sync::{Mutex, OnceLock};
 
 use flutter_rust_bridge::frb;
 
+use gpen_core::input::Stabilizer;
 use gpen_core::input::StylusSample;
 use gpen_core::input::PointerType;
 use gpen_core::raster::stroke::IncrementalDabber;
@@ -37,6 +38,8 @@ struct Session {
     grid: TileGrid,
     spec: ToolSpec,
     dabber: IncrementalDabber,
+    /// BUG-RUST-01: smoothing state lives for the whole stroke, not per push.
+    stabilizer: Stabilizer,
 }
 
 struct Registry {
@@ -78,6 +81,7 @@ pub fn stroke_open(tool_id: String, width: u32, height: u32) -> u32 {
             grid: TileGrid::new(PageSize { width, height }, 256),
             spec: spec_for(&tool_id),
             dabber: IncrementalDabber::new(spec_for(&tool_id)),
+            stabilizer: Stabilizer::new(spec_for(&tool_id).smoothing),
         },
     );
     id
@@ -107,8 +111,9 @@ pub fn stroke_push(session: u32, samples: Vec<SampleDto>) -> Vec<DirtyTile> {
             is_primary: true,
         })
         .collect();
-    // streamline smoothing lives in Rust (one source of truth with TS)
-    s.spec.stabilize(&mut pts);
+    // streamline smoothing lives in Rust (one source of truth with TS); the
+    // Stabilizer is per-session so single-sample frames keep smoothing state.
+    stabilize_with(&mut s.stabilizer, &mut pts);
     let color = gpen_core::raster::dab::Rgba {
         r: s.spec.color.0,
         g: s.spec.color.1,
@@ -127,6 +132,15 @@ pub fn stroke_push(session: u32, samples: Vec<SampleDto>) -> Vec<DirtyTile> {
         }
     }
     drain_dirty(&mut s.grid)
+}
+
+/// Stabilize a batch in place with a session-owned Stabilizer.
+pub(crate) fn stabilize_with(st: &mut Stabilizer, pts: &mut [StylusSample]) {
+    for p in pts.iter_mut() {
+        let (x, y) = st.apply(p.x, p.y);
+        p.x = x;
+        p.y = y;
+    }
 }
 
 /// Tiles touched since the last drain, with their bytes.
@@ -242,5 +256,34 @@ mod tests {
         } else {
             assert!(per_frame < 8.0, "frame stamping took {per_frame:.2}ms (> 8ms)");
         }
+    }
+
+    #[test]
+    fn stabilizer_state_survives_across_batches() {
+        let sample = |x: f64| StylusSample {
+            x,
+            y: 10.0,
+            t: 0.0,
+            pressure: 0.5,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            altitude_angle: None,
+            azimuth_angle: None,
+            twist: None,
+            pointer_type: PointerType::Pen,
+            buttons: 0,
+            is_primary: true,
+        };
+        let mut st = Stabilizer::new(0.5);
+        let mut a = vec![sample(10.0)];
+        stabilize_with(&mut st, &mut a);
+        assert_eq!((a[0].x, a[0].y), (10.0, 10.0), "first point passes through");
+        let mut b = vec![sample(20.0)];
+        stabilize_with(&mut st, &mut b);
+        assert!(
+            b[0].x > 10.0 && b[0].x < 20.0,
+            "second batch must smooth against the first: {}",
+            b[0].x
+        );
     }
 }

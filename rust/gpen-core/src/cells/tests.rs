@@ -85,7 +85,7 @@ fn canvas_page_transform_round_trips() {
 #[test]
 fn nearest_point_on_polygon_edge() {
     let sq = shape_polygon(&rect(0.0, 0.0, 100.0, 100.0));
-    let n = nearest_point_on_polygon(pt(120.0, 50.0), &sq);
+    let n = nearest_point_on_polygon(pt(120.0, 50.0), &sq).unwrap();
     approx(n.point.x, 100.0, 1e-9);
     approx(n.point.y, 50.0, 1e-9);
 }
@@ -723,4 +723,16 @@ fn rasterize_ellipse_mask_keeps_center_clears_corners() {
 fn flat_points_are_xy_pairs_of_the_polygon() {
     let flat = polygon_flat_points(&shape_polygon(&rect(0.0, 0.0, 4.0, 2.0)));
     assert_eq!(flat, vec![0.0, 0.0, 4.0, 0.0, 4.0, 2.0, 0.0, 2.0]);
+}
+
+#[test]
+fn degenerate_shapes_do_not_panic() {
+    // BUG-RUST-03c/d: <2-point boxes, empty rings, empty polys
+    let one = CellShape { kind: CellShapeKind::Rect, points: vec![pt(1.0, 1.0)] };
+    assert!(shape_polygon(&one).is_empty());
+    assert!(!point_in_shape(pt(0.0, 0.0), &one));
+    let empty = CellShape { kind: CellShapeKind::Freehand, points: vec![] };
+    assert!(shape_polygon(&empty).is_empty());
+    assert!(!point_in_polygon(pt(0.0, 0.0), &[]));
+    assert!(nearest_point_on_polygon(pt(0.0, 0.0), &[]).is_none());
 }

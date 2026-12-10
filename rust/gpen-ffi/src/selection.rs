@@ -60,15 +60,20 @@ fn to_dto(m: &SelMask) -> SelMaskDto {
     }
 }
 
-fn from_dto(d: &SelMaskDto) -> SelMask {
-    SelMask {
+fn from_dto(d: &SelMaskDto) -> Option<SelMask> {
+    let w = d.w as usize;
+    let h = d.h as usize;
+    if d.data.len() != w * h {
+        return None; // corrupt or foreign mask: never index it
+    }
+    Some(SelMask {
         ox: d.ox,
         oy: d.oy,
-        w: d.w as usize,
-        h: d.h as usize,
+        w,
+        h,
         data: d.data.clone(),
         edge: d.edge.clone(),
-    }
+    })
 }
 
 fn clip_to_dto(c: &Clip) -> ClipDto {
@@ -81,14 +86,19 @@ fn clip_to_dto(c: &Clip) -> ClipDto {
     }
 }
 
-fn clip_from_dto(d: &ClipDto) -> Clip {
-    Clip {
+fn clip_from_dto(d: &ClipDto) -> Option<Clip> {
+    let w = d.width as usize;
+    let h = d.height as usize;
+    if d.data.len() != w * h * 4 {
+        return None; // corrupt clip: never index it
+    }
+    Some(Clip {
         data: d.data.clone(),
-        width: d.width as usize,
-        height: d.height as usize,
+        width: w,
+        height: h,
         ox: d.ox,
         oy: d.oy,
-    }
+    })
 }
 
 /// Open an empty page grid; returns the page handle.
@@ -147,13 +157,17 @@ pub fn sel_grow(
         (Some(w), Some(h)) => Some((w as usize, h as usize)),
         _ => None,
     };
-    selection::grow_mask(&from_dto(&mask), r, bounds).map(|m| to_dto(&m))
+    from_dto(&mask)
+        .and_then(|m| selection::grow_mask(&m, r, bounds))
+        .map(|m| to_dto(&m))
 }
 
 /// Erode a mask by r px; None when it erodes away.
 #[frb]
 pub fn sel_shrink(mask: SelMaskDto, r: i32) -> Option<SelMaskDto> {
-    selection::shrink_mask(&from_dto(&mask), r).map(|m| to_dto(&m))
+    from_dto(&mask)
+        .and_then(|m| selection::shrink_mask(&m, r))
+        .map(|m| to_dto(&m))
 }
 
 /// Masked ink as a tight clip (clipboard copy/cut).
@@ -162,14 +176,16 @@ pub fn sel_extract(page: u32, mask: SelMaskDto) -> Option<ClipDto> {
     lock()
         .pages
         .get(&page)
-        .map(|g| clip_to_dto(&selection::extract_mask(g, &from_dto(&mask))))
+        .and_then(|g| from_dto(&mask).map(|m| clip_to_dto(&selection::extract_mask(g, &m))))
 }
 
 /// Erase every masked pixel (cut / Delete).
 #[frb]
 pub fn sel_erase(page: u32, mask: SelMaskDto) {
     if let Some(grid) = lock().pages.get_mut(&page) {
-        selection::erase_mask(grid, &from_dto(&mask));
+        if let Some(m) = from_dto(&mask) {
+            selection::erase_mask(grid, &m);
+        }
     }
 }
 
@@ -179,7 +195,7 @@ pub fn sel_recolor(page: u32, mask: SelMaskDto, r: u8, g: u8, b: u8) -> u32 {
     lock()
         .pages
         .get_mut(&page)
-        .map(|grid| selection::recolor_mask(grid, &from_dto(&mask), [r, g, b]) as u32)
+        .and_then(|grid| from_dto(&mask).map(|m| selection::recolor_mask(grid, &m, [r, g, b]) as u32))
         .unwrap_or(0)
 }
 
@@ -189,7 +205,7 @@ pub fn sel_invert(page: u32, mask: SelMaskDto) -> u32 {
     lock()
         .pages
         .get_mut(&page)
-        .map(|grid| selection::invert_mask(grid, &from_dto(&mask)) as u32)
+        .and_then(|grid| from_dto(&mask).map(|m| selection::invert_mask(grid, &m) as u32))
         .unwrap_or(0)
 }
 
@@ -197,12 +213,14 @@ pub fn sel_invert(page: u32, mask: SelMaskDto) -> u32 {
 #[frb]
 pub fn sel_flip(page: u32, mask: SelMaskDto, horizontal: bool) -> Option<SelMaskDto> {
     lock().pages.get_mut(&page).and_then(|g| {
-        selection::flip_mask(
-            g,
-            &from_dto(&mask),
-            if horizontal { FlipAxis::H } else { FlipAxis::V },
-        )
-        .map(|m| to_dto(&m))
+        from_dto(&mask).and_then(|m| {
+            selection::flip_mask(
+                g,
+                &m,
+                if horizontal { FlipAxis::H } else { FlipAxis::V },
+            )
+            .map(|nm| to_dto(&nm))
+        })
     })
 }
 
@@ -212,7 +230,11 @@ pub fn sel_rotate(page: u32, mask: SelMaskDto, deg: u32) -> Option<SelMaskDto> {
     lock()
         .pages
         .get_mut(&page)
-        .and_then(|g| selection::rotate_mask(g, &from_dto(&mask), deg).map(|m| to_dto(&m)))
+        .and_then(|g| {
+            from_dto(&mask)
+                .and_then(|m| selection::rotate_mask(g, &m, deg))
+                .map(|nm| to_dto(&nm))
+        })
 }
 
 /// Stretch masked ink by (fx, fy).
@@ -221,14 +243,20 @@ pub fn sel_stretch(page: u32, mask: SelMaskDto, fx: f64, fy: f64) -> Option<SelM
     lock()
         .pages
         .get_mut(&page)
-        .and_then(|g| selection::stretch_mask(g, &from_dto(&mask), fx, fy).map(|m| to_dto(&m)))
+        .and_then(|g| {
+            from_dto(&mask)
+                .and_then(|m| selection::stretch_mask(g, &m, fx, fy))
+                .map(|nm| to_dto(&nm))
+        })
 }
 
 /// Paste a clip onto a page (cross-surface clipboard put).
 #[frb]
 pub fn sel_paste(page: u32, clip: ClipDto, dx: i32, dy: i32) {
     if let Some(grid) = lock().pages.get_mut(&page) {
-        selection::paste_clip(grid, &clip_from_dto(&clip), dx, dy);
+        if let Some(c) = clip_from_dto(&clip) {
+            selection::paste_clip(grid, &c, dx, dy);
+        }
     }
 }
 
@@ -293,5 +321,17 @@ mod tests {
         assert!(m5.w > mw4);
         page_close(p);
         page_close(p2);
+    }
+
+    #[test]
+    fn corrupt_masks_are_refused_not_indexed() {
+        // BUG-RUST-03g: length mismatch must yield None, never a panic
+        let bad = SelMaskDto { ox: 0, oy: 0, w: 4, h: 4, data: vec![0; 3], edge: vec![] };
+        assert!(sel_grow(bad.clone(), 1.0, None, None).is_none());
+        let p = l_page();
+        assert!(sel_extract(p, bad.clone()).is_none());
+        let bad_clip = ClipDto { data: vec![0; 7], width: 2, height: 2, ox: 0, oy: 0 };
+        sel_paste(p, bad_clip, 0, 0); // no panic, no-op
+        page_close(p);
     }
 }

@@ -518,7 +518,8 @@ fn read_region(grid: &TileGrid, m: &SelMask) -> (Vec<u8>, Vec<u8>) {
 /// erased first, so this is an exact move).
 fn blit_pixel(grid: &mut TileGrid, x: i32, y: i32, src: &[u8], i: usize) {
     let a = src[i + 3] as f64 / 255.0;
-    if a > 0.004 {
+    // BUG-RUST-04: 0.004 dropped alpha==1 pixels (1/255 = 0.00392); match deposit
+    if a > 0.001 {
         deposit(grid, x, y, src[i], src[i + 1], src[i + 2], a, false);
     }
 }
@@ -553,7 +554,9 @@ pub fn flip_mask(grid: &mut TileGrid, m: &SelMask, axis: FlipAxis) -> Option<Sel
 /// Rotate the selected object 90/180/270 degrees clockwise about its bbox
 /// corner.
 pub fn rotate_mask(grid: &mut TileGrid, m: &SelMask, deg: u32) -> Option<SelMask> {
-    assert!(deg == 90 || deg == 180 || deg == 270, "deg must be 90/180/270");
+    if deg != 90 && deg != 180 && deg != 270 {
+        return None; // FFI boundary: invalid degrees must not panic
+    }
     let (ox, oy, w, h) = (m.ox, m.oy, m.w, m.h);
     let (src, sel) = read_region(grid, m);
     erase_mask(grid, m);
@@ -610,7 +613,7 @@ pub fn paste_clip(grid: &mut TileGrid, clip: &Clip, dx: i32, dy: i32) {
         for x in 0..clip.width {
             let i = (y * clip.width + x) * 4;
             let a = clip.data[i + 3] as f64 / 255.0;
-            if a > 0.004 {
+            if a > 0.001 {
                 deposit(
                     grid,
                     clip.ox + dx + x as i32,

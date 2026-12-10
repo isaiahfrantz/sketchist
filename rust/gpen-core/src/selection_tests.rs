@@ -225,3 +225,27 @@ fn paste_clip_moves_ink_between_surfaces() {
     // source surface untouched by the paste
     assert_eq!(alpha(&g, 25, 50), 255);
 }
+
+#[test]
+fn rotate_rejects_invalid_degrees_without_panicking() {
+    let mut g = grid(64, 64);
+    g.set_pixel(5, 5, 0, 0, 0, 255);
+    let m = flood_select(&g, 5.0, 5.0, &FloodOpts::default()).unwrap();
+    assert!(rotate_mask(&mut g, &m, 45).is_none());
+    assert!(rotate_mask(&mut g, &m, 90).is_some());
+}
+
+#[test]
+fn paste_keeps_alpha_one_pixels() {
+    // BUG-RUST-04: alpha==1 (1/255 = 0.00392) must survive the blit gate
+    let clip = Clip {
+        data: vec![128, 64, 32, 1],
+        width: 1,
+        height: 1,
+        ox: 0,
+        oy: 0,
+    };
+    let mut dst = grid(8, 8);
+    paste_clip(&mut dst, &clip, 2, 2);
+    assert!(dst.get_pixel(2, 2).unwrap()[3] > 0);
+}

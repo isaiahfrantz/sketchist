@@ -360,3 +360,16 @@ fn tool_dynamics_sentinel_taper_and_spacing() {
     abs.spacing = 3.0;
     assert!((abs.spacing_for() - 3.0).abs() < 1e-12);
 }
+
+#[test]
+fn restore_tiles_returns_unallocated_tiles_to_transparent() {
+    // BUG-RUST-03a: batching over a fresh grid captured a 0-byte before-image
+    let mut g = TileGrid::new(PageSize { width: 64, height: 64 }, 64);
+    g.begin_batch();
+    g.set_pixel(3, 3, 10, 10, 10, 255);
+    let (snap, _) = g.end_batch().unwrap();
+    g.set_pixel(3, 3, 9, 9, 9, 255); // tile now allocated
+    let keys = g.restore_tiles(&snap);
+    assert_eq!(keys.len(), 1);
+    assert_eq!(g.get_pixel(3, 3).map(|p| p[3]), Some(0));
+}
