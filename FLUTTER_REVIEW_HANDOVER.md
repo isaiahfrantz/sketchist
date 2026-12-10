@@ -245,3 +245,67 @@ Once Sections 2, 3, and 4 above are green (including **`cargo test --release --w
    * Debounced `AutosaveActor` (with pause/detach/route-exit flush) + WebDAV, SFTP (TOFU `KnownHostsStore`), and Google Drive (`state` nonce + query escaping).
 4. **Build the Comic Authoring UI Chrome (Section 5B of Round-1 Handover):**
    * Bookshelf, Centered Editor Shell (`max-width: 1500` + `<64rem` portrait overlay + `SafeArea` + whole-app `⟳` rotation), Left Sidebar (Pages/Drawings tree + bottom collapsible 12-tool Icon Accordion + Slide-out & 450 ms Long-press Tool Options + `StampEditor`), Slim Bottom Bar (`Undo`/`Redo` + `Fit W`/`Fit H`/zoom), Cell Designer (multi-use knob + `CellOutlinePopup` + `390×180` multi-stroke Custom Cell Builder), Floating `#selection-bar`, Lettering + Parented Captions + Bubble-Edit View, and Tabbed Settings & Rebindable Shortcuts.
+
+---
+
+## 6. Round-2 remediation log (Phases I-M, this session)
+
+Gates re-run after every phase; final state: `cargo test --workspace` ✅ ·
+`cargo test --release --workspace` ✅ parallel (the `stroke_frame_budget_under_8ms`
+gate now passes under contention) · `cargo clippy --workspace --all-targets --
+-D warnings` ✅ · `flutter analyze` ✅ 0 · `flutter test` ✅ 37/37 **including one
+non-mocked test that loads the real `libgpen_ffi.so`** (`test/real_ffi_test.dart`,
+built via `just ffi-lib`; `just flutter-test` depends on it).
+
+- **I — SEC-NEW-01/02/03**: `LocalFsStore` rejects absolute/`..`/temp/NUL paths via
+  `safe_rel` (components must be `Normal`), never follows symlinks in `walk`, skips
+  `.gpen-tmp-*` leftovers, writes through unique sibling temps with cleanup on rename
+  failure, and lists a prefix by walking the prefix subtree directly (also fixes
+  PERF-NEW-04.4). `valid_id` guards doc ids; `apply_config` clamps size/spacing/
+  smoothing/jitter to finite ranges and flood tolerance to 0..255; `stretch_mask` /
+  `grow_mask` reject non-finite radii and cap dimensions with checked arithmetic;
+  `from_dto`/`clip_from_dto` use `checked_mul` + an 8192 ceiling; `surface_open`
+  bounds 1..8192 and saturates handles (0 stays the sentinel); `decode_tile_png`
+  refuses inputs > 16 MB and `PagePersistence::load` only accepts tile-sized PNGs
+  under exact `"<tx>,<ty>"` keys (`TileGrid::parse_tile_index`, no silent `(0,0)`
+  fallback). Regression tests cover each.
+- **J — PERF-NEW-01/02/04.3/04.5**: the surface registry is now
+  `RwLock<HashMap<u32, Arc<Mutex<TileGrid>>>>` — the registry lock is held only to
+  clone an Arc, so surfaces no longer serialize on one global mutex (release frame
+  gate green in parallel). `TileGrid` gains `take_dirty_coords` (no String
+  round-trip) and `tile_bytes_premultiplied` (single allocation; `a==0`/`a==255`
+  fast paths; rounded `+127` premultiply); `drain_dirty` uses both. `flood_select`
+  clamps gap ≤ 254 with a `u8` wavefront and a 4096-entry queue cap. `surface_close`
+  purges the surface's stroke sessions; `surface_open` enforces a 32-surface LRU cap
+  that evicts only session-free, fully-drained surfaces (no pixel loss).
+- **K — CORR-NEW-01/03/06.2/07**: `mark_dirty` refreshes queued snapshots in place
+  (both dabs of an autosave window land on disk; regression test) and `load` clears
+  the dirty bookkeeping it creates. Every mutating selection endpoint now returns the
+  dirty tiles (`SelEditDto { mask, dirty }` for transforms; `Vec<DirtyTile>` for
+  erase/recolor/invert/paste/stamp) so Flutter uploads edited pixels immediately.
+  `BorderStyle::None` emits no polylines; `CellBorderDto` carries `color_r/g/b`.
+  Mouse/touch full-pressure samples normalize to the 0.5 sentinel; `InvertedStylus`
+  flips the batch to eraser ink; `stroke_set_stamp_mask` attaches decoded masks.
+- **L — PERF-NEW-03/04 + CORR-NEW-02/05/06.1**: tiles are keyed by `(ty<<16)|tx`;
+  uploads decode concurrently (`Future.wait`) behind per-tile monotonic generations
+  (a slower decode can never clobber a newer one — and unlike an await-chain queue,
+  generations don't deadlock across Dart zones); retired `ui.Image`s dispose in a
+  post-frame callback, never synchronously; `TileCache` keeps keys, not bytes;
+  `RasterPainter`/`_SheetPainter` take `super(repaint:)` so uploads and gestures
+  repaint render objects with zero widget rebuilds (the `ListenableBuilder` and
+  per-frame `setState` are gone); `CanvasViewport` is a `ChangeNotifier`; ants draw
+  in two batched `drawRawPoints` calls; `_dashClosed` carries dash phase across
+  vertices; `RasterBackend` grew `config` + `floodFill` and `StrokeController.begin`
+  treats `0` as "no session".
+- **M — CORR-NEW-04**: `justfile` recipes use tabs again, `ffi-lib` builds from
+  `rust/`, `flutter-test` depends on `ffi-lib`, and `just codegen` fixes frb's io
+  directory to `../rust/target/release/` (cargo workspace output).
+  `test/real_ffi_test.dart` exercises open → stroke → pixel read → 0-sentinel
+  rejection → flood fill → close against the real native library.
+
+### Round-2 remaining
+- Cargokit / CMake bundling for the Android/Apple/Windows runners (desktop and the
+  test host are covered; mobile runners still need build-hook wiring).
+- The §5 backlog (unified `PageCanvas` compositor + palm-rejection input router,
+  history/undo, archives/exporters/remote connectors, authoring UI chrome) is
+  unchanged from Round 1 and remains the path to retiring the TypeScript reference.
