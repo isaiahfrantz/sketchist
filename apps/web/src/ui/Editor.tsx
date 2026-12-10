@@ -56,6 +56,39 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   const [saveTplFor, setSaveTplFor] = useState(false);
   // user batch: long-press a selected bubble/text opens the lettering props
   const [textPropsFor, setTextPropsFor] = useState<string | null>(null);
+  // user batch: the bubble-edit view (blank page, outline + handles + fit)
+  const [bubbleEditId, setBubbleEditId] = useState<string | null>(null);
+  // user batch: fit-to-bubble — size the caption to the bubble's inner box,
+  // re-centre it and shrink the font until the wrapped block fits
+  const fitBubble = () => {
+    const s = editor.surface;
+    if (s.kind !== "page" || !bubbleEditId) return;
+    const objs = editor.objectsOf(s.pageId);
+    const b = objs.find((o) => o.id === bubbleEditId);
+    if (b?.kind !== "balloon") return;
+    const before = editor.snapshotScene(s.pageId);
+    const iw = b.w * 0.84 - 8, ih = b.h * 0.78 - 8;
+    const out = objs.map((o) => {
+      if (o.kind !== "text" || !o.parent || o.parent.id !== b.id) return o;
+      let fs = o.text.fontSize;
+      let m = measureTextBlock({ ...o.text, fontSize: fs }, iw);
+      while (m.h > ih && fs > 6) {
+        fs = Math.max(6, fs * 0.9);
+        m = measureTextBlock({ ...o.text, fontSize: fs }, iw);
+      }
+      return {
+        ...o, w: iw, h: ih,
+        text: { ...o.text, fontSize: fs, autoFit: true },
+        parent: { ...o.parent, dx: 0, dy: 0 },
+      };
+    });
+    editor.setObjects(s.pageId, out);
+    editor.commitVector(s.pageId, "objects", before,
+      { cells: editor.cellsOf(s.pageId), objects: editor.objectsOf(s.pageId) });
+    void editor.saveBook();
+    bump();
+  };
+
   const tplNameRef = useRef<HTMLInputElement>(null);
   // §6.38f: cell-outline popup (long-press the knob) + builder replace mode
   const [showCellOutline, setShowCellOutline] = useState(false);
@@ -141,6 +174,7 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
     else if (showRepeatBuilder) setShowRepeatBuilder(false);
     else if (saveTplFor) setSaveTplFor(false);
     else if (textPropsFor) setTextPropsFor(null);
+    else if (bubbleEditId) setBubbleEditId(null);
     else if (addCellPage) setAddCellPage(null);
     else if (showExport && exporting === null) setShowExport(false);
     else if (showCellOutline) setShowCellOutline(false);
@@ -608,9 +642,27 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
           onCellOutline={() => setShowCellOutline(true)}
           onTextProps={() => {
             if (editor.selectedObjectId) setTextPropsFor(editor.selectedObjectId);
-          }} />
+          }}
+          bubbleEditId={bubbleEditId}
+          onBubbleEdit={(id) => { setBubbleEditId(id); bump(); }} />
         {editor.selectionMask && (
           <SelectionBar editor={editor} color={selectionColor} bump={bump} setMsg={setMsg} />
+        )}
+        {bubbleEditId && (
+          <div className="row" data-bubble-bar
+            style={{ position: "absolute", top: 8, left: "50%", transform: "translateX(-50%)", zIndex: 5 }}>
+            <button data-fit-bubble onClick={fitBubble}>Fit to bubble</button>
+            <button data-text-props-open onClick={() => {
+              const sP = editor.surface;
+              if (sP.kind !== "page") return;
+              const objsP = editor.objectsOf(sP.pageId);
+              const chP = objsP.find((o) =>
+                o.kind === "text" && o.parent && o.parent.id === bubbleEditId);
+              const bP = objsP.find((o) => o.id === bubbleEditId);
+              setTextPropsFor(chP ? chP.id : bP ? bP.id : null);
+            }}>Text…</button>
+            <button data-bubble-done onClick={() => { setBubbleEditId(null); bump(); }}>Done</button>
+          </div>
         )}
         <ToolOptionsPanel tool={tool} toolOverrides={toolOverrides}
           open={showToolOptions} onToggle={() => setShowToolOptions((o) => !o)}

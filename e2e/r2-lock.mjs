@@ -653,9 +653,16 @@ export async function runSpec({ url }) {
     await page.waitForTimeout(600);
     await page.mouse.up();
     await page.waitForTimeout(200);
-    const popupOpen6 = await page.evaluate(() => !!document.querySelector("[data-text-props-popup]"));
-    check("user batch: long-press opens text properties popup", popupOpen6);
+    // long-press on a bubble now opens the bubble view; props live on its bar
+    const popupOpen6 = await page.evaluate(() => !!document.querySelector("[data-bubble-bar]"));
+    check("user batch: long-press opens the bubble view with its bar", popupOpen6);
     if (popupOpen6) {
+      await page.click("[data-text-props-open]");
+      await page.waitForTimeout(200);
+    }
+    const propsOpen6 = await page.evaluate(() => !!document.querySelector("[data-text-props-popup]"));
+    check("user batch: bar opens the text properties popup", propsOpen6);
+    if (propsOpen6) {
       await page.click("[data-text-align=right]");
       await page.waitForTimeout(150);
       const align6 = await page.evaluate(() => {
@@ -683,6 +690,10 @@ export async function runSpec({ url }) {
         return ed.objectsOf(ed.activePageId).find((o) => o.kind === "balloon").text.fontSize;
       });
       check("user batch: Ctrl+- shrinks the font", fsC < fsB, fsB + " -> " + fsC);
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(150);
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(150);
     }
 
     // ---------- user batch: gear → tabbed preferences ----------
@@ -816,6 +827,100 @@ export async function runSpec({ url }) {
     });
     check("user batch: translating the bubble keeps the caption locked in its frame",
       post7.dx === pre7.dx && post7.dy === pre7.dy, JSON.stringify({ pre7, post7 }));
+
+    // ---------- user batch: bubble-edit view ----------
+    // earlier sections left the view zoomed; fit the page so body points map
+    // inside the canvas (not under the bottom bar)
+    await page.evaluate(() => window.__gpen.viewReset());
+    await page.waitForTimeout(200);
+    const bE8 = await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const b = ed.objectsOf(ed.activePageId).find((o) => o.kind === "balloon");
+      const t = ed.objectsOf(ed.activePageId).find((o) => o.kind === "text");
+      // NOTE: the balloon is a ROUND shape — (x+40,y+30) is outside its body;
+      // use points inside the ellipse (cx-100 is body-but-not-caption)
+      return { bx: b.x + b.w / 2 - 140, by: b.y + b.h / 2, cx: b.x + b.w / 2 + t.parent.dx, cy: b.y + b.h / 2 + t.parent.dy, dx: t.parent.dx, dy: t.parent.dy, iw: b.w * 0.84 - 8 };
+    });
+    {
+      // dblclick or long-press (the user asked for either); long-press first
+      // because the dblclick path proved flaky under the harness
+      const D = await toClient(bE8.bx, bE8.by);
+      await page.mouse.dblclick(D.x, D.y);
+      await page.waitForTimeout(250);
+      let bar8 = await page.evaluate(() => !!document.querySelector("[data-bubble-bar]"));
+      if (!bar8) {
+        await page.mouse.move(D.x, D.y);
+        await page.mouse.down();
+        await page.waitForTimeout(600);
+        await page.mouse.up();
+        await page.waitForTimeout(250);
+        bar8 = await page.evaluate(() => !!document.querySelector("[data-bubble-bar]"));
+      }
+      if (!bar8) {
+        const diag = await page.evaluate(([x, y]) => {
+          const ed = window.__gpen.editor;
+          const el = document.elementFromPoint(x, y);
+          const objs = ed.objectsOf(ed.activePageId);
+          const b = objs.find((o) => o.kind === "balloon");
+          const t = objs.find((o) => o.kind === "text");
+          return {
+            el: el ? el.tagName : "none", mode: ed.mode, sel: ed.selectedObjectId,
+            b: b ? { x: b.x, y: b.y, w: b.w, h: b.h } : null,
+            t: t ? { x: t.x, y: t.y, w: t.w, h: t.h, dx: t.parent && t.parent.dx, dy: t.parent && t.parent.dy } : null,
+            ta: !!document.querySelector("textarea"),
+          };
+        }, [D.x, D.y]);
+        console.log("BUBBLE DIAG:", JSON.stringify(diag), "pt", JSON.stringify(D), "bE8", JSON.stringify(bE8));
+      }
+      check("user batch: long-press/dblclick opens the bubble-edit view", bar8);
+    }
+    const bar8 = await page.evaluate(() => !!document.querySelector("[data-bubble-bar]"));
+    if (bar8) {
+      // drag the caption block inside the bubble view
+      const C = await toClient(bE8.cx, bE8.cy);
+      const C2 = await toClient(bE8.cx + 30, bE8.cy + 20);
+      await page.mouse.move(C.x, C.y);
+      await page.mouse.down();
+      await page.mouse.move(C2.x, C2.y, { steps: 5 });
+      await page.mouse.up();
+      await page.waitForTimeout(200);
+      const moved8 = await page.evaluate(() => {
+        const ed = window.__gpen.editor;
+        const t = ed.objectsOf(ed.activePageId).find((o) => o.kind === "text");
+        return { dx: t.parent.dx, dy: t.parent.dy };
+      });
+      check("user batch: caption drags inside the bubble view",
+        Math.abs(moved8.dx - bE8.dx - 30) < 6 && Math.abs(moved8.dy - bE8.dy - 20) < 6,
+        JSON.stringify({ pre: bE8, post: moved8 }));
+      // fit to bubble sizes + re-centres + shrinks the font
+      await page.click("[data-fit-bubble]");
+      await page.waitForTimeout(200);
+      const fit8 = await page.evaluate(() => {
+        const ed = window.__gpen.editor;
+        const t = ed.objectsOf(ed.activePageId).find((o) => o.kind === "text");
+        return { w: t.w, dx: t.parent.dx, dy: t.parent.dy, fs: t.text.fontSize };
+      });
+      check("user batch: fit-to-bubble sizes and centres the caption",
+        Math.abs(fit8.w - bE8.iw) < 3 && Math.abs(fit8.dx) < 1 && Math.abs(fit8.dy) < 1,
+        JSON.stringify(fit8));
+      await page.click("[data-bubble-done]");
+      await page.waitForTimeout(200);
+      const barGone8 = await page.evaluate(() => !document.querySelector("[data-bubble-bar]"));
+      check("user batch: Done returns to the page view", barGone8);
+      // long-press re-opens the view; Escape closes it
+      const L = await toClient(bE8.bx, bE8.by);
+      await page.mouse.move(L.x, L.y);
+      await page.mouse.down();
+      await page.waitForTimeout(600);
+      await page.mouse.up();
+      await page.waitForTimeout(250);
+      const barBack8 = await page.evaluate(() => !!document.querySelector("[data-bubble-bar]"));
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(200);
+      const barEsc8 = await page.evaluate(() => !document.querySelector("[data-bubble-bar]"));
+      check("user batch: long-press opens and Escape closes the bubble view",
+        barBack8 && barEsc8, JSON.stringify({ barBack8, barEsc8 }));
+    }
 
     if (failures.length) throw new Error(`${failures.length} check(s) failed: ${failures.join("; ")}`);
     console.log("R2 lock E2E: all checks passed");

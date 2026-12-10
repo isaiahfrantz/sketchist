@@ -475,7 +475,7 @@ function letteringTransform(style: LetteringStyle): (s: string) => string {
  * Draw wrapped lettering inside `box` (page space). Auto-fit shrinks the font
  * until the block fits; align + outline + color per style.
  */
-function drawLetteringInBox(
+export function drawLetteringInBox(
   ctx: AnyCtx, style: LetteringStyle, box: { x: number; y: number; w: number; h: number },
 ): { lines: string[]; size: number } {
   const transform = letteringTransform(style);
@@ -518,7 +518,7 @@ function clipToCenterCell(ctx: AnyCtx, o: { x: number; y: number; w: number; h: 
   return true;
 }
 
-function drawBalloon(ctx: AnyCtx, b: BalloonObject, cells: Cell[]): void {
+export function drawBalloon(ctx: AnyCtx, b: BalloonObject, cells: Cell[]): void {
   ctx.save();
   clipToCenterCell(ctx, b, cells);
   // BUG-03: tail + body draw in PAGE space — balloonPolygon/tailPolylines

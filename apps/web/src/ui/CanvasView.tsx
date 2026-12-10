@@ -11,11 +11,11 @@
  */
 import { useEffect, useRef, useState } from "react";
 import {
-  shapeBounds, withMovedVertex, withResizedBox, pointInShape, newCellId, makeCell, defaultBorder,
+  shapeBounds, withMovedVertex, withResizedBox, pointInShape, newCellId, makeCell, defaultBorder, balloonPolygon,
   cellDocId, PagePersistence, pageToCanvas, rotateCellView, wrapText,
   pageContentBounds, clampPointToBox, clampShapeToBox, floodSelect, rotateCellShape, scaleCellShape,
   CellTemplateStore,
-  type Cell, type CellTransform, type StylusSample, type TopObject, type TileGrid, type Pt, type TextObject,
+  type BalloonObject, type Cell, type CellTransform, type StylusSample, type TopObject, type TileGrid, type Pt, type TextObject,
   type CellTemplate,
 } from "@gutterpen/engine";
 import { PAGE_W, PAGE_H, type BookEditor } from "../lib/editor";
@@ -26,8 +26,8 @@ import { cachedBorderWidth } from "../lib/prefs";
 import { toolCursorCss } from "./toolCursors";
 import {
   drawFrame, hitTestCells, nearCellEdge, screenToPage, cellRotateHandlePos,
-  hitTestTopObjects, resizeBalloonCorner, rotateBalloonTo,
-  syncTextParent, textWorldFrame, clampTextInsideBubble,
+  hitTestTopObjects, resizeBalloonCorner, rotateBalloonTo, rotatedCorners,
+  syncTextParent, textWorldFrame, clampTextInsideBubble, drawBalloon, drawLetteringInBox,
 } from "../lib/compositor";
 import { exportPagePngBytes, exportBookCbzBytes, exportBookPdfBytes, exportBookWebtoonBytes } from "../lib/exporter";
 
@@ -38,11 +38,13 @@ interface Props {
   notify?: (msg: string) => void; // status-line feedback (§6.37c)
   /** §6.38f: long-press on the selected cell's knob opens the outline popup */
   onCellOutline?: () => void;
-  /** user batch: long-press on a bubble/text opens the lettering props menu */
   onTextProps?: () => void;
+  /** user batch: the bubble being edited in the blank-page bubble view */
+  bubbleEditId?: string | null;
+  onBubbleEdit?: (id: string) => void;
 }
 
-export function CanvasView({ editor, requestRerender, notify, onCellOutline, onTextProps }: Props) {
+export function CanvasView({ editor, requestRerender, notify, onCellOutline, onTextProps, bubbleEditId, onBubbleEdit }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   // notify arrives as a fresh closure each render; the pointer effect lives
@@ -51,6 +53,37 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline, onT
   notifyRef.current = notify;
   const outlineRef = useRef(onCellOutline);
   const objLongPress = useRef<{ x: number; y: number; t: number; id: string } | null>(null);
+  // user batch: bubble-edit view (blank page, bubble outline + handles)
+  const bEditIdRef = useRef<string | null>(null);
+  bEditIdRef.current = bubbleEditId ?? null;
+  const bEditDrag = useRef<{
+    kind: "child" | "childCorner" | "balloonCorner";
+    index?: number;
+    before: unknown;
+  } | null>(null);
+  // user batch: fit the bubble to the viewport when the bubble view opens;
+  // restore the page view when it closes
+  const prevBEdit = useRef<string | null>(null);
+  useEffect(() => {
+    const id = bubbleEditId ?? null;
+    const was = prevBEdit.current;
+    prevBEdit.current = id;
+    if (!id) {
+      if (was) viewReset();
+      return;
+    }
+    const sF = editor.surface;
+    if (sF.kind !== "page") return;
+    const bF = editor.objectsOf(sF.pageId).find((o) => o.id === id);
+    if (bF?.kind !== "balloon") return;
+    const cw = canvasRef.current?.clientWidth ?? 800;
+    const chh = canvasRef.current?.clientHeight ?? 600;
+    const sc = Math.min(cw / (bF.w * 1.25), chh / (bF.h * 1.25));
+    view.scale = sc;
+    view.ox = cw / 2 - (bF.x + bF.w / 2) * sc;
+    view.oy = chh / 2 - (bF.y + bF.h / 2) * sc;
+    notifyView();
+  }, [bubbleEditId, editor]);
   outlineRef.current = onCellOutline;
   // inline lettering editor (M4): double-click a balloon/text to edit content
   const [textEdit, setTextEdit] = useState<{ id: string; value: string; left: number; top: number; width: number } | null>(null);
@@ -207,6 +240,55 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline, onT
             cell: c, raster: ensureCellRaster(cellDocId(editor.book.meta.id, s.pageId, c.id)),
           }))
         : undefined;
+      // user batch: the bubble-edit view replaces the page render — blank
+      // paper, the bubble outline with corner handles, and the child lettering
+      // clipped to the bubble body
+      const bEdit = bubbleEditId
+        ? editor.objectsOf(s.pageId).find((o) => o.id === bubbleEditId && o.kind === "balloon") as
+            BalloonObject | undefined
+        : undefined;
+      if (bEdit) {
+        const cellsB = editor.cellsOf(s.pageId);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.fillStyle = "#f4f1ea";
+        ctx.fillRect(0, 0, canvas.width / dpr, canvas.height / dpr);
+        ctx.translate(view.ox, view.oy);
+        ctx.scale(view.scale, view.scale);
+        drawBalloon(ctx, bEdit, cellsB);
+        const child = editor.objectsOf(s.pageId).find(
+          (o) => o.kind === "text" && o.parent && o.parent.id === bEdit.id) as TextObject | undefined;
+        if (child && child.parent) {
+          const fr = textWorldFrame(child, bEdit);
+          const cos = Math.cos(bEdit.rotation), sin = Math.sin(bEdit.rotation);
+          ctx.save();
+          const poly = balloonPolygon(bEdit);
+          ctx.beginPath();
+          ctx.moveTo(poly[0].x, poly[0].y);
+          for (const q of poly.slice(1)) ctx.lineTo(q.x, q.y);
+          ctx.closePath();
+          ctx.clip();
+          ctx.translate(fr.x, fr.y);
+          ctx.rotate(bEdit.rotation);
+          const iw = bEdit.w * 0.84, ih = bEdit.h * 0.78;
+          const bx = child.parent.dx - child.w / 2, by = child.parent.dy - child.h / 2;
+          const ix = Math.max(bx, -iw / 2), iy = Math.max(by, -ih / 2);
+          const ix2 = Math.min(bx + child.w, iw / 2), iy2 = Math.min(by + child.h, ih / 2);
+          if (ix2 - ix > 4 && iy2 - iy > 4) {
+            drawLetteringInBox(ctx, child.text, { x: ix, y: iy, w: ix2 - ix, h: iy2 - iy });
+          }
+          ctx.setLineDash([6 / view.scale, 4 / view.scale]);
+          ctx.strokeStyle = "#4a90d9";
+          ctx.lineWidth = 1.5 / view.scale;
+          ctx.strokeRect(bx, by, child.w, child.h);
+          ctx.setLineDash([]);
+          ctx.restore();
+        }
+        ctx.fillStyle = "#4a90d9";
+        for (const c of rotatedCorners(bEdit)) {
+          ctx.fillRect(c.x - 5 / view.scale, c.y - 5 / view.scale, 10 / view.scale, 10 / view.scale);
+        }
+        return;
+      }
       drawFrame({
         ctx, dpr, viewW: canvas.width / dpr, viewH: canvas.height / dpr,
         view, pageW: PAGE_W, pageH: PAGE_H, raster: r,
@@ -539,6 +621,46 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline, onT
     };
 
     const onDown = (e: PointerEvent) => {
+      // user batch: bubble view swallows gestures — child move/resize,
+      // balloon corner resize; nothing else does anything here
+      const sB = surface();
+      const bE0 = bEditIdRef.current && sB.kind === "page"
+        ? editor.objectsOf(sB.pageId)
+            .find((o) => o.id === bEditIdRef.current && o.kind === "balloon") as
+            BalloonObject | undefined
+        : undefined;
+      if (bE0) {
+        const sD = surface();
+        if (sD.kind !== "page") return;
+        const pD = pagePoint(e);
+        const objsD = editor.objectsOf(sD.pageId);
+        const chD = objsD.find(
+          (o) => o.kind === "text" && o.parent && o.parent.id === bE0.id) as TextObject | undefined;
+        const beforeD = editor.snapshotScene(sD.pageId);
+        const cos = Math.cos(bE0.rotation), sin = Math.sin(bE0.rotation);
+        if (chD && chD.parent) {
+          const fr = textWorldFrame(chD, bE0);
+          const lx = chD.parent.dx + chD.w / 2, ly = chD.parent.dy + chD.h / 2;
+          const wx = fr.x + lx * cos - ly * sin, wy = fr.y + lx * sin + ly * cos;
+          if (Math.hypot(pD.x - wx, pD.y - wy) <= 16 / view.scale) {
+            bEditDrag.current = { kind: "childCorner", before: beforeD };
+            return;
+          }
+          const rx = pD.x - fr.x, ry = pD.y - fr.y;
+          const lxp = rx * cos + ry * sin, lyp = -rx * sin + ry * cos;
+          if (Math.abs(lxp) <= chD.w / 2 && Math.abs(lyp) <= chD.h / 2) {
+            bEditDrag.current = { kind: "child", before: beforeD };
+            return;
+          }
+        }
+        const cs = rotatedCorners(bE0);
+        const ci = cs.findIndex((c) => Math.hypot(pD.x - c.x, pD.y - c.y) <= 16 / view.scale);
+        if (ci >= 0) {
+          bEditDrag.current = { kind: "balloonCorner", index: ci, before: beforeD };
+          return;
+        }
+        return;
+      }
       try { canvas.setPointerCapture(e.pointerId); } catch { /* synthetic */ }
       if (e.pointerType === "touch") {
         const lT = locOf(e.clientX, e.clientY);
@@ -723,6 +845,44 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline, onT
     }
 
     const onMove = (e: PointerEvent) => {
+      const dM = bEditDrag.current;
+      const sM0 = surface();
+      const bEM = dM && sM0.kind === "page"
+        ? editor.objectsOf(sM0.pageId)
+            .find((o) => o.id === bEditIdRef.current && o.kind === "balloon") as
+            BalloonObject | undefined
+        : undefined;
+      if (dM && bEM && sM0.kind === "page") {
+        const pM = pagePoint(e);
+        const objsM = editor.objectsOf(sM0.pageId);
+        if (dM.kind === "balloonCorner") {
+          const nb = resizeBalloonCorner(bEM, dM.index ?? 0, pM);
+          editor.setObjects(sM0.pageId, objsM.map((o) => (o.id === nb.id ? nb : o)));
+        } else {
+          const chM = objsM.find(
+            (o) => o.kind === "text" && o.parent && o.parent.id === bEM.id) as TextObject | undefined;
+          if (chM && chM.parent) {
+            const par0 = chM.parent;
+            const cx = bEM.x + bEM.w / 2, cy = bEM.y + bEM.h / 2;
+            const cos = Math.cos(bEM.rotation), sin = Math.sin(bEM.rotation);
+            const rx = pM.x - cx, ry = pM.y - cy;
+            const dx = rx * cos + ry * sin, dy = -rx * sin + ry * cos;
+            if (dM.kind === "child") {
+              editor.setObjects(sM0.pageId, objsM.map((o) => o.id === chM.id
+                ? { ...chM, parent: { ...par0, dx, dy } } : o));
+            } else {
+              const fr = textWorldFrame(chM, bEM);
+              const lx = (pM.x - fr.x) * cos + (pM.y - fr.y) * sin;
+              const ly = -(pM.x - fr.x) * sin + (pM.y - fr.y) * cos;
+              const w = Math.max(20, lx + chM.w / 2), h = Math.max(12, ly + chM.h / 2);
+              editor.setObjects(sM0.pageId, objsM.map((o) => o.id === chM.id
+                ? { ...chM, w, h } : o));
+            }
+          }
+        }
+        requestRerender();
+        return;
+      }
       if (objLongPress.current) {
         const ddx = e.clientX - objLongPress.current.x;
         const ddy = e.clientY - objLongPress.current.y;
@@ -925,10 +1085,37 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline, onT
     }
 
     const onUp = (e: PointerEvent) => {
+      if (bEditDrag.current) {
+        const dU = bEditDrag.current;
+        bEditDrag.current = null;
+        const sU = surface();
+        if (sU.kind === "page") {
+          const objsU = editor.objectsOf(sU.pageId);
+          const cl = objsU.map((o) => {
+            if (o.kind !== "text" || !o.parent) return o;
+            const par = objsU.find((x) => x.id === o.parent!.id);
+            return par?.kind === "balloon" ? clampTextInsideBubble(o, par) : o;
+          });
+          editor.setObjects(sU.pageId, cl);
+          editor.commitVector(sU.pageId, "objects", dU.before as never,
+            { cells: editor.cellsOf(sU.pageId), objects: editor.objectsOf(sU.pageId) });
+          void editor.saveBook();
+        }
+        requestRerender();
+        return;
+      }
       if (objLongPress.current) {
         const d0 = objLongPress.current;
         objLongPress.current = null;
-        if (performance.now() - d0.t > 450) onTextProps?.();
+        if (performance.now() - d0.t > 450) {
+          const sL = surface();
+          const oL = sL.kind === "page"
+            ? editor.objectsOf(sL.pageId).find((o) => o.id === d0.id) : undefined;
+          const parL = oL?.kind === "text" && oL.parent
+            ? editor.objectsOf(sL.pageId).find((o) => o.id === oL.parent!.id) : oL;
+          if (parL?.kind === "balloon") onBubbleEdit?.(parL.id);
+          else onTextProps?.();
+        }
       }
       const wasCellGesture = !!(cellPan || cellPinch);
       touches.delete(e.pointerId);
@@ -991,7 +1178,19 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline, onT
         const hit = hitTestTopObjects(editor.objectsOf(s.pageId), editor.selectedObjectId, p, view.scale);
         if (hit && hit.part === "body") {
           editor.selectedObjectId = hit.id;
-          openTextEdit(hit.id);
+          // user batch: dblclick on a bubble (or its caption) opens the
+          // bubble-edit view; free text still opens the inline editor
+          const oD = editor.objectsOf(s.pageId).find((o) => o.id === hit.id);
+          if (bEditIdRef.current) {
+            // inside the bubble view a dblclick edits the lettering in place
+            openTextEdit(hit.id);
+          } else if (oD?.kind === "balloon") {
+            // balloon body opens the bubble-edit view; captions and free
+            // text keep the inline editor
+            onBubbleEdit?.(oD.id);
+          } else {
+            openTextEdit(hit.id);
+          }
         }
         requestRerender();
         return;

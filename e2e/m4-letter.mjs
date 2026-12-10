@@ -129,11 +129,17 @@ export async function runSpec({ url }) {
     await frame();
 
     // ---------- 2. inline text editing ----------
+    // dblclick on the balloon opens the bubble view; a second dblclick
+    // inside it edits the lettering in place
+    await dblclick(...S(b0.x + b0.w / 2, b0.y + b0.h / 2));
+    await page.waitForSelector("[data-bubble-bar]");
     await dblclick(...S(b0.x + b0.w / 2, b0.y + b0.h / 2));
     await page.waitForSelector("[data-text-edit]");
     await page.fill("[data-text-edit]", "hi there");
     await page.keyboard.press("Enter");
     await page.waitForSelector("[data-text-edit]", { state: "detached" });
+    await page.click("[data-bubble-done]");
+    await page.waitForTimeout(150);
     objs = await objects();
     check("double-click edits lettering", objs[0].text.content === "hi there", objs[0].text.content);
     await frame();
@@ -185,7 +191,16 @@ export async function runSpec({ url }) {
     objs = await objects();
     const txt = objs.find((o) => o.kind === "text");
     check("text object added + selected", !!txt && (await selectedId()) === txt.id);
-    await dblclick(...S(txt.x + txt.w / 2, txt.y + txt.h / 2));
+    // the caption may be a bubble child: dblclick its WORLD centre
+    const wc7 = await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const objs = ed.objectsOf(ed.activePageId);
+      const t = objs.find((o) => o.kind === "text");
+      const b = t.parent ? objs.find((o) => o.id === t.parent.id) : null;
+      return b ? { x: b.x + b.w / 2 + t.parent.dx, y: b.y + b.h / 2 + t.parent.dy }
+               : { x: t.x + t.w / 2, y: t.y + t.h / 2 };
+    });
+    await dblclick(...S(wc7.x, wc7.y));
     await page.waitForSelector("[data-text-edit]");
     await page.fill("[data-text-edit]", "note");
     await page.keyboard.press("Enter");
@@ -234,7 +249,15 @@ export async function runSpec({ url }) {
     objs = await objects();
     check("Delete removes the selected balloon", objs.length === 1 && objs[0].kind === "text",
       JSON.stringify(objs.map((o) => o.kind)));
-    await drag([S(textObj.x + textObj.w / 2, textObj.y + textObj.h / 2)]);
+    const wc9 = await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const objs = ed.objectsOf(ed.activePageId);
+      const t = objs.find((o) => o.kind === "text");
+      const b = t.parent ? objs.find((o) => o.id === t.parent.id) : null;
+      return b ? { x: b.x + b.w / 2 + t.parent.dx, y: b.y + b.h / 2 + t.parent.dy }
+               : { x: t.x + t.w / 2, y: t.y + t.h / 2 };
+    });
+    await drag([S(wc9.x, wc9.y)]);
     await page.keyboard.press("Delete");
     objs = await objects();
     check("Delete removes the text object", objs.length === 0);
