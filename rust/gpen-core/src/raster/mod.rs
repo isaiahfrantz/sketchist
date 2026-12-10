@@ -256,6 +256,11 @@ impl TileGrid {
         keys
     }
 
+    /// Full bytes of one tile (zeros when unallocated) — the upload path.
+    pub fn tile_bytes(&self, tx: usize, ty: usize) -> Vec<u8> {
+        self.tile_slice(tx, ty).map(|t| t.to_vec()).unwrap_or_default()
+    }
+
     /// Copy whole tiles into a dst buffer (stride = dst_width pixels).
     pub fn copy_tiles_into(&self, dst: &mut [u8], dst_width: usize) {
         for ty in 0..self.rows {

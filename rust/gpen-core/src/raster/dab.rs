@@ -69,14 +69,20 @@ pub fn stamp_dab(
     }
     let r = radius
         * if jitter > 0.0 { 0.85 + 0.3 * hash01(x, y, hash_seed) } else { 1.0 };
-    let x0 = (x - r).floor() as i32;
-    let x1 = (x + r).ceil() as i32;
     let y0 = (y - r).floor() as i32;
     let y1 = (y + r).ceil() as i32;
     for py in y0..=y1 {
-        for px in x0..=x1 {
+        let dy = py as f64 + 0.5 - y;
+        let dy2 = r * r - dy * dy;
+        if dy2 <= 0.0 {
+            continue; // row fully outside the disk
+        }
+        let half = dy2.sqrt();
+        // chord per row: only pixels inside the disk are visited
+        let px0 = (x - half).ceil() as i32;
+        let px1 = (x + half).floor() as i32;
+        for px in px0..=px1 {
             let dx = px as f64 + 0.5 - x;
-            let dy = py as f64 + 0.5 - y;
             let d = (dx * dx + dy * dy).sqrt();
             if d > r {
                 continue;
