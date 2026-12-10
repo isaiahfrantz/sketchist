@@ -6,3 +6,4 @@
 //! tested against the TypeScript reference (SPEC §11).
 pub mod input;
 pub mod raster;
+pub mod cells;
