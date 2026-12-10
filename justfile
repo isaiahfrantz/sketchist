@@ -41,3 +41,11 @@ dev-test:
 # ONE-TIME Linux desktop toolchain (clang + GTK3 dev libs).
 dev-setup:
 	sh scripts/run-linux.sh setup
+
+# Linux bundle compiled inside podman (host apt mirror trails the system;
+# see Containerfile). `container-run` builds then launches on host X.
+container-build:
+	sh scripts/build-linux-container.sh build
+
+container-run:
+	sh scripts/build-linux-container.sh run
