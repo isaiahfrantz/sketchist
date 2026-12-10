@@ -1,6 +1,9 @@
+import 'dart:convert';
+
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 
+import 'bridge/cells.dart';
 import 'bridge/library.dart';
 import 'bridge/stroke.dart';
 import 'library.dart';
@@ -175,33 +178,64 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
   }
 
   Future<void> _create() async {
-    final title = await showDialog<String>(
+    final result = await showDialog<(String, bool)>(
       context: context,
       builder: (context) {
         final controller = TextEditingController();
-        return AlertDialog(
-          title: const Text('New book'),
-          content: TextField(
-            controller: controller,
-            autofocus: true,
-            decoration: const InputDecoration(labelText: 'Title'),
+        var openAfter = true;
+        return StatefulBuilder(
+          builder: (context, setDialogState) => AlertDialog(
+            title: const Text('New book'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: controller,
+                  autofocus: true,
+                  decoration: const InputDecoration(labelText: 'Title'),
+                ),
+                CheckboxListTile(
+                  value: openAfter,
+                  onChanged: (v) => setDialogState(() => openAfter = v ?? true),
+                  title: const Text('Open book after creation'),
+                  controlAffinity: ListTileControlAffinity.leading,
+                  contentPadding: EdgeInsets.zero,
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () =>
+                    Navigator.of(context).pop((controller.text, openAfter)),
+                child: const Text('Create'),
+              ),
+            ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(context).pop(controller.text),
-              child: const Text('Create'),
-            ),
-          ],
         );
       },
     );
-    if (title == null || title.trim().isEmpty) return;
-    final book = await widget.library.createBook(title);
-    if (book != null) _load();
+    if (result == null || result.$1.trim().isEmpty) return;
+    final book = await widget.library.createBook(result.$1);
+    if (book == null) return;
+    if (result.$2) {
+      // pre-selected "open after creation": give the book its first page
+      final page = await widget.library.addPage(book.id);
+      if (!mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => EditorShell(
+            book: book,
+            initialPage: page?.id,
+            library: widget.library,
+          ),
+        ),
+      );
+    }
+    _load();
   }
 
   @override
@@ -251,38 +285,52 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
   }
 }
 
-/// One book's working canvas: raster tiles under [CanvasViewport].
+/// One book's working canvas: page list + toolbar + raster page.
 class EditorShell extends StatelessWidget {
   const EditorShell({
     super.key,
     required this.book,
+    this.initialPage,
     this.backend = const FfiRasterBackend(),
+    this.library = const FfiLibraryBackend(),
   });
 
   final BookMetaDto book;
+  final String? initialPage;
   final RasterBackend backend;
+  final LibraryBackend library;
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: Text(book.title)),
-      body: PageEditor(book: book, backend: backend),
+      body: PageEditor(
+        book: book,
+        initialPage: initialPage,
+        backend: backend,
+        library: library,
+      ),
     );
   }
 }
 
-/// The page editor with input routing (review UX-02): stylus/mouse draw into
-/// the Rust stroke session; touch pans/zooms/rotates the viewport. Drawing
-/// samples flow through a serialized feed queue so batches keep order.
+/// Page editor with always-visible controls: page list, drawing toolbar and
+/// cell controls (review follow-up: controls must be visible when opening a
+/// book). Stylus/mouse draw into the Rust stroke session; touch pans/zooms/
+/// rotates. Samples flow through a serialized feed queue to keep order.
 class PageEditor extends StatefulWidget {
   const PageEditor({
     super.key,
     required this.book,
+    this.initialPage,
     this.backend = const FfiRasterBackend(),
+    this.library = const FfiLibraryBackend(),
   });
 
   final BookMetaDto book;
+  final String? initialPage;
   final RasterBackend backend;
+  final LibraryBackend library;
 
   @override
   State<PageEditor> createState() => _PageEditorState();
@@ -290,10 +338,18 @@ class PageEditor extends StatefulWidget {
 
 class _PageEditorState extends State<PageEditor> {
   final CanvasViewport vp = CanvasViewport();
-  final FfiTileImages tiles = FfiTileImages();
+  FfiTileImages tiles = FfiTileImages();
   StrokeController? _ctrl;
   int? _surface;
+  String? _pageId;
+  List<PageRefDto> _pages = const [];
+  List<String> _cellJson = const [];
+  List<List<Offset>> _cellBorders = const [];
+
   bool _drawing = false;
+  bool _eraser = false;
+  Color _color = const Color(0xFF101014);
+  double _size = 8;
   PointerDeviceKind? _kind;
   bool _userTransformed = false;
   bool _fitted = false;
@@ -307,6 +363,12 @@ class _PageEditorState extends State<PageEditor> {
   static const double pageW = 1600;
   static const double pageH = 2200;
   static const int tileSize = 256;
+  static const List<Color> _inkColors = <Color>[
+    Color(0xFF101014),
+    Color(0xFFD32F2F),
+    Color(0xFF1976D2),
+    Color(0xFFFFFFFF),
+  ];
 
   @override
   void initState() {
@@ -315,24 +377,145 @@ class _PageEditorState extends State<PageEditor> {
   }
 
   Future<void> _boot() async {
-    final surface =
-        await widget.backend.openSurface(pageW.round(), pageH.round());
+    var pages = await widget.library.pages(widget.book.id);
+    if (pages.isEmpty) {
+      final p = await widget.library.addPage(widget.book.id);
+      if (p != null) pages = <PageRefDto>[p];
+    }
+    if (!mounted) return;
+    setState(() => _pages = pages);
+    final initial = widget.initialPage;
+    final String? first = pages.any((p) => p.id == initial)
+        ? initial
+        : (pages.isEmpty ? null : pages.first.id);
+    if (first != null) await _openPage(first);
+  }
+
+  Future<void> _openPage(String id) async {
+    await _saveAndCloseCurrent();
+    final surface = await widget.library.pageOpen(widget.book.id, id);
+    if (!mounted) return;
+    tiles = FfiTileImages();
     _ctrl = StrokeController(
       backend: widget.backend,
       surface: surface,
       images: tiles,
     );
     _surface = surface;
-    if (mounted) setState(() {});
+    _pageId = id;
+    final cellJson = await widget.library.cells(widget.book.id, id);
+    final borders = await _bordersFor(cellJson);
+    if (!mounted) return;
+    setState(() {
+      _cellJson = cellJson;
+      _cellBorders = borders;
+    });
+  }
+
+  /// Cell JSON -> border polylines over FFI (rect cells for now).
+  Future<List<List<Offset>>> _bordersFor(List<String> cellJson) async {
+    final out = <List<Offset>>[];
+    for (final raw in cellJson) {
+      try {
+        final map = jsonDecode(raw) as Map<String, dynamic>;
+        final shape = map['shape'] as Map<String, dynamic>?;
+        if (shape == null || shape['kind'] != 'rect') continue;
+        final x = (shape['x'] as num).toDouble();
+        final y = (shape['y'] as num).toDouble();
+        final w = (shape['w'] as num).toDouble();
+        final h = (shape['h'] as num).toDouble();
+        final lines = await cellBorderPolylines(
+          shape: CellShapeDto(kind: CellKindDto.rect, points: <PtDto>[
+            PtDto(x: x, y: y),
+            PtDto(x: x + w, y: y),
+            PtDto(x: x + w, y: y + h),
+            PtDto(x: x, y: y + h),
+          ]),
+          border: const CellBorderDto(
+              style: BorderStyleDto.solid, width: 2, texture: false),
+          seed: 7,
+        );
+        for (final flat in lines) {
+          final poly = <Offset>[];
+          for (var i = 0; i + 1 < flat.length; i += 2) {
+            poly.add(Offset(flat[i], flat[i + 1]));
+          }
+          if (poly.length >= 2) out.add(poly);
+        }
+      } catch (_) {
+        // foreign cell json: skip rather than crash the editor
+      }
+    }
+    return out;
+  }
+
+  Future<void> _saveAndCloseCurrent() async {
+    final s = _surface;
+    final pid = _pageId;
+    _surface = null;
+    _pageId = null;
+    _ctrl = null;
+    tiles.dispose();
+    tiles = FfiTileImages();
+    if (s != null && pid != null) {
+      await widget.library.pageSave(s, widget.book.id, pid);
+      await widget.backend.closeSurface(s);
+    }
   }
 
   @override
   void dispose() {
-    _ctrl?.end();
-    tiles.dispose();
     final s = _surface;
-    if (s != null) widget.backend.closeSurface(s);
+    final pid = _pageId;
+    if (s != null && pid != null) {
+      widget.library.pageSave(s, widget.book.id, pid);
+    }
+    tiles.dispose();
     super.dispose();
+  }
+
+  Future<void> _newPage() async {
+    final p = await widget.library.addPage(widget.book.id);
+    if (p == null || !mounted) return;
+    setState(() => _pages = <PageRefDto>[..._pages, p]);
+    await _openPage(p.id);
+  }
+
+  Future<void> _removePage(String id) async {
+    if (_pages.length <= 1) return;
+    await widget.library.deletePage(widget.book.id, id);
+    if (!mounted) return;
+    final pages = await widget.library.pages(widget.book.id);
+    setState(() => _pages = pages);
+    if (id == _pageId && pages.isNotEmpty) {
+      await _openPage(pages.first.id);
+    }
+  }
+
+  Future<void> _refreshCells() async {
+    final pid = _pageId;
+    if (pid == null) return;
+    final cellJson = await widget.library.cells(widget.book.id, pid);
+    final borders = await _bordersFor(cellJson);
+    if (!mounted) return;
+    setState(() {
+      _cellJson = cellJson;
+      _cellBorders = borders;
+    });
+  }
+
+  Future<void> _addCell() async {
+    final pid = _pageId;
+    if (pid == null) return;
+    await widget.library.addCell(widget.book.id, pid);
+    await _refreshCells();
+  }
+
+  Future<void> _deleteCell(String id) async {
+    final pid = _pageId;
+    if (pid == null) return;
+    await widget.library.deleteCell(widget.book.id, pid, id);
+    await _refreshCells();
   }
 
   void _feedSample(Offset local) {
@@ -358,74 +541,253 @@ class _PageEditorState extends State<PageEditor> {
       k == PointerDeviceKind.mouse ||
       k == PointerDeviceKind.invertedStylus;
 
+  ToolConfigDto _config() => ToolConfigDto(
+        colorR: (_color.r * 255).round(),
+        colorG: (_color.g * 255).round(),
+        colorB: (_color.b * 255).round(),
+        size: _size,
+      );
+
   @override
   Widget build(BuildContext context) {
-    return Stack(
-      fit: StackFit.expand,
+    return Column(
       children: [
-        Listener(
-          onPointerDown: (e) {
-            _kind = e.kind;
-            if (_isDrawKind(e.kind)) {
-              _drawing = true;
-              _clock
-                ..reset()
-                ..start();
-              _ctrl?.begin('core.pen');
-            }
-          },
-          onPointerMove: (e) {
-            if (_drawing) _feedSample(e.localPosition);
-          },
-          onPointerUp: (_) {
-            if (_drawing) {
-              _drawing = false;
-              _ctrl?.end();
-            }
-          },
-          child: GestureDetector(
-            onScaleStart: (_) {
-              _lastScale = 1;
-              _lastRot = 0;
-            },
-            onScaleUpdate: (s) {
-              final kind = _kind;
-              if (kind != null && _isDrawKind(kind)) return;
-              _userTransformed = true;
-              vp.panBy(s.focalPointDelta.dx, s.focalPointDelta.dy);
-              vp.zoomAt(
-                  s.scale / _lastScale, s.localFocalPoint.dx, s.localFocalPoint.dy);
-              vp.rotateAt(
-                  s.rotation - _lastRot, s.localFocalPoint.dx, s.localFocalPoint.dy);
-              _lastScale = s.scale;
-              _lastRot = s.rotation;
-            },
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final vw = constraints.maxWidth;
-                final vh = constraints.maxHeight;
-                if (vw > 120 && vh > 120) {
-                  if (!_fitted ||
-                      (!_userTransformed &&
-                          (vw != _lastVw || vh != _lastVh))) {
-                    vp.fit(pageW, pageH, vw, vh);
-                    _fitted = true;
-                  }
-                  _lastVw = vw;
-                  _lastVh = vh;
-                }
-                return RepaintBoundary(
-                  child: RasterPane(
-                    tiles: tiles,
-                    tileSize: tileSize,
-                    viewport: vp,
-                  ),
-                );
-              },
-            ),
+        _toolbar(context),
+        Expanded(
+          child: Row(
+            children: [
+              _pageList(),
+              const VerticalDivider(width: 1),
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final vw = constraints.maxWidth;
+                    final vh = constraints.maxHeight;
+                    if (vw > 120 && vh > 120) {
+                      if (!_fitted ||
+                          (!_userTransformed &&
+                              (vw != _lastVw || vh != _lastVh))) {
+                        vp.fit(pageW, pageH, vw, vh);
+                        _fitted = true;
+                      }
+                      _lastVw = vw;
+                      _lastVh = vh;
+                    }
+                    return Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        Listener(
+                          onPointerDown: (e) {
+                            _kind = e.kind;
+                            if (_isDrawKind(e.kind)) {
+                              _drawing = true;
+                              _clock
+                                ..reset()
+                                ..start();
+                              _ctrl?.begin(
+                                _eraser ? 'core.eraser' : 'core.pen',
+                                config: _config(),
+                              );
+                            }
+                          },
+                          onPointerMove: (e) {
+                            if (_drawing) _feedSample(e.localPosition);
+                          },
+                          onPointerUp: (_) {
+                            if (_drawing) {
+                              _drawing = false;
+                              _ctrl?.end();
+                            }
+                          },
+                          child: GestureDetector(
+                            onScaleStart: (_) {
+                              _lastScale = 1;
+                              _lastRot = 0;
+                            },
+                            onScaleUpdate: (s) {
+                              final kind = _kind;
+                              if (kind != null && _isDrawKind(kind)) return;
+                              _userTransformed = true;
+                              vp.panBy(
+                                  s.focalPointDelta.dx, s.focalPointDelta.dy);
+                              vp.zoomAt(s.scale / _lastScale,
+                                  s.localFocalPoint.dx, s.localFocalPoint.dy);
+                              vp.rotateAt(s.rotation - _lastRot,
+                                  s.localFocalPoint.dx, s.localFocalPoint.dy);
+                              _lastScale = s.scale;
+                              _lastRot = s.rotation;
+                            },
+                            child: RepaintBoundary(
+                              child: RasterPane(
+                                tiles: tiles,
+                                tileSize: tileSize,
+                                viewport: vp,
+                              ),
+                            ),
+                          ),
+                        ),
+                        IgnorePointer(
+                          child: CustomPaint(
+                            painter: _CellOverlayPainter(_cellBorders, vp),
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ],
           ),
         ),
+        if (_cellJson.isNotEmpty) _cellStrip(context),
       ],
     );
   }
+
+  Widget _toolbar(BuildContext context) {
+    return Material(
+      color: Theme.of(context).colorScheme.surfaceContainer,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        child: Wrap(
+          spacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            IconButton(
+              tooltip: _eraser ? 'Tool: eraser' : 'Tool: pen',
+              icon: Icon(_eraser ? Icons.cleaning_services : Icons.edit),
+              onPressed: () => setState(() => _eraser = !_eraser),
+            ),
+            for (final c in _inkColors)
+              InkWell(
+                onTap: () => setState(() => _color = c),
+                child: Container(
+                  width: 22,
+                  height: 22,
+                  decoration: BoxDecoration(
+                    color: c,
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: _color == c
+                          ? Theme.of(context).colorScheme.primary
+                          : Colors.transparent,
+                      width: 2,
+                    ),
+                  ),
+                ),
+              ),
+            SizedBox(
+              width: 110,
+              child: Slider(
+                value: _size,
+                min: 2,
+                max: 32,
+                label: _size.toStringAsFixed(0),
+                onChanged: (v) => setState(() => _size = v),
+              ),
+            ),
+            Text('${_size.toStringAsFixed(0)}px'),
+            FilledButton.tonalIcon(
+              icon: const Icon(Icons.note_add),
+              label: const Text('New page'),
+              onPressed: _newPage,
+            ),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.delete_outline),
+              label: const Text('Delete page'),
+              onPressed: _pages.length > 1 && _pageId != null
+                  ? () => _removePage(_pageId!)
+                  : null,
+            ),
+            FilledButton.tonalIcon(
+              icon: const Icon(Icons.crop_square),
+              label: const Text('Add cell'),
+              onPressed: _pageId == null ? null : _addCell,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _pageList() {
+    return SizedBox(
+      width: 150,
+      child: ListView.builder(
+        itemCount: _pages.length,
+        itemBuilder: (context, i) {
+          final p = _pages[i];
+          return ListTile(
+            dense: true,
+            selected: p.id == _pageId,
+            title: Text(p.id),
+            onTap: p.id == _pageId ? null : () => _openPage(p.id),
+            trailing: _pages.length > 1
+                ? IconButton(
+                    icon: const Icon(Icons.close, size: 16),
+                    onPressed: () => _removePage(p.id),
+                  )
+                : null,
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _cellStrip(BuildContext context) {
+    return Material(
+      color: Theme.of(context).colorScheme.surfaceContainer,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        child: Wrap(
+          spacing: 6,
+          children: [
+            for (final raw in _cellJson)
+              InputChip(
+                label: Text(_cellId(raw)),
+                onDeleted: () => _deleteCell(_cellId(raw)),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  static String _cellId(String raw) {
+    try {
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      return map['id'] as String? ?? 'cell';
+    } catch (_) {
+      return 'cell';
+    }
+  }
+}
+
+/// Cell borders over the raster, under the same viewport transform.
+class _CellOverlayPainter extends CustomPainter {
+  _CellOverlayPainter(this.borders, this.vp);
+
+  final List<List<Offset>> borders;
+  final CanvasViewport vp;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (borders.isEmpty) return;
+    final paint = Paint()
+      ..color = const Color(0xFF101014)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2;
+    canvas.save();
+    canvas.translate(vp.offsetX, vp.offsetY);
+    if (vp.rotation != 0) canvas.rotate(vp.rotation);
+    canvas.scale(vp.scale);
+    for (final poly in borders) {
+      if (poly.length < 2) continue;
+      canvas.drawPath(Path()..addPolygon(poly, true), paint);
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_CellOverlayPainter old) => old.borders != borders;
 }

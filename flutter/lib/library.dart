@@ -12,6 +12,20 @@ abstract class LibraryBackend {
   Future<List<BookMetaDto>> list();
   Future<BookMetaDto?> createBook(String title);
   Future<bool> deleteBook(String id);
+
+  /// Pages of a book, in order.
+  Future<List<PageRefDto>> pages(String bookId);
+  Future<PageRefDto?> addPage(String bookId);
+  Future<bool> deletePage(String bookId, String pageId);
+
+  /// Cells on a page as JSON strings (geometry for rendering + ids).
+  Future<List<String>> cells(String bookId, String pageId);
+  Future<String?> addCell(String bookId, String pageId);
+  Future<bool> deleteCell(String bookId, String pageId, String cellId);
+
+  /// Open a page's raster doc into a surface; persist it back.
+  Future<int> pageOpen(String bookId, String pageId);
+  Future<bool> pageSave(int surface, String bookId, String pageId);
 }
 
 class FfiLibraryBackend implements LibraryBackend {
@@ -39,4 +53,35 @@ class FfiLibraryBackend implements LibraryBackend {
 
   @override
   Future<bool> deleteBook(String id) => libraryDeleteBook(id: id);
+
+  @override
+  Future<List<PageRefDto>> pages(String bookId) =>
+      libraryPages(bookId: bookId);
+
+  @override
+  Future<PageRefDto?> addPage(String bookId) => libraryAddPage(bookId: bookId);
+
+  @override
+  Future<bool> deletePage(String bookId, String pageId) =>
+      libraryDeletePage(bookId: bookId, pageId: pageId);
+
+  @override
+  Future<List<String>> cells(String bookId, String pageId) =>
+      libraryCells(bookId: bookId, pageId: pageId);
+
+  @override
+  Future<String?> addCell(String bookId, String pageId) =>
+      libraryAddCell(bookId: bookId, pageId: pageId);
+
+  @override
+  Future<bool> deleteCell(String bookId, String pageId, String cellId) =>
+      libraryDeleteCell(bookId: bookId, pageId: pageId, cellId: cellId);
+
+  @override
+  Future<int> pageOpen(String bookId, String pageId) =>
+      docPageOpen(bookId: bookId, pageId: pageId);
+
+  @override
+  Future<bool> pageSave(int surface, String bookId, String pageId) =>
+      docPageSave(surface: surface, bookId: bookId, pageId: pageId);
 }

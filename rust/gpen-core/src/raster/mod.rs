@@ -29,6 +29,8 @@ pub struct TileGrid {
     /// insertion-ordered dirty tile indices (JS Set semantics)
     dirty: Vec<usize>,
     dirty_seen: HashSet<usize>,
+
+    save_pending: std::collections::HashSet<usize>,
     /// batch snapshots: (tile index, before-image), first-touch order
     batch: Option<Vec<(usize, Vec<u8>)>>,
     batch_seen: HashSet<usize>,
@@ -62,6 +64,7 @@ impl TileGrid {
             flat: vec![None; cols * rows],
             dirty: Vec::new(),
             dirty_seen: HashSet::new(),
+            save_pending: HashSet::new(),
             batch: None,
             batch_seen: HashSet::new(),
         }
@@ -191,9 +194,28 @@ impl TileGrid {
     }
 
     fn mark_dirty(&mut self, i: usize) {
+        // save_pending is independent of the upload drain set: stroke_push /
+        // page_stamp drain `dirty` to hand tiles to Dart, but raster save
+        // must still know which tiles changed since the last save.
+        self.save_pending.insert(i);
         if self.dirty_seen.insert(i) {
             self.dirty.push(i);
         }
+    }
+
+    /// Tiles with unsaved raster changes (keys `"tx,ty"`), then clear.
+    pub fn take_save_pending(&mut self) -> Vec<String> {
+        let out: Vec<String> = self
+            .save_pending
+            .iter()
+            .map(|&i| {
+                let ty = i / self.cols;
+                let tx = i - ty * self.cols;
+                Self::tile_key(tx, ty)
+            })
+            .collect();
+        self.save_pending.clear();
+        out
     }
 
     /// Row-span blend fast path (frame-budget work): one tile lookup and one

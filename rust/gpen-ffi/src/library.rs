@@ -11,7 +11,10 @@ use std::sync::{Mutex, OnceLock};
 
 use flutter_rust_bridge::frb;
 
-use gpen_storage::{BookMeta, LibraryStore, LocalFsStore};
+use gpen_storage::{
+    page_doc_id, BookMeta, LibraryStore, LocalFsStore, PageBackground, PageVector,
+    persistence::PagePersistence,
+};
 
 /// Book metadata as crossed over to Dart (camelCase via frb).
 #[frb]
@@ -107,6 +110,15 @@ fn cell() -> &'static Mutex<Option<StoreCell>> {
 /// Borrow a `LibraryStore` over the configured root (rebuilt when the root
 /// changes so `library_configure_storage` takes effect immediately).
 fn library<T>(f: impl FnOnce(&mut LibraryStore) -> T) -> T {
+    with_local_store(|store| {
+        let mut lib = LibraryStore::new(store);
+        f(&mut lib)
+    })
+}
+
+/// Borrow the configured `LocalFsStore` itself (rebuilding it when the root
+/// changed) — used by the page/cell endpoints and raster persistence.
+fn with_local_store<T>(f: impl FnOnce(&mut LocalFsStore) -> T) -> T {
     let root = configured_root();
     let mut guard = cell().lock().unwrap_or_else(|e| e.into_inner());
     if guard.as_ref().map(|c| &c.root) != Some(&root) {
@@ -116,8 +128,7 @@ fn library<T>(f: impl FnOnce(&mut LibraryStore) -> T) -> T {
         });
     }
     let c = guard.as_mut().expect("store cell just set");
-    let mut lib = LibraryStore::new(&mut c.store);
-    f(&mut lib)
+    f(&mut c.store)
 }
 
 /// True once the user has configured storage (welcome screen gate).
@@ -182,6 +193,172 @@ pub fn library_delete_book(id: String) -> bool {
     true
 }
 
+/// Page reference as crossed over to Dart: id + raster doc id.
+#[frb]
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageRefDto {
+    pub id: String,
+    pub doc_id: String,
+}
+
+/// Pages of a book, in order.
+#[frb]
+pub fn library_pages(book_id: String) -> Vec<PageRefDto> {
+    library(|l| {
+        let Some(file) = l.load_book(&book_id) else {
+            return Vec::new();
+        };
+        file.page_order
+            .iter()
+            .map(|id| PageRefDto {
+                id: id.clone(),
+                doc_id: page_doc_id(&book_id, id),
+            })
+            .collect()
+    })
+}
+
+/// Append a blank page to a book (unique id); returns its reference.
+#[frb]
+pub fn library_add_page(book_id: String) -> Option<PageRefDto> {
+    library(|l| {
+        let mut file = l.load_book(&book_id)?;
+        let mut n = file.page_order.len() + 1;
+        let mut pid = format!("p{n}");
+        while file.pages.contains_key(&pid) {
+            n += 1;
+            pid = format!("p{n}");
+        }
+        file.page_order.push(pid.clone());
+        file.pages.insert(
+            pid.clone(),
+            PageVector {
+                id: pid.clone(),
+                background: PageBackground::Blank,
+                cells: Vec::new(),
+                objects: Vec::new(),
+            },
+        );
+        l.save_book(&mut file).ok()?;
+        Some(PageRefDto {
+            id: pid.clone(),
+            doc_id: page_doc_id(&book_id, &pid),
+        })
+    })
+}
+
+/// Drop a page from a book (raster docs are purged with the book namespace on
+/// delete_book; single-page removal leaves orphan tiles until then — harmless
+/// zeros under the same book prefix).
+#[frb]
+pub fn library_delete_page(book_id: String, page_id: String) -> bool {
+    library(|l| {
+        let Some(mut file) = l.load_book(&book_id) else {
+            return false;
+        };
+        if !file.page_order.iter().any(|p| *p == page_id) {
+            return false;
+        }
+        file.page_order.retain(|p| *p != page_id);
+        file.pages.remove(&page_id);
+        l.save_book(&mut file).is_ok()
+    })
+}
+
+/// Cells on a page (vector layer) as JSON strings, in placement order;
+/// Dart parses geometry for rendering and ids for the cell list.
+#[frb]
+pub fn library_cells(book_id: String, page_id: String) -> Vec<String> {
+    library(|l| {
+        let Some(file) = l.load_book(&book_id) else {
+            return Vec::new();
+        };
+        file.pages
+            .get(&page_id)
+            .map(|p| p.cells.iter().map(|c| c.to_string()).collect())
+            .unwrap_or_default()
+    })
+}
+
+/// Place a default rectangular cell on a page; returns its id.
+#[frb]
+pub fn library_add_cell(book_id: String, page_id: String) -> Option<String> {
+    library(|l| {
+        let mut file = l.load_book(&book_id)?;
+        let page = file.pages.get_mut(&page_id)?;
+        let n = page.cells.len() + 1;
+        let id = format!("cell-{n}");
+        page.cells.push(serde_json::json!({
+            "id": id,
+            "shape": {
+                "kind": "rect",
+                "x": 80.0 * ((n - 1) % 6) as f64,
+                "y": 80.0 * (((n - 1) / 6) as f64),
+                "w": 240.0,
+                "h": 180.0,
+            },
+        }));
+        l.save_book(&mut file).ok()?;
+        Some(id)
+    })
+}
+
+/// Remove a cell from a page.
+#[frb]
+pub fn library_delete_cell(book_id: String, page_id: String, cell_id: String) -> bool {
+    library(|l| {
+        let Some(mut file) = l.load_book(&book_id) else {
+            return false;
+        };
+        let Some(page) = file.pages.get_mut(&page_id) else {
+            return false;
+        };
+        let before = page.cells.len();
+        page.cells
+            .retain(|c| c.get("id").and_then(|v| v.as_str()) != Some(cell_id.as_str()));
+        if page.cells.len() == before {
+            return false;
+        }
+        l.save_book(&mut file).is_ok()
+    })
+}
+
+/// Open a page's raster doc into a fresh surface (stored tiles loaded back).
+#[frb]
+pub fn doc_page_open(book_id: String, page_id: String) -> u32 {
+    let doc = page_doc_id(&book_id, &page_id);
+    let surface = crate::surface::surface_open(1600, 2200);
+    if surface == 0 {
+        return 0;
+    }
+    with_local_store(|store| {
+        crate::surface::with_grid(surface, |grid| {
+            PagePersistence::load(grid, store, &doc);
+        });
+    });
+    surface
+}
+
+/// Persist a surface's dirty tiles under the page's raster doc.
+#[frb]
+pub fn doc_page_save(surface: u32, book_id: String, page_id: String) -> bool {
+    let doc = page_doc_id(&book_id, &page_id);
+    crate::surface::with_grid(surface, |grid| {
+        // save_pending (not the upload drain set): stroke_push/page_stamp
+        // drain `dirty` for Dart uploads; saves track their own pending set.
+        let keys = grid.take_save_pending();
+        if keys.is_empty() {
+            return true;
+        }
+        with_local_store(|store| {
+            let mut persist = PagePersistence::new(&doc);
+            persist.mark_dirty(grid, &keys);
+            persist.save_now(store)
+        })
+    })
+    .unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,6 +382,50 @@ mod tests {
         assert!(library_create_book("   ".to_string()).is_none(), "empty title refused");
         assert!(library_delete_book(book.id.clone()));
         assert!(library_list().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&conf);
+    }
+
+    #[test]
+    fn pages_cells_and_raster_round_trip() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!("gpen-pages-{}", std::process::id()));
+        let conf = std::env::temp_dir().join(format!("gpen-pages-conf-{}", std::process::id()));
+        set_config_dir_for_test(conf.clone());
+        assert!(library_configure_storage(root.to_string_lossy().into_owned()));
+        let book = library_create_book("Pages".to_string()).expect("book");
+        // new books start empty; the create flow adds the first page
+        assert!(library_pages(book.id.clone()).is_empty());
+        let p1 = library_add_page(book.id.clone()).expect("page 1");
+        let p2 = library_add_page(book.id.clone()).expect("page 2");
+        assert_eq!(p1.id, "p1");
+        assert_eq!(p2.id, "p2");
+        let pages = library_pages(book.id.clone());
+        assert_eq!(pages.len(), 2);
+        assert_eq!(pages[0].doc_id, format!("{}--p1", book.id));
+        // cells live on the page vector layer
+        assert!(library_cells(book.id.clone(), p1.id.clone()).is_empty());
+        let c1 = library_add_cell(book.id.clone(), p1.id.clone()).expect("cell");
+        let cells = library_cells(book.id.clone(), p1.id.clone());
+        assert_eq!(cells.len(), 1);
+        assert!(cells[0].contains(&c1), "cell json carries its id");
+        assert!(library_delete_cell(book.id.clone(), p1.id.clone(), c1));
+        assert!(library_cells(book.id.clone(), p1.id.clone()).is_empty());
+        // raster persistence: draw on p1's doc, save, reopen
+        let surface = doc_page_open(book.id.clone(), p1.id.clone());
+        assert_ne!(surface, 0);
+        crate::selection::page_stamp(surface, 100, 120, 10, 20, 30);
+        assert!(doc_page_save(surface, book.id.clone(), p1.id.clone()));
+        crate::surface::surface_close(surface);
+        let surface2 = doc_page_open(book.id.clone(), p1.id.clone());
+        assert_eq!(
+            crate::selection::page_pixel(surface2, 100, 120),
+            Some(vec![10, 20, 30, 255])
+        );
+        crate::surface::surface_close(surface2);
+        // page removal
+        assert!(library_delete_page(book.id.clone(), p2.id.clone()));
+        assert_eq!(library_pages(book.id.clone()).len(), 1);
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&conf);
     }

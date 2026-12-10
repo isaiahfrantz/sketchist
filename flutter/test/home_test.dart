@@ -13,6 +13,10 @@ class FakeLibraryBackend implements LibraryBackend {
   bool isConfigured;
   String configuredRoot = '/fake/root';
   final List<BookMetaDto> books = [];
+  final Map<String, List<PageRefDto>> pagesByBook = {};
+  final Map<String, List<String>> cellsByPage = {};
+  int nextSurface = 100;
+  int savedSurfaces = 0;
 
   @override
   Future<bool> configured() async => isConfigured;
@@ -51,6 +55,62 @@ class FakeLibraryBackend implements LibraryBackend {
     books.removeWhere((b) => b.id == id);
     return true;
   }
+
+  @override
+  Future<List<PageRefDto>> pages(String bookId) async =>
+      List.of(pagesByBook[bookId] ?? const []);
+
+  @override
+  Future<PageRefDto?> addPage(String bookId) async {
+    final list = pagesByBook.putIfAbsent(bookId, () => []);
+    final p = PageRefDto(
+      id: 'p${list.length + 1}',
+      docId: '$bookId--p${list.length + 1}',
+    );
+    list.add(p);
+    return p;
+  }
+
+  @override
+  Future<bool> deletePage(String bookId, String pageId) async {
+    final list = pagesByBook[bookId];
+    if (list == null) return false;
+    final before = list.length;
+    list.removeWhere((p) => p.id == pageId);
+    return list.length != before;
+  }
+
+  @override
+  Future<List<String>> cells(String bookId, String pageId) async =>
+      List.of(cellsByPage['$bookId/$pageId'] ?? const []);
+
+  @override
+  Future<String?> addCell(String bookId, String pageId) async {
+    final list = cellsByPage.putIfAbsent('$bookId/$pageId', () => []);
+    final id = 'cell-${list.length + 1}';
+    list.add(
+      '{"id":"$id","shape":{"kind":"rect","x":80,"y":80,"w":240,"h":180}}',
+    );
+    return id;
+  }
+
+  @override
+  Future<bool> deleteCell(String bookId, String pageId, String cellId) async {
+    final list = cellsByPage['$bookId/$pageId'];
+    if (list == null) return false;
+    final before = list.length;
+    list.removeWhere((s) => s.contains('"id":"$cellId"'));
+    return list.length != before;
+  }
+
+  @override
+  Future<int> pageOpen(String bookId, String pageId) async => nextSurface++;
+
+  @override
+  Future<bool> pageSave(int surface, String bookId, String pageId) async {
+    savedSurfaces++;
+    return true;
+  }
 }
 
 void main() {
@@ -77,15 +137,36 @@ void main() {
     await tester.tap(find.text('New book'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).last, 'Volume One');
+    // open-after-creation is checked by default: turn it off to stay on shelf
+    await tester.tap(find.byType(CheckboxListTile));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Create'));
     await tester.pumpAndSettle();
     expect(find.text('Volume One'), findsOneWidget);
     expect(lib.books.length, 1);
   });
 
+  testWidgets('create with open-after-creation jumps into the editor',
+      (tester) async {
+    final lib = FakeLibraryBackend(isConfigured: true);
+    await tester.pumpWidget(MaterialApp(home: HomeGate(library: lib)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('New book'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'Volume One');
+    await tester.tap(find.text('Create'));
+    await tester.pumpAndSettle();
+    expect(find.byType(PageEditor), findsOneWidget);
+    expect(lib.pagesByBook['b0'], isNotEmpty,
+        reason: 'first page is auto-created on open');
+    expect(find.text('p1'), findsOneWidget);
+    expect(find.text('Add cell'), findsOneWidget);
+  });
+
   testWidgets('editor routes mouse strokes into the raster backend',
       (tester) async {
     final backend = FakeRasterBackend();
+    final lib = FakeLibraryBackend(isConfigured: true);
     const book = BookMetaDto(
       id: 'b1',
       title: 'T',
@@ -93,7 +174,9 @@ void main() {
       updatedAt: 'n',
     );
     await tester.pumpWidget(
-      MaterialApp(home: EditorShell(book: book, backend: backend)),
+      MaterialApp(
+        home: EditorShell(book: book, backend: backend, library: lib),
+      ),
     );
     await tester.pumpAndSettle();
     final gesture = await tester.startGesture(
@@ -106,5 +189,32 @@ void main() {
     await gesture.up();
     await tester.pumpAndSettle();
     expect(backend.pushes, isNotEmpty, reason: 'mouse stroke must feed Rust');
+  });
+
+  testWidgets('editor exposes page and cell controls', (tester) async {
+    final backend = FakeRasterBackend();
+    final lib = FakeLibraryBackend(isConfigured: true);
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(book: book, backend: backend, library: lib),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('p1'), findsOneWidget);
+    expect(find.text('New page'), findsOneWidget);
+    expect(find.text('Add cell'), findsOneWidget);
+    await tester.tap(find.text('Add cell'));
+    await tester.pumpAndSettle();
+    expect(find.text('cell-1'), findsOneWidget);
+    await tester.tap(find.text('New page'));
+    await tester.pumpAndSettle();
+    expect(find.text('p2'), findsOneWidget);
+    expect(lib.cellsByPage['b1/p1'], hasLength(1));
   });
 }

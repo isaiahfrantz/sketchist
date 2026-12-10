@@ -7,9 +7,9 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `cell`, `config_dir`, `config_path`, `configured_root`, `default_root`, `library`, `to_dto`
+// These functions are ignored because they are not marked as `pub`: `cell`, `config_dir`, `config_path`, `configured_root`, `default_root`, `library`, `to_dto`, `with_local_store`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `StoreCell`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `eq`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `eq`, `eq`, `fmt`, `fmt`
 
 /// True once the user has configured storage (welcome screen gate).
 Future<bool> libraryConfigured() =>
@@ -38,6 +38,72 @@ Future<BookMetaDto?> libraryCreateBook({required String title}) =>
 Future<bool> libraryDeleteBook({required String id}) =>
     RustLib.instance.api.crateLibraryLibraryDeleteBook(id: id);
 
+/// Pages of a book, in order.
+Future<List<PageRefDto>> libraryPages({required String bookId}) =>
+    RustLib.instance.api.crateLibraryLibraryPages(bookId: bookId);
+
+/// Append a blank page to a book (unique id); returns its reference.
+Future<PageRefDto?> libraryAddPage({required String bookId}) =>
+    RustLib.instance.api.crateLibraryLibraryAddPage(bookId: bookId);
+
+/// Drop a page from a book (raster docs are purged with the book namespace on
+/// delete_book; single-page removal leaves orphan tiles until then — harmless
+/// zeros under the same book prefix).
+Future<bool> libraryDeletePage({
+  required String bookId,
+  required String pageId,
+}) => RustLib.instance.api.crateLibraryLibraryDeletePage(
+  bookId: bookId,
+  pageId: pageId,
+);
+
+/// Cell ids on a page (vector layer), in placement order.
+Future<List<String>> libraryCells({
+  required String bookId,
+  required String pageId,
+}) => RustLib.instance.api.crateLibraryLibraryCells(
+  bookId: bookId,
+  pageId: pageId,
+);
+
+/// Place a default rectangular cell on a page; returns its id.
+Future<String?> libraryAddCell({
+  required String bookId,
+  required String pageId,
+}) => RustLib.instance.api.crateLibraryLibraryAddCell(
+  bookId: bookId,
+  pageId: pageId,
+);
+
+/// Remove a cell from a page.
+Future<bool> libraryDeleteCell({
+  required String bookId,
+  required String pageId,
+  required String cellId,
+}) => RustLib.instance.api.crateLibraryLibraryDeleteCell(
+  bookId: bookId,
+  pageId: pageId,
+  cellId: cellId,
+);
+
+/// Open a page's raster doc into a fresh surface (stored tiles loaded back).
+Future<int> docPageOpen({required String bookId, required String pageId}) =>
+    RustLib.instance.api.crateLibraryDocPageOpen(
+      bookId: bookId,
+      pageId: pageId,
+    );
+
+/// Persist a surface's dirty tiles under the page's raster doc.
+Future<bool> docPageSave({
+  required int surface,
+  required String bookId,
+  required String pageId,
+}) => RustLib.instance.api.crateLibraryDocPageSave(
+  surface: surface,
+  bookId: bookId,
+  pageId: pageId,
+);
+
 /// Book metadata as crossed over to Dart (camelCase via frb).
 class BookMetaDto {
   final String id;
@@ -65,4 +131,23 @@ class BookMetaDto {
           title == other.title &&
           rtl == other.rtl &&
           updatedAt == other.updatedAt;
+}
+
+/// Page reference as crossed over to Dart: id + raster doc id.
+class PageRefDto {
+  final String id;
+  final String docId;
+
+  const PageRefDto({required this.id, required this.docId});
+
+  @override
+  int get hashCode => id.hashCode ^ docId.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PageRefDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          docId == other.docId;
 }

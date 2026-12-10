@@ -66,6 +66,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int dco_decode_box_autoadd_i_32(dynamic raw);
 
   @protected
+  PageRefDto dco_decode_box_autoadd_page_ref_dto(dynamic raw);
+
+  @protected
   RepeatSpecDto dco_decode_box_autoadd_repeat_spec_dto(dynamic raw);
 
   @protected
@@ -114,6 +117,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LabStats dco_decode_lab_stats(dynamic raw);
 
   @protected
+  List<String> dco_decode_list_String(dynamic raw);
+
+  @protected
   List<BookMetaDto> dco_decode_list_book_meta_dto(dynamic raw);
 
   @protected
@@ -124,6 +130,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<Float64List> dco_decode_list_list_prim_f_64_strict(dynamic raw);
+
+  @protected
+  List<PageRefDto> dco_decode_list_page_ref_dto(dynamic raw);
 
   @protected
   List<Point> dco_decode_list_point(dynamic raw);
@@ -153,6 +162,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<TemplateDto> dco_decode_list_template_dto(dynamic raw);
 
   @protected
+  String? dco_decode_opt_String(dynamic raw);
+
+  @protected
   BookMetaDto? dco_decode_opt_box_autoadd_book_meta_dto(dynamic raw);
 
   @protected
@@ -166,6 +178,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int? dco_decode_opt_box_autoadd_i_32(dynamic raw);
+
+  @protected
+  PageRefDto? dco_decode_opt_box_autoadd_page_ref_dto(dynamic raw);
 
   @protected
   SelEditDto? dco_decode_opt_box_autoadd_sel_edit_dto(dynamic raw);
@@ -184,6 +199,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw);
+
+  @protected
+  PageRefDto dco_decode_page_ref_dto(dynamic raw);
 
   @protected
   Point dco_decode_point(dynamic raw);
@@ -275,6 +293,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int sse_decode_box_autoadd_i_32(SseDeserializer deserializer);
 
   @protected
+  PageRefDto sse_decode_box_autoadd_page_ref_dto(SseDeserializer deserializer);
+
+  @protected
   RepeatSpecDto sse_decode_box_autoadd_repeat_spec_dto(
     SseDeserializer deserializer,
   );
@@ -327,6 +348,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LabStats sse_decode_lab_stats(SseDeserializer deserializer);
 
   @protected
+  List<String> sse_decode_list_String(SseDeserializer deserializer);
+
+  @protected
   List<BookMetaDto> sse_decode_list_book_meta_dto(SseDeserializer deserializer);
 
   @protected
@@ -341,6 +365,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<Float64List> sse_decode_list_list_prim_f_64_strict(
     SseDeserializer deserializer,
   );
+
+  @protected
+  List<PageRefDto> sse_decode_list_page_ref_dto(SseDeserializer deserializer);
 
   @protected
   List<Point> sse_decode_list_point(SseDeserializer deserializer);
@@ -370,6 +397,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<TemplateDto> sse_decode_list_template_dto(SseDeserializer deserializer);
 
   @protected
+  String? sse_decode_opt_String(SseDeserializer deserializer);
+
+  @protected
   BookMetaDto? sse_decode_opt_box_autoadd_book_meta_dto(
     SseDeserializer deserializer,
   );
@@ -385,6 +415,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int? sse_decode_opt_box_autoadd_i_32(SseDeserializer deserializer);
+
+  @protected
+  PageRefDto? sse_decode_opt_box_autoadd_page_ref_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   SelEditDto? sse_decode_opt_box_autoadd_sel_edit_dto(
@@ -409,6 +444,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer);
+
+  @protected
+  PageRefDto sse_decode_page_ref_dto(SseDeserializer deserializer);
 
   @protected
   Point sse_decode_point(SseDeserializer deserializer);
@@ -507,6 +545,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_box_autoadd_i_32(int self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_page_ref_dto(
+    PageRefDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_repeat_spec_dto(
     RepeatSpecDto self,
     SseSerializer serializer,
@@ -567,6 +611,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_lab_stats(LabStats self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_String(List<String> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_book_meta_dto(
     List<BookMetaDto> self,
     SseSerializer serializer,
@@ -587,6 +634,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_list_prim_f_64_strict(
     List<Float64List> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_page_ref_dto(
+    List<PageRefDto> self,
     SseSerializer serializer,
   );
 
@@ -636,6 +689,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_String(String? self, SseSerializer serializer);
+
+  @protected
   void sse_encode_opt_box_autoadd_book_meta_dto(
     BookMetaDto? self,
     SseSerializer serializer,
@@ -655,6 +711,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_box_autoadd_i_32(int? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_page_ref_dto(
+    PageRefDto? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_box_autoadd_sel_edit_dto(
@@ -685,6 +747,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     Uint8List? self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_page_ref_dto(PageRefDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_point(Point self, SseSerializer serializer);
