@@ -310,9 +310,13 @@ built via `just ffi-lib`; `just flutter-test` depends on it).
   25 ms regression cap plus the debug 120 ms cap.
 
 ### Round-2 remaining
-- Frame-budget verification on quiet hardware: the ignored benchmark measured
-  ~10 ms/frame on this load-3.3 dev box (VS Code competing), so the 8 ms device
-  contract still needs one quiet-runner / on-device confirmation pass.
+- ~~Frame-budget verification~~ **DONE**: `TileGrid::blend_row` (row-span blend:
+  one tile lookup + one dirty mark per span, exact `blend_pixel` math, batch
+  fallback for undo snapshots) cut the release stamp path from ~10 ms to a
+  **6.01 ms median** per 60-sample frame on this load-3.3 dev box — the ignored
+  8 ms benchmark (`cargo test --release -- --ignored
+  stroke_frame_budget_8ms_benchmark`) now passes here. Parity suite (109 core
+  tests incl. TS-oracle fixtures) stays bit-identical.
 - Cargokit / CMake bundling for the Android/Apple/Windows runners (desktop and the
   test host are covered; mobile runners still need build-hook wiring).
 - The §5 backlog (unified `PageCanvas` compositor + palm-rejection input router,

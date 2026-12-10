@@ -71,9 +71,12 @@ pub fn stamp_dab(
         * if jitter > 0.0 { 0.85 + 0.3 * hash01(x, y, hash_seed) } else { 1.0 };
     let y0 = (y - r).floor() as i32;
     let y1 = (y + r).ceil() as i32;
+    let rr = r * r;
+    let rim = (r * 0.35).max(0.9);
+    let ca = color.a * opacity;
     for py in y0..=y1 {
         let dy = py as f64 + 0.5 - y;
-        let dy2 = r * r - dy * dy;
+        let dy2 = rr - dy * dy;
         if dy2 <= 0.0 {
             continue; // row fully outside the disk
         }
@@ -81,26 +84,29 @@ pub fn stamp_dab(
         // chord per row: only pixels inside the disk are visited
         let px0 = (x - half).ceil() as i32;
         let px1 = (x + half).floor() as i32;
-        for px in px0..=px1 {
+        if px0 > px1 {
+            continue;
+        }
+        // Row-span blend: same math as per-pixel deposit, but one tile
+        // lookup + one dirty mark per span (frame-budget work).
+        let dy_sq = dy * dy;
+        grid.blend_row(px0, px1, py, color.r, color.g, color.b, eraser, |px| {
             let dx = px as f64 + 0.5 - x;
-            let d = (dx * dx + dy * dy).sqrt();
+            let d = (dx * dx + dy_sq).sqrt();
             if d > r {
-                continue;
+                return 0.0;
             }
-            let edge = ((r - d) / (r * 0.35).max(0.9)).min(1.0);
-            let mut a = color.a * opacity * edge;
+            let edge = ((r - d) / rim).min(1.0);
+            let mut a = ca * edge;
             if jitter > 0.0 {
                 let n = hash01(px as f64, py as f64, hash_seed);
                 if n < jitter {
-                    continue;
+                    return 0.0;
                 }
                 a *= 0.6 + 0.4 * n;
             }
-            if a <= 0.001 {
-                continue;
-            }
-            deposit(grid, px, py, color.r, color.g, color.b, a, eraser);
-        }
+            a
+        });
     }
 }
 

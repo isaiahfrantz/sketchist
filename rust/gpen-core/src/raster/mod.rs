@@ -196,6 +196,78 @@ impl TileGrid {
         }
     }
 
+    /// Row-span blend fast path (frame-budget work): one tile lookup and one
+    /// dirty mark per span instead of per pixel, with the EXACT `blend_pixel`
+    /// math so output stays bit-identical. Falls back to per-pixel blending
+    /// while a batch snapshot is active so undo snapshots stay exact.
+    #[allow(clippy::too_many_arguments)]
+    pub fn blend_row<F>(
+        &mut self,
+        x0: i32,
+        x1: i32,
+        y: i32,
+        r: u8,
+        g: u8,
+        b: u8,
+        eraser: bool,
+        alpha: F,
+    ) where
+        F: Fn(i32) -> f64,
+    {
+        if y < 0 || y >= self.size.height as i32 {
+            return;
+        }
+        let x0 = x0.max(0);
+        let x1 = x1.min(self.size.width as i32 - 1);
+        if x0 > x1 {
+            return;
+        }
+        if self.batch.is_some() {
+            for x in x0..=x1 {
+                self.blend_pixel(x, y, r, g, b, alpha(x), eraser);
+            }
+            return;
+        }
+        let ts = self.tile_size as i32;
+        let ty = y / ts;
+        let ly = (y - ty * ts) as usize;
+        let mut x = x0;
+        while x <= x1 {
+            let tx = x / ts;
+            let span_end = ((tx + 1) * ts - 1).min(x1);
+            let i = self.idx(tx as usize, ty as usize);
+            let t = self.get_tile_mut(tx as usize, ty as usize);
+            let base = ly * ts as usize;
+            let mut wrote = false;
+            let mut px = x;
+            while px <= span_end {
+                let a = alpha(px);
+                if a <= 0.001 {
+                    px += 1;
+                    continue;
+                }
+                let o = (base + (px - tx * ts) as usize) * 4;
+                let da = t[o + 3] as f64 / 255.0;
+                if eraser {
+                    t[o + 3] = js_round(da * (1.0 - a) * 255.0);
+                } else {
+                    let na = a + da * (1.0 - a);
+                    let inv = if na == 0.0 { 1.0 } else { na };
+                    t[o] = js_round((r as f64 * a + t[o] as f64 * da * (1.0 - a)) / inv);
+                    t[o + 1] = js_round((g as f64 * a + t[o + 1] as f64 * da * (1.0 - a)) / inv);
+                    t[o + 2] = js_round((b as f64 * a + t[o + 2] as f64 * da * (1.0 - a)) / inv);
+                    t[o + 3] = js_round(na * 255.0);
+                }
+                wrote = true;
+                px += 1;
+            }
+            if wrote {
+                self.mark_dirty(i);
+            }
+            x = span_end + 1;
+        }
+    }
+
     pub fn mark_all_dirty(&mut self) {
         for i in 0..self.cols * self.rows {
             self.mark_dirty(i);

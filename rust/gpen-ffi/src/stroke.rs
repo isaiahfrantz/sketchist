@@ -518,6 +518,7 @@ mod tests {
         stroke_close(s);
         rounds.sort_by(|a, b| a.partial_cmp(b).unwrap());
         let per_frame = rounds[rounds.len() / 2];
+        eprintln!("frame-budget benchmark: median {per_frame:.2}ms/frame");
         assert!(per_frame < 8.0, "frame stamping took {per_frame:.2}ms (> 8ms)");
     }
 
