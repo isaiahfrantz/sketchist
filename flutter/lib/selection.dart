@@ -101,32 +101,60 @@ class FfiSelectionBackend implements SelectionBackend {
 List<Offset> maskEdgeOffsets(SelMaskDto mask) {
   final out = <Offset>[];
   for (final e in mask.edge) {
-    final x = (e >> 16) & 0xffff;
-    final y = e & 0xffff;
+    // signed 16-bit halves: a negative coord must not unpack as +65535
+    final x = ((e >> 16) & 0xffff).toSigned(16);
+    final y = (e & 0xffff).toSigned(16);
     out.add(Offset(x.toDouble(), y.toDouble()));
   }
   return out;
 }
 
-/// Marching-ants overlay: 1px dashes on the mask boundary, phase-animated.
+/// Marching-ants overlay: white halo + high-contrast blue dashes on the mask
+/// boundary, sized in SCREEN pixels (review UX-03.4: black 1px page-space dots
+/// were invisible over dark ink and vanished when zoomed out).
 class AntsPainter extends CustomPainter {
-  AntsPainter({required this.edges, this.phase = 0, this.color = const Color(0xFF000000)});
+  AntsPainter({
+    required this.edges,
+    this.phase = 0,
+    this.scale = 1,
+    this.halo = const Color(0xFFFFFFFF),
+    this.color = const Color(0xFF3B82F6),
+  });
 
   final List<Offset> edges;
   final int phase;
+
+  /// Current view zoom: ants stay ~1.5 screen px regardless of zoom.
+  final double scale;
+  final Color halo;
   final Color color;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final paint = Paint()..color = color;
+    final s = scale <= 0 ? 1.0 : scale;
+    final haloPaint = Paint()..color = halo;
+    final bluePaint = Paint()..color = color;
+    final haloSize = 3.0 / s;
+    final blueSize = 1.5 / s;
     for (final e in edges) {
+      canvas.drawRect(
+        Rect.fromLTWH(e.dx - haloSize / 2, e.dy - haloSize / 2, haloSize, haloSize),
+        haloPaint,
+      );
       if (((e.dx + e.dy + phase) % 2).round() == 0) {
-        canvas.drawRect(Rect.fromLTWH(e.dx, e.dy, 1, 1), paint);
+        canvas.drawRect(
+          Rect.fromLTWH(e.dx - blueSize / 2, e.dy - blueSize / 2, blueSize, blueSize),
+          bluePaint,
+        );
       }
     }
   }
 
   @override
   bool shouldRepaint(AntsPainter old) =>
-      old.edges != edges || old.phase != phase || old.color != color;
+      old.edges != edges ||
+      old.phase != phase ||
+      old.scale != scale ||
+      old.halo != halo ||
+      old.color != color;
 }

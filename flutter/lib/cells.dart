@@ -1,5 +1,4 @@
 import 'dart:typed_data';
-import 'dart:ui' show PointMode;
 
 import 'package:flutter/widgets.dart';
 
@@ -86,6 +85,7 @@ class CellPane extends StatelessWidget {
     this.clipOutline,
     this.strokeWidth = 4,
     this.strokeColor = const Color(0xFF101014),
+    this.dashed = false,
   });
 
   final List<List<Offset>> polylines;
@@ -95,6 +95,9 @@ class CellPane extends StatelessWidget {
   final double strokeWidth;
   final Color strokeColor;
 
+  /// BorderStyle.dashed: dash the closed border instead of a solid stroke.
+  final bool dashed;
+
   @override
   Widget build(BuildContext context) {
     return CustomPaint(
@@ -103,6 +106,7 @@ class CellPane extends StatelessWidget {
         clipOutline: clipOutline,
         strokeWidth: strokeWidth,
         strokeColor: strokeColor,
+        dashed: dashed,
       ),
     );
   }
@@ -114,12 +118,14 @@ class CellOutlinePainter extends CustomPainter {
     this.clipOutline,
     this.strokeWidth = 4,
     this.strokeColor = const Color(0xFF101014),
+    this.dashed = false,
   });
 
   final List<List<Offset>> polylines;
   final Rect? clipOutline;
   final double strokeWidth;
   final Color strokeColor;
+  final bool dashed;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -130,7 +136,14 @@ class CellOutlinePainter extends CustomPainter {
       ..strokeJoin = StrokeJoin.round;
     for (final line in polylines) {
       if (line.length < 2) continue;
-      canvas.drawPoints(PointMode.polygon, line, paint);
+      // CLOSED path: drawPoints(PointMode.polygon) leaves the last->first
+      // edge open (review UX-03.1 — every panel lost its closing border)
+      if (dashed) {
+        _dashClosed(canvas, paint, line);
+      } else {
+        final path = Path()..addPolygon(line, true);
+        canvas.drawPath(path, paint);
+      }
     }
     final outline = clipOutline;
     if (outline != null) {
@@ -140,6 +153,25 @@ class CellOutlinePainter extends CustomPainter {
         ..strokeWidth = strokeWidth
         ..style = PaintingStyle.stroke;
       _dashedRect(canvas, dash, outline.deflate(strokeWidth / 2));
+    }
+  }
+
+  /// Dash along a closed polyline (BorderStyle.dashed).
+  void _dashClosed(Canvas canvas, Paint paint, List<Offset> pts) {
+    const dash = 10.0;
+    const gap = 6.0;
+    for (var i = 0; i < pts.length; i++) {
+      final a = pts[i];
+      final b = pts[(i + 1) % pts.length];
+      final len = (b - a).distance;
+      if (len <= 0) continue;
+      final dir = (b - a) / len;
+      var t = 0.0;
+      while (t < len) {
+        final end = (t + dash).clamp(0.0, len);
+        canvas.drawLine(a + dir * t, a + dir * end, paint);
+        t = end + gap;
+      }
     }
   }
 
@@ -169,7 +201,8 @@ class CellOutlinePainter extends CustomPainter {
       old.polylines != polylines ||
       old.clipOutline != clipOutline ||
       old.strokeWidth != strokeWidth ||
-      old.strokeColor != strokeColor;
+      old.strokeColor != strokeColor ||
+      old.dashed != dashed;
 }
 
 // ---------- M3c: zoomed cell-canvas edit mode ----------
@@ -211,12 +244,22 @@ class CellEditView extends StatefulWidget {
     this.controller,
     this.onExit,
     this.borderWidth = 4,
+    this.framePolygon,
+    this.strokeColor = const Color(0xFF101014),
   });
 
   final List<List<Offset>> polylines;
   final CellEditController? controller;
   final VoidCallback? onExit;
   final double borderWidth;
+
+  /// Screen-space closed polygon of the edited cell's shape (canvas space,
+  /// pageToCanvas(cell.shape)) drawn mid-grey and FIXED while content pans
+  /// (review UX-03.3: the old frame was a black rect around widget bounds).
+  final List<Offset>? framePolygon;
+
+  /// Border/content color override.
+  final Color strokeColor;
 
   @override
   State<CellEditView> createState() => _CellEditViewState();
@@ -231,12 +274,6 @@ class _CellEditViewState extends State<CellEditView> {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final frame = Rect.fromLTWH(
-          0,
-          0,
-          constraints.maxWidth,
-          constraints.maxHeight,
-        );
         return Stack(
           children: [
             GestureDetector(
@@ -251,8 +288,9 @@ class _CellEditViewState extends State<CellEditView> {
                 painter: CellEditPainter(
                   controller: _ctrl,
                   polylines: widget.polylines,
-                  clipOutline: frame,
+                  framePolygon: widget.framePolygon,
                   borderWidth: widget.borderWidth,
+                  strokeColor: widget.strokeColor,
                 ),
               ),
             ),
@@ -290,19 +328,23 @@ class CellEditPainter extends CustomPainter {
   CellEditPainter({
     required this.controller,
     required this.polylines,
-    required this.clipOutline,
+    this.framePolygon,
     this.borderWidth = 4,
+    this.strokeColor = const Color(0xFF101014),
   });
 
   final CellEditController controller;
   final List<List<Offset>> polylines;
-  final Rect clipOutline;
+
+  /// Screen-space fixed frame (cell shape), mid-grey per DESIGN §3.1.
+  final List<Offset>? framePolygon;
   final double borderWidth;
+  final Color strokeColor;
 
   @override
   void paint(Canvas canvas, Size size) {
     final stroke = Paint()
-      ..color = const Color(0xFF101014)
+      ..color = strokeColor
       ..strokeWidth = borderWidth
       ..style = PaintingStyle.stroke
       ..strokeJoin = StrokeJoin.round;
@@ -312,10 +354,36 @@ class CellEditPainter extends CustomPainter {
       ..scale(controller.scale);
     for (final line in polylines) {
       if (line.length < 2) continue;
-      canvas.drawPoints(PointMode.polygon, line, stroke);
+      final path = Path()..addPolygon(line, true);
+      canvas.drawPath(path, stroke);
     }
     canvas.restore();
-    dashRect(canvas, stroke, clipOutline.deflate(borderWidth / 2));
+    final frame = framePolygon;
+    if (frame != null && frame.length >= 2) {
+      final framePaint = Paint()
+        ..color = const Color(0xFF8A8F98) // mid-grey clip frame
+        ..strokeWidth = borderWidth
+        ..style = PaintingStyle.stroke;
+      _dashClosed(canvas, framePaint, frame);
+    }
+  }
+
+  void _dashClosed(Canvas canvas, Paint paint, List<Offset> pts) {
+    const dash = 10.0;
+    const gap = 6.0;
+    for (var i = 0; i < pts.length; i++) {
+      final a = pts[i];
+      final b = pts[(i + 1) % pts.length];
+      final len = (b - a).distance;
+      if (len <= 0) continue;
+      final dir = (b - a) / len;
+      var t = 0.0;
+      while (t < len) {
+        final end = (t + dash).clamp(0.0, len);
+        canvas.drawLine(a + dir * t, a + dir * end, paint);
+        t = end + gap;
+      }
+    }
   }
 
   @override
@@ -325,7 +393,8 @@ class CellEditPainter extends CustomPainter {
       old.controller.offsetX != controller.offsetX ||
       old.controller.offsetY != controller.offsetY ||
       old.polylines != polylines ||
-      old.clipOutline != clipOutline;
+      old.framePolygon != framePolygon ||
+      old.strokeColor != strokeColor;
 }
 
 /// Dashed rectangle (screen-space frame outlines).

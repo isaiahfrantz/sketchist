@@ -143,16 +143,26 @@ void main() {
     ];
 
     testWidgets('pinch zooms the content under a fixed frame', (tester) async {
+      const frame = [
+        Offset(10, 10),
+        Offset(110, 10),
+        Offset(110, 60),
+        Offset(10, 60),
+      ];
       final ctrl = CellEditController();
       await tester.pumpWidget(
         Directionality(
           textDirection: TextDirection.ltr,
-          child: CellEditView(polylines: lines, controller: ctrl),
+          child: CellEditView(
+            polylines: lines,
+            controller: ctrl,
+            framePolygon: frame,
+          ),
         ),
       );
       final before = (tester.widget<CustomPaint>(find.byType(CustomPaint)).painter!
           as CellEditPainter)
-          .clipOutline;
+          .framePolygon;
 
       final g0 = await tester.startGesture(const Offset(300, 300));
       final g1 = await tester.startGesture(const Offset(400, 300));
@@ -166,7 +176,7 @@ void main() {
       expect(ctrl.scale, greaterThan(1.5), reason: 'pinch apart must zoom in');
       final after = (tester.widget<CustomPaint>(find.byType(CustomPaint)).painter!
           as CellEditPainter)
-          .clipOutline;
+          .framePolygon;
       expect(after, before, reason: 'the clip frame must not move with the view');
       expect(tester.takeException(), isNull);
     });
