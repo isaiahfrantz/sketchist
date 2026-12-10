@@ -310,6 +310,9 @@ built via `just ffi-lib`; `just flutter-test` depends on it).
   25 ms regression cap plus the debug 120 ms cap.
 
 ### Round-2 remaining
+- Frame-budget verification on quiet hardware: the ignored benchmark measured
+  ~10 ms/frame on this load-3.3 dev box (VS Code competing), so the 8 ms device
+  contract still needs one quiet-runner / on-device confirmation pass.
 - Cargokit / CMake bundling for the Android/Apple/Windows runners (desktop and the
   test host are covered; mobile runners still need build-hook wiring).
 - The §5 backlog (unified `PageCanvas` compositor + palm-rejection input router,
