@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'bridge/frb_generated.dart';
+import 'home.dart';
 import 'lab.dart';
 import 'viewport.dart';
 
@@ -16,21 +17,29 @@ Future<void> main() async {
   // `just ffi-lib` builds the host lib for desktop dev runs.
   WidgetsFlutterBinding.ensureInitialized();
   await RustLib.init();
-  runApp(const GutterPenApp());
+  runApp(const GutterPenApp(home: HomeGate()));
 }
 
 class GutterPenApp extends StatelessWidget {
-  const GutterPenApp({super.key, this.stats = const FfiStatsBackend()});
+  const GutterPenApp({
+    super.key,
+    this.stats = const FfiStatsBackend(),
+    this.home,
+  });
 
   /// Injectable so widget tests run without the native library (M1c).
   final StatsBackend stats;
+
+  /// Optional root override (tests inject the lab sheet); defaults to the
+  /// launch flow: welcome → shelf → editor.
+  final Widget? home;
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'GutterPen',
       theme: ThemeData(brightness: Brightness.dark, useMaterial3: true),
-      home: Scaffold(body: CanvasPane(stats: stats)),
+      home: home ?? Scaffold(body: CanvasPane(stats: stats)),
     );
   }
 }

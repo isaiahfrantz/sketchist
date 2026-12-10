@@ -11,6 +11,7 @@ import 'dart:ffi' as ffi;
 
 import 'frb_generated.dart';
 import 'lib.dart';
+import 'library.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
@@ -30,10 +31,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String dco_decode_String(dynamic raw);
 
   @protected
+  BookMetaDto dco_decode_book_meta_dto(dynamic raw);
+
+  @protected
   bool dco_decode_bool(dynamic raw);
 
   @protected
   BorderStyleDto dco_decode_border_style_dto(dynamic raw);
+
+  @protected
+  BookMetaDto dco_decode_box_autoadd_book_meta_dto(dynamic raw);
 
   @protected
   bool dco_decode_box_autoadd_bool(dynamic raw);
@@ -105,6 +112,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LabStats dco_decode_lab_stats(dynamic raw);
 
   @protected
+  List<BookMetaDto> dco_decode_list_book_meta_dto(dynamic raw);
+
+  @protected
   List<CellShapeDto> dco_decode_list_cell_shape_dto(dynamic raw);
 
   @protected
@@ -139,6 +149,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<TemplateDto> dco_decode_list_template_dto(dynamic raw);
+
+  @protected
+  BookMetaDto? dco_decode_opt_box_autoadd_book_meta_dto(dynamic raw);
 
   @protected
   bool? dco_decode_opt_box_autoadd_bool(dynamic raw);
@@ -219,10 +232,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String sse_decode_String(SseDeserializer deserializer);
 
   @protected
+  BookMetaDto sse_decode_book_meta_dto(SseDeserializer deserializer);
+
+  @protected
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
   BorderStyleDto sse_decode_border_style_dto(SseDeserializer deserializer);
+
+  @protected
+  BookMetaDto sse_decode_box_autoadd_book_meta_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   bool sse_decode_box_autoadd_bool(SseDeserializer deserializer);
@@ -304,6 +325,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LabStats sse_decode_lab_stats(SseDeserializer deserializer);
 
   @protected
+  List<BookMetaDto> sse_decode_list_book_meta_dto(SseDeserializer deserializer);
+
+  @protected
   List<CellShapeDto> sse_decode_list_cell_shape_dto(
     SseDeserializer deserializer,
   );
@@ -342,6 +366,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<TemplateDto> sse_decode_list_template_dto(SseDeserializer deserializer);
+
+  @protected
+  BookMetaDto? sse_decode_opt_box_autoadd_book_meta_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   bool? sse_decode_opt_box_autoadd_bool(SseDeserializer deserializer);
@@ -428,11 +457,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_String(String self, SseSerializer serializer);
 
   @protected
+  void sse_encode_book_meta_dto(BookMetaDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
   void sse_encode_border_style_dto(
     BorderStyleDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_book_meta_dto(
+    BookMetaDto self,
     SseSerializer serializer,
   );
 
@@ -527,6 +565,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_lab_stats(LabStats self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_book_meta_dto(
+    List<BookMetaDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_cell_shape_dto(
     List<CellShapeDto> self,
     SseSerializer serializer,
@@ -586,6 +630,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_template_dto(
     List<TemplateDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_book_meta_dto(
+    BookMetaDto? self,
     SseSerializer serializer,
   );
 

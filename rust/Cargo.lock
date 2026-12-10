@@ -411,6 +411,8 @@ dependencies = [
  "flutter_rust_bridge",
  "gpen-core",
  "gpen-format",
+ "gpen-storage",
+ "serde_json",
 ]
 
 [[package]]
