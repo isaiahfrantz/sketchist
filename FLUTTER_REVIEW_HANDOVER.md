@@ -1,353 +1,247 @@
-# GutterPen — Flutter + Rust Refactor Review & Remediation Handover
+# GutterPen — Flutter + Rust Review & Remediation Handover (Round 2)
 
-**Reviewed branch / commit:** `flutter` @ `7ec917f` (`M7: decision-log entries...`)  
+**Reviewed branch / commits:** `flutter` @ `9dc1d42` (auditing Phases A–H: `7ec917f..9dc1d42`, 10 commits)  
 **Review date:** 2026-12-10  
-**Scope:** Full audit of the refactored Rust workspace (`rust/gpen-{core,format,export,storage,ffi}`) and Flutter application (`flutter/lib`, `flutter/test`, platform runners) for correctness bugs, FFI/rendering defects, UI/UX issues, and parity gaps against `SPEC.md`, `ARCHITECTURE_PLAN.md`, and `DESIGN.md` (§1–§6.38i).
+**Focus:** **Security, Performance, and Correctness** audit of the Phases A–H changes across `rust/gpen-{core,format,export,storage,ffi}` and `flutter/lib`, plus remaining integration/UI parity items.
 
 ---
 
-## 1. Executive Summary & Reality Check
+## 1. Gate Verification & Executive Summary
 
-### What Works Well
-* **Rust algorithmic ports in `gpen-core` are clean and well-tested in isolation:** `104` unit tests pass in `0.02s` (release), covering bit-identical `blend_pixel` math, JS-exact `hash01` float64 rounding, all 8 dab renderers, scanline `flood_fill`, cell geometry (`offset_polygon`, `rotate_cell_view`, `build_repeat_cell`), `SelMask` bounded gap-bridging BFS + `grow_mask` shift clipping, and balloon/tail/lettering wrap math.
-* **Static analysis & mocked test gates are green:**
-  * `cargo test --workspace` / `cargo test --release --workspace`: **124 passed** (`gpen-core` 104, `gpen-ffi` 10, `gpen-storage` 9, `gpen-format` 1, `gpen-export` 0).
-  * `cargo clippy --workspace --all-targets -- -D warnings`: **0 warnings**.
-  * `flutter analyze`: **0 issues** (note: `deprecated_member_use: ignore` is globally suppressed in `flutter/analysis_options.yaml`).
-  * `flutter test`: **32 passed** (all against fake Dart backends; **0 tests load the real Rust library**).
+### Live Gate Results at `9dc1d42`
+| Gate | Result | Notes |
+|---|---|---|
+| `cargo test --workspace` (debug) | ✅ **139 passed** | `gpen-core` 108, `gpen-ffi` 17, `gpen-storage` 11, `gpen-format` 3, `gpen-export` 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | ✅ **0 warnings** | Clean |
+| `cargo test --release --workspace` (default parallel) | ❌ **FAILED** | `stroke::tests::stroke_frame_budget_under_8ms` failed at **`9.36 ms (> 8.00 ms)`** due to global `Mutex` contention in `surface.rs` + double 256 KB buffer clone/premultiply inside the lock (passes only under `--test-threads=1`) |
+| `flutter analyze` | ✅ **0 issues** | (`deprecated_member_use: ignore` still active in `analysis_options.yaml`) |
+| `flutter test` | ✅ **36 passed** | 100% fake Dart backends; **0 tests load `libgpen_ffi`**, and real desktop launch still fails to locate `libgpen_ffi.so` (`CORR-NEW-04`) |
 
-### Critical Reality Check
-Despite commit messages labeled `M1` through `M7`, **the refactored Flutter application cannot currently run, draw, edit, save, or export**:
-1. **Immediate runtime crash on launch / first touch (`BUG-FFI-01`):** `gpen-ffi` is not configured as a `cdylib`/`staticlib` in `Cargo.toml`, is not compiled or bundled into any Flutter platform runner (`linux/`, `android/`, `ios/`, `macos/`, `windows/`), and `RustLib.init()` is never called in `flutter/lib/main.dart`. Touching or moving the mouse over the window crashes immediately with an uninitialized `RustLib` `StateError`.
-2. **`main.dart` is still the M1 blank sheet (`BUG-UI-01`):** `GutterPenApp` only mounts the M1 `CanvasPane` (an empty `1600×2200` off-white rectangle + `lab hz` text). None of `RasterPane`, `StrokeController`, `CellPane`, `CellEditView`, `AntsPainter`, or any toolbars/bookshelf/modals are mounted anywhere in the app.
-3. **Broken live-drawing & undo plumbing in the unmounted modules (`BUG-FFI-02`, `BUG-RASTER-01`, `BUG-RUST-01`, `BUG-RUST-03a`):** Even if `StrokeController` and `RasterPane` were mounted today:
-   * Every new stroke destroys the previous stroke's `TileGrid` and opens a blank one (`stroke_open` / `stroke_close`).
-   * `FfiTileImages` caches the first decoded `ui.Image` per `"tx,ty"` forever and never invalidates dirty tiles, freezing each tile after its very first dab.
-   * `Stabilizer` is recreated from scratch on every `stroke_push` pointer event, disabling smoothing on 1-sample pointer moves.
-   * `TileGrid::restore_tiles` **panics** whenever undoing a stroke that touched an unallocated tile (`0`-byte slice copied into a `262,144`-byte tile).
-4. **Major M4–M7 subsystems were skipped or left as stubs:** `gpen-export` is a 2-line comment stub; `gpen-format` has 1 function (`encode_tile_png`, no decode, no `.gpen`, no `.gtoolkit`, no `bounded_unzip`); `gpen-storage` has no `LocalFsStore`, no `PagePersistence::load`, and no remote connectors; `gpen-core` has no Undo/Redo history or document state; and ~95% of GutterPen's comic authoring UI/UX chrome is not yet built in Flutter.
-
-> **Do NOT archive or delete the TypeScript app (`apps/`, `packages/`, `e2e/`)** until all P0/P1 bugs below are fixed and the P2 parity checklist passes real native integration tests.
+### Round-1 Remediation Scorecard (Phases A–H)
+Phases A–H genuinely resolved several core Round-1 bugs:
+* ✅ **Fixed cleanly:** `BUG-RUST-01` (per-session `Stabilizer`), `BUG-RUST-03a` (`restore_tiles` unallocated `None` reset), `BUG-RUST-03b..e` (`rotate_mask`, `chunks_exact`, `<2`-pt shapes, `<3`-pt polygons, `cell_clip_mask` cap), `BUG-RUST-04` (`0.001` alpha threshold + signed 16-bit edge unpack), `UX-01.1/1.2` (rotation-aware `zoomAt`, focal-pinned `rotateAt`, `screenToPage`/`pageToScreen`), `UX-02.3/2.4` (`ValueNotifier` lab HUD + µs timestamps), `UX-04` (top-aligned width fit + resize guard).
+* ⚠️ **Fixed with serious new bugs/regressions introduced:**
+  * `LocalFsStore` (`BUG-STORAGE-01`) introduced **arbitrary filesystem read/write/delete path traversal & symlink recursion (`SEC-NEW-01`)**, and `PagePersistence::mark_dirty` inverted snapshot dedupe so **only the first dab in an autosave window is saved to disk while subsequent edits are silently lost (`CORR-NEW-01`)**.
+  * `FfiTileImages` (`BUG-RASTER-01`) calls `_disposeRetired()` **synchronously right after `notifyListeners()`**, causing **use-after-dispose of `ui.Image` handles on Flutter's GPU raster thread (`CORR-NEW-02`)**, while `drain_dirty` **clones every 256 KB tile twice** (`PERF-NEW-02`).
+  * Unified `surface.rs` (`BUG-FFI-02`) put **all surfaces behind a single global `Mutex`** (`PERF-NEW-01`, breaking the release `<8 ms` gate), and **forgot to drain/return `DirtyTile`s from all 8 pixel-mutating `sel_*` endpoints (`CORR-NEW-03`)**.
+  * `ToolConfigDto`, `SelMaskDto`, `surface_open`, `grow_mask`, and `stretch_mask` lack `NaN`/`Infinity`/overflow guards, permitting **4-billion-iteration CPU freezes and multi-GB OOM aborts over FFI (`SEC-NEW-02`)**.
 
 ---
 
-## 2. P0 — Showstopper Runtime, FFI & Data-Loss Bugs
+## 2. Security Issues That Must Be Fixed (`SEC-NEW-*`)
 
-### `BUG-FFI-01` — Native Rust FFI library is never built, never bundled, and never initialized
+### `SEC-NEW-01` (CRITICAL) — Path Traversal, Symlink Cycle/Escape, and `.tmp` Clobber in `LocalFsStore` & Stores
+* **File:** `rust/gpen-storage/src/lib.rs:80-150, 197-199, 309-324, 352-367, 385-423, 481`
+* **Vulnerabilities:**
+  1. **Arbitrary file read/write/delete via `Path::join` (`lib.rs:93-95`):**
+     `fn path_for(&self, rel: &str) -> PathBuf { self.root.join(rel) }`
+     In Rust's `std::path::Path::join`, if `rel` starts with `/` (or a Windows drive/UNC prefix), **`self.root.join(rel)` completely replaces `self.root`**! And if `rel` contains `..` (e.g., an imported book/template/stamp/doc with `id = "../../.ssh/authorized_keys"` formatted into `format!("books/{id}/book.json")` or `format!("stamps/{id}.png")`), `read`, `write` (which runs `create_dir_all`!), and `remove` escape `self.root` and read/overwrite/delete arbitrary host files.
+  2. **Symlink infinite recursion & directory escape in `LocalFsStore::walk` (`lib.rs:97-107`):**
+     `p.is_dir()` follows symlinks (`std::fs::metadata`). Any symlink inside `root` pointing to `..` or `/` causes unbounded recursion (stack-overflow crash) or leaks external file listings.
+  3. **Fixed `.tmp` race, outside-root temp file on empty `rel`, and `.tmp` leakage into `list()` (`lib.rs:121-128, 135`):**
+     * If `path` is `""` or `"."`, `dest` equals `self.root`, so `dest.with_file_name("<root>.tmp")` writes **outside** `self.root` into `self.root.parent()` and attempts `rename` over `self.root`.
+     * Using a constant `<name>.tmp` races when two saves target the same key, and leftover `.tmp` files after a crash are returned as real entries by `LocalFsStore::list()`.
+* **Required Fix:**
+  * Implement `fn safe_path(&self, rel: &str) -> Result<PathBuf, String>`: reject empty strings, NUL bytes, leading `/` or `\`, and any `Path::new(rel).components()` that is not `Component::Normal(_)` (reject `ParentDir`, `RootDir`, `Prefix`, `CurDir`), and reject filenames ending in `.tmp` (or `.gpen-tmp-*`).
+  * Validate all `id`, `doc_id`, and `tile_key` identifiers in `LibraryStore`, `TemplateStore`, `CellTemplateStore`, `StampStore`, and `PagePersistence` (non-empty, ASCII `[A-Za-z0-9_.,-]`, not `.` or `..`).
+  * In `LocalFsStore::walk`, inspect `e.file_type()` (does **not** follow symlinks): skip symlinks (`ft.is_symlink()`) and skip temp files (`name.contains(".gpen-tmp-")`).
+  * Generate unique temp names (`<file>.gpen-tmp-<pid>-<atomic_seq>`) and `let _ = std::fs::remove_file(&tmp);` if `rename` fails.
+
+---
+
+### `SEC-NEW-02` (HIGH) — Integer Overflows, OOM Aborts & 4-Billion-Loop CPU Freeze Across FFI
 * **Files:**
-  * `rust/gpen-ffi/Cargo.toml:1-13`
-  * `flutter/lib/main.dart:11`
-  * `flutter/lib/bridge/frb_generated.dart:76-82`
-  * `flutter/linux/CMakeLists.txt`, `flutter/android/build.gradle.kts`, `flutter/macos/`, `flutter/ios/`, `flutter/windows/CMakeLists.txt`
-* **Problem:**
-  1. `rust/gpen-ffi/Cargo.toml` omits `[lib] crate-type = ["cdylib", "staticlib", "rlib"]`. Cargo only builds a Rust `.rlib` — no `libgpen_ffi.so`, `.dylib`, `.dll`, or `.a` is ever emitted.
-  2. `frb_generated.dart:79` looks for `ioDirectory: '../rust/gpen-ffi/target/release/'`, which is wrong even in local dev (Cargo workspaces output to `../rust/target/release/`) and nonexistent inside packaged desktop/mobile app bundles.
-  3. None of the 5 Flutter platform runners invoke Cargo / Cargokit to build and bundle `gpen_ffi`.
-  4. `main()` (`flutter/lib/main.dart:11`) runs `runApp(const GutterPenApp())` without calling `WidgetsFlutterBinding.ensureInitialized(); await RustLib.init();`. The first pointer event triggers `FfiStatsBackend.tick` → `labTick` → unhandled `StateError`.
-* **Recommendation:**
-  * Add `[lib] crate-type = ["cdylib", "staticlib", "rlib"]` to `rust/gpen-ffi/Cargo.toml`.
-  * Integrate **Cargokit** (the official `flutter_rust_bridge` v2 build hook across Linux CMake, Android Gradle, Windows CMake, and Apple Xcode/CocoaPods) or Dart `hook/build.dart` native assets so `flutter run` and `flutter build` automatically compile and bundle `libgpen_ffi`.
-  * Call `WidgetsFlutterBinding.ensureInitialized(); await RustLib.init();` in `async main()`.
-  * Add at least one Flutter integration test (`flutter/integration_test/`) that loads the real compiled `libgpen_ffi` rather than fake Dart mocks.
+  * `rust/gpen-ffi/src/stroke.rs:56-73`
+  * `rust/gpen-ffi/src/selection.rs:40-45, 66-71`
+  * `rust/gpen-core/src/selection.rs:265-274, 585-595`
+  * `rust/gpen-ffi/src/surface.rs:32-39`
+* **Vulnerabilities:**
+  1. **`NaN` / huge `ToolConfigDto` locks up the entire app (`stroke.rs:56-73`):**
+     `apply_config` copies raw `f64` `size`, `spacing`, `smoothing`, and `jitter` into `ToolSpec` without `.is_finite()` or range bounds.
+     * If `size = 1e9` (or `NaN`), `stamp_dab` computes `y0 = i32::MIN`, `y1 = i32::MAX` and enters a **4-billion-row loop while holding the surface `Mutex`**, freezing the process.
+     * If `spacing = f64::NAN`, `self.spacing < 1.0` in `ToolSpec::spacing_for` (`tool.rs:78`) evaluates to `false` and returns `NaN`.
+     * *Fix:* Require `.is_finite()` on all `ToolConfigDto` floats and clamp: `size` ∈ `[0.5, 500.0]`, `spacing` ∈ `[0.02, 1000.0]`, `smoothing` ∈ `[0.0, 0.95]`, `jitter` ∈ `[0.0, 1.0]`, and `FloodFillDto.tolerance` ∈ `[0.0, 255.0]`.
+  2. **`NaN` / `Infinity` / huge scale in `stretch_mask` and `grow_mask` causes instant OOM abort (`gpen-core/src/selection.rs:266, 586`):**
+     * In `stretch_mask`: `if fx <= 0.0 || fy <= 0.0` evaluates to **`false` for `NaN`** and allows `fx = 1e15` / `INFINITY`, turning `nw = (w as f64 * fx).round() as usize` into `usize::MAX` and panicking/aborting on `vec![0u8; nw * nh]`.
+     * In `grow_mask`: `r = 1e12` or `INFINITY` saturates `pad` and overflows `m.w + 2 * pad`.
+     * *Fix:* Guard `!fx.is_finite() || !fy.is_finite() || fx <= 0.0 || fy <= 0.0` and cap `nw, nh <= MAX_SURFACE_DIM` (`8192`) with `checked_mul`; cap `grow_mask` `r` to `0.0..=512.0` (`!r.is_finite() || r <= 0.0`).
+  3. **Unchecked `w * h` / `w * h * 4` in `from_dto` and `clip_from_dto` (`gpen-ffi/src/selection.rs:43, 69`):**
+     `w * h * 4` overflows 32-bit `usize` (32-bit Android / WASM), bypassing `d.data.len() != w * h * 4`. Use `w.checked_mul(h)` (and `.and_then(|px| px.checked_mul(4))`) plus `w <= MAX_SURFACE_DIM && h <= MAX_SURFACE_DIM`.
+  4. **Unbounded `surface_open(width, height)` & handle wraparound (`gpen-ffi/src/surface.rs:32-39`):**
+     `width = 0` or `width = u32::MAX` either creates a 0-sized grid or aborts allocating `flat: vec![None; cols * rows]`, and `reg.next += 1` has no `checked_add` / non-zero wrap guard (`0` is the error sentinel!). Cap `1 <= width, height <= 8192`.
 
 ---
 
-### `BUG-FFI-02` — Ephemeral per-stroke `TileGrid` wipes prior strokes + split-brain FFI registries
-* **Files:**
-  * `rust/gpen-ffi/src/stroke.rs:36-84, 171-175`
-  * `rust/gpen-ffi/src/selection.rs:33-46`
-  * `flutter/lib/raster.dart:131-168`
-* **Problem:**
-  1. `stroke_open` allocates a **fresh empty `TileGrid`** per stroke (`stroke.rs:78`), and `stroke_close` **drops that `TileGrid`** (`stroke.rs:174`).
-  2. `StrokeController.begin()` (`raster.dart:136-140`) calls `await end()` (destroying the prior stroke's `TileGrid`) and opens a brand-new session. Consequently:
-     * Every stroke draws onto an empty page — Stroke 2 cannot see Stroke 1's pixels.
-     * `core.eraser`, `core.smudge`, and `core.fill` can never erase, smudge, or flood-fill existing ink.
-     * Any stroke touching a tile previously painted by an earlier stroke overwrites that tile without the earlier stroke's pixels.
-  3. `selection.rs` owns a **second, completely disconnected** `static REG` (`pages: HashMap<u32, TileGrid>`). Magic wand selection, copy/cut/paste, and selection transforms cannot operate on surfaces drawn via `stroke.rs`, and neither registry talks to `gpen-storage` (`BookFile` / `PagePersistence`).
-* **Recommendation:**
-  * Replace the disconnected `stroke.rs` and `selection.rs` static maps with **one unified `DocRegistry` / `SurfaceRegistry` in `gpen-ffi`** (matching `ARCHITECTURE_PLAN.md` §4):
-    * Open surfaces (`page_doc_id` and `cell_doc_id`) own a persistent `Surface { grid: TileGrid, history: History, persistence: PagePersistence }` with an LRU memory cap (`PERF-03`).
-    * `stroke_begin(surface_id, tool_dto)` attaches an active stroke (`Stabilizer` + `IncrementalDabber` + `grid.begin_batch()`) to the **existing** surface `TileGrid`; `stroke_end(surface_id)` commits the batch before-images to `History` and queues dirty-tile snapshots to `PagePersistence`.
-    * `sel_flood`, `sel_erase`, `sel_flip`, etc., operate on that exact same `surface_id`, wrapped in `grid.begin_batch()` / `History` so selection edits are undoable (`BUG-09` parity) and return dirty tiles to Flutter.
+### `SEC-NEW-03` (MEDIUM) — Unbounded PNG Input Length, Overly Permissive Tile `MAX_DIM`, and Silent `(0,0)` Key Fallback
+* **Files:** `rust/gpen-format/src/lib.rs:63-89`, `rust/gpen-storage/src/lib.rs:501-508`, `rust/gpen-core/src/raster/mod.rs:85-90`
+* **Problems:**
+  1. `decode_tile_png(png, max_dim)` does not cap `png.len()` before parsing ancillary chunks (a 500 MB file with valid `256×256` `IHDR` + giant `zTXt` chunks is parsed in full). Reject `png.len() > 16 * 1024 * 1024` upfront.
+  2. `PagePersistence::load` (`gpen-storage/src/lib.rs:501`) passes `MAX_DIM` (`4096`, allowing 64 MB per tile) instead of `grid.tile_size` (`256`, 256 KB) and does not check `(w, h) == (grid.tile_size, grid.tile_size)`.
+  3. `TileGrid::tile_index(key)` uses `.unwrap_or(0)` on parse failures (`raster/mod.rs:87-88`), so any unexpected `.png` filename under `tiles/` silently overwrites tile `(0, 0)`! Add `TileGrid::parse_tile_index(key) -> Option<(usize, usize)>` requiring exact `"<tx>,<ty>"` with no extra characters.
 
 ---
 
-### `BUG-RASTER-01` — `FfiTileImages` never invalidates dirty tiles after the first dab + double-FFI PNG overhead
-* **Files:**
-  * `flutter/lib/raster.dart:68-115, 143-161`
-  * `rust/gpen-ffi/src/stroke.rs:133-145, 158-168`
-* **Problem:**
-  1. **Frozen tiles bug:** In `FfiTileImages.image(key)` (`raster.dart:85-87`):
-     ```dart
-     final hit = _loaded[key];
-     if (hit != null) return Future.value(hit);
+## 3. Performance Issues That Must Be Fixed (`PERF-NEW-*`)
+
+### `PERF-NEW-01` (HIGH) — Single Global Surface `Mutex` Breaks the `<8 ms` Release Frame-Budget Gate
+* **File:** `rust/gpen-ffi/src/surface.rs:12-29, 51-61`
+* **Problem:** Every surface in the process lives inside one `Mutex<Registry>` (`HashMap<u32, TileGrid>`). Any long operation on one surface (a 60-sample brush batch, `surface_flood_fill`, `sel_flood` gap-bridging BFS, or `PagePersistence` snapshot) blocks all threads touching *any other surface*. In `cargo test --release --workspace`, parallel surface tests serialized on this lock and pushed `stroke_frame_budget_under_8ms` to **`9.36 ms (> 8.00 ms)`** (FAIL).
+* **Required Fix:**
+  * Change `Registry.surfaces` to `HashMap<u32, Arc<Mutex<TileGrid>>>` guarded by an outer `RwLock<Registry>` (or `Mutex` held *only* to clone the `Arc` and immediately dropped before locking the individual surface!).
+  * That reduces global lock hold time from **milliseconds** to **~20 nanoseconds**, allowing concurrent strokes, background thumbnailing, selection, and tests on distinct surfaces with zero cross-surface contention.
+
+---
+
+### `PERF-NEW-02` (HIGH) — Double 256 KB Heap Allocation, String-Key Round-Trip & Unoptimized Premultiply in `drain_dirty`
+* **Files:** `rust/gpen-ffi/src/stroke.rs:271-292` and `rust/gpen-core/src/raster/mod.rs:197-210, 281-291`
+* **Problems on the 120 Hz live-stroke hot path:**
+  1. **Double 256 KB allocation per dirty tile (`stroke.rs:276-277`):**
+     ```rust
+     let straight = grid.tile_bytes(tx, ty); // allocates + copies 262,144 bytes
+     let mut data = straight.clone();        // allocates + copies ANOTHER 262,144 bytes!
      ```
-     When `StrokeController.feed` receives dirty tiles on sample #1, `imgs.image('0,0')` caches the `ui.Image` in `_loaded['0,0']`. On samples #2..#500 of the stroke, `imgs.image('0,0')` immediately returns the stale sample-#1 `ui.Image`! The user sees a single initial dot per tile and nothing else as they draw.
-  2. **GPU texture leak on replacement:** When updating `_loaded[key]` with a newly decoded `ui.Image`, the previous `ui.Image` must be disposed (on the next frame after paint) instead of leaked.
-  3. **Unnecessary double-FFI + PNG encode/decode per frame:**
-     * `stroke_push` already copies `256 × 256 × 4 = 262,144` raw RGBA bytes per dirty tile across FFI in `DirtyTile.data`.
-     * `FfiTileImages` ignores `DirtyTile.data`, makes a *second* FFI call `stroke_tile_png`, compresses RGBA to PNG in Rust, copies it to Dart, and runs `ui.instantiateImageCodecFromBuffer` PNG decompression on every frame.
-     * Note: The comment in `DESIGN.md:956` and `gpen-format/src/lib.rs:4` (*"`dart:ui` has no raw-RGBA ctor"*) is incorrect — Flutter's `dart:ui` provides **`ui.decodeImageFromPixels(Uint8List pixels, int width, int height, ui.PixelFormat.rgba8888, void Function(ui.Image) callback)`**.
-* **Recommendation:**
-  * Add `Future<void> uploadDirty(List<DirtyTile> dirty, int tileSize)` to `TileImages` that decodes `DirtyTile.data` directly via `ui.decodeImageFromPixels(..., ui.PixelFormat.rgba8888, ...)`, swaps `_loaded[key]`, disposes the superseded `ui.Image`, and triggers a `ChangeNotifier` / `Listenable` passed as `CustomPainter(repaint: tileImages)` so `RasterPainter` repaints strictly on demand without rebuilding widget trees!
-  * Keep `encode_tile_png` strictly for background disk persistence (`PagePersistence`), never on the 120 Hz live-stroke display path.
+     `straight` is immediately dropped! On a brush touching 4 tiles at 120 Hz, that wastes **~125 MB/s** of pure throwaway allocations.
+  2. **Heap `String` round-trip (`stroke.rs:272-275`):** `grid.take_dirty()` allocates `"tx,ty"` `String`s only for `drain_dirty` to parse them right back via `TileGrid::tile_index(&k)`.
+  3. **Unbranched per-pixel integer division + `-1` LSB darkening bias (`stroke.rs:279-284`):**
+     Running `3` multiplies and `3` `/ 255` divides across all `65,536` pixels per tile wastes work on `a == 0` (transparent paper, ~70–95% of pixels) and `a == 255` (solid ink), while truncating `c * a / 255` instead of rounded `(c * a + 127) / 255` darkens every anti-aliased edge and semi-transparent wash by up to 1 LSB.
+* **Required Fix:**
+  * Add `pub fn take_dirty_coords(&mut self) -> Vec<(usize, usize)>` and `pub fn tile_bytes_premultiplied(&self, tx: usize, ty: usize) -> Vec<u8>` directly on `TileGrid`:
+    * Allocate **one** `vec![0u8; n * n * 4]`. If `self.tile_slice(tx, ty)` is `None`, return it immediately (already zeroed!).
+    * Otherwise iterate 4-byte chunks: if `a == 0` leave `[0,0,0,0]`; if `a == 255` copy `[r,g,b,255]`; else write `[((r*a + 127)/255), ((g*a + 127)/255), ((b*a + 127)/255), a]`.
 
 ---
 
-### `BUG-RUST-03a` — `TileGrid::restore_tiles` panics when undoing any stroke on a previously unallocated tile
-* **File:** `rust/gpen-core/src/raster/mod.rs:131-137, 159-165, 244-257`
-* **Problem:**
-  * When `begin_batch()` is active and `set_pixel` or `blend_pixel` touches an unallocated tile (`self.flat[i].is_none()`), it records `let src = self.flat[i].clone().unwrap_or_default();` — an **empty `Vec<u8>` (`len == 0`)**.
-  * When `restore_tiles(&before)` runs to undo that stroke, it calls:
-    ```rust
-    let t = self.get_tile_mut(tx, ty); // allocates 256*256*4 = 262,144 bytes
-    t.copy_from_slice(data);           // PANICS: source slice length (0) != 262144!
-    ```
-  * The existing unit test (`raster/tests.rs:101-113`) missed this only because line 101 wrote a pixel to `(10, 10)` *before* calling `g.begin_batch()`.
-* **Recommendation:**
-  * In `TileGrid::restore_tiles`, when `data.is_empty()`, set `self.flat[i] = None;` (returning the tile to its unallocated zero-memory transparent state) and call `self.mark_dirty(i);`! Add a unit test covering `begin_batch()` on a fresh empty `TileGrid` → `set_pixel` → `end_batch()` → `restore_tiles()`.
-
----
-
-## 3. P1 — Rust Engine, FFI Boundary & Storage Bugs
-
-### `BUG-RUST-01` — Streamline `Stabilizer` resets on every `stroke_push` batch (0% smoothing on live input)
-* **File:** `rust/gpen-ffi/src/stroke.rs:36-40, 111` and `rust/gpen-core/src/input.rs:154-161`
-* **Problem:** `stroke_push` calls `s.spec.stabilize(&mut pts)`, which creates a brand-new `Stabilizer::new(self.smoothing)` on every call. `Stabilizer::apply` always passes its first point through unchanged (`if !self.started { return (x, y); }`). Since live pointer move events typically deliver 1 sample per frame (or 2–4 coalesced samples), recreating `Stabilizer` per event disables streamline smoothing and causes live drawing to diverge from full-stroke redo replay!
-* **Recommendation:** Store `stabilizer: Stabilizer` inside the stroke `Session` struct (initialized once at `stroke_begin` with `spec.smoothing`), and run `(p.x, p.y) = s.stabilizer.apply(p.x, p.y)` incrementally per sample.
-
----
-
-### `BUG-RUST-02` — `core.fill`, `core.stamp`, `core.magic`, tool overrides, and stylus metadata are broken/dropped in `stroke.rs`
-* **Files:** `rust/gpen-ffi/src/stroke.rs:20-25, 61-130` and `rust/gpen-core/src/raster/tool.rs:166-181, 250-297`
+### `PERF-NEW-03` (HIGH) — Flutter Tile Upload Serialization, Duplicate `TileCache`, & Per-Frame `RasterPainter` Allocations
+* **Files:** `flutter/lib/raster.dart:50-65, 93-126, 174-190` and `flutter/lib/raster_pane.dart:14-48`
 * **Problems:**
-  1. **`core.fill` is a total no-op over FFI:** `stroke_push` never branches on `DabRenderer::Fill` to call `fill_at(...)` (nor clips to the cell under the seed per `DESIGN.md` *"cell-bound fill"*). Because `core.fill` has `base_size: 0.0`, `stamp_dab` exits early at `radius <= 0.0`.
-  2. **`core.magic` paints black ink if opened as a stroke:** `core.magic` has `DabRenderer::Solid, base_size: 8.0`. `stroke_open` / `stroke_push` should reject or no-op non-painting tools.
-  3. **`core.stamp` never receives a `StampMask`:** `stroke.rs:125` hardcodes `None` for `stamp_mask`, so user stamps and `.gtoolkit` pack stamps can never render over FFI.
-  4. **No per-tool overrides:** `spec_for(&tool_id)` clones immutable `CORE_PACK` defaults; user settings for brush size, RGB color, spacing, smoothing, texture grain, ribbon flatness, spray density, or fill tolerance cannot be passed across FFI.
-  5. **`SampleDto` strips stylus metadata:** `SampleDto` only has `{x, y, t, pressure}` and hardcodes `PointerType::Pen`, `buttons: 0`, `tilt_x: 0, tilt_y: 0`, `altitude_angle: None, azimuth_angle: None` (`stroke.rs:100-107`). Finger/mouse velocity taper vs. pen pressure sentinel (`0.5`), barrel/eraser buttons, and tilt dynamics are lost.
-* **Recommendation:**
-  * Accept a full `ToolConfigDto` (base tool id + active color, size, spacing, smoothing, renderer-specific params, optional `stamp_id`) and a richer `SampleDto` (`pointer_kind`, `buttons`, `tilt_x`, `tilt_y`, `altitude`, `azimuth`).
-  * Add a dedicated `surface_flood_fill(surface_id, x, y, color, tolerance, contiguous, clip_cell_id)` FFI endpoint (auto-recording undo in `History`).
+  1. **Sequential `await _decode` in loop (`raster.dart:102-105`):** When 4 tiles are dirtied in one frame, `for (final t in dirty) { final img = await _decode(...); }` waits for 4 sequential engine callbacks instead of decoding all dirty tiles in parallel with `Future.wait`.
+  2. **Overlapping `feed()` race:** Real `Listener(onPointerMove: ...)` callbacks are synchronous and cannot be awaited by Flutter's input dispatcher; without an in-controller async queue or per-tile monotonic generation number, two overlapping `uploadDirty` calls can finish out of order and overwrite a newer tile `ui.Image` with an older one.
+  3. **Redundant 256 KB `TileCache` retention (`raster.dart:50-65, 179`):** `StrokeController` stores every `DirtyTile.data` (`262 KB` each) in `TileCache._tiles` for the entire stroke even when `FfiTileImages` has already uploaded it to a GPU texture — doubling Dart heap usage during long strokes.
+  4. **Per-frame allocations in `RasterPane` & `RasterPainter` (`raster.dart:94`, `raster_pane.dart:18-45`):**
+     * `FfiTileImages.loaded` wraps `_loaded` in a new `Map.unmodifiable(_loaded)` on every paint.
+     * `RasterPainter.paint` splits `"tx,ty"` strings, calls `double.parse`, and allocates a new `Paint()` inside the tile loop on every frame.
+     * `RasterPane` wraps `CustomPaint` in a `ListenableBuilder` (rebuilding widgets and reallocating `RasterPainter` on every dirty upload) because of a mistaken comment *"CustomPaint has no repaint param"* — **`CustomPainter` itself accepts `super(repaint: tiles.notifier)`**, which triggers render-object-only repaints with **zero widget rebuilds**!
+* **Required Fix:**
+  * Key tiles in `FfiTileImages` by integer `(ty << 16) | tx` (or a `(int tx, int ty)` Dart record), expose an iterable/view without `Map.unmodifiable` cloning on paint, decode dirty batches concurrently with `Future.wait` behind a serialized upload queue, hoist `static final Paint _paint = Paint();`, and pass `super(repaint: tiles.notifier)` to `RasterPainter`.
 
 ---
 
-### `BUG-RUST-03b..g` — Unchecked panics across FFI & geometry edge cases
-Rust panics unwinding across or aborting FFI threads will crash the entire Flutter app. Audit found six panic sites:
-1. **`sel_rotate` (`rust/gpen-core/src/selection.rs:556`):** `assert!(deg == 90 || deg == 180 || deg == 270)` panics if any other integer crosses FFI. Return `None` (or `Result::Err`) instead.
-2. **`cell_offset_polygon` (`rust/gpen-ffi/src/cells.rs:167`):** `points.chunks(2).map(|c| Pt { x: c[0], y: c[1] })` panics with index-out-of-bounds if `points.len()` is odd! Use `points.chunks_exact(2)`.
-3. **`shape_polygon` (`rust/gpen-core/src/cells/geometry.rs:9-25`):** Directly indexes `shape.points[0]` and `shape.points[1]` for `Rect` and `Ellipse`. Return `Vec::new()` if `shape.points.len() < 2`.
-4. **`point_in_polygon` & `nearest_point_on_polygon` (`rust/gpen-core/src/cells/geometry.rs:38-41, 130-132`):** When `poly` is empty (`n == 0`, e.g., an empty `Freehand` shape or `<2`-point `Rect`), `let mut j = n - 1;` panics with `usize` underflow in debug (or OOB panic in release), and `poly[0]` in `nearest_point_on_polygon` panics! Guard `if poly.len() < 3 { return false; }` and `if poly.is_empty() { return None; }`.
-5. **`cell_clip_mask` (`rust/gpen-ffi/src/cells.rs:190-191`):** `vec![0u8; w * h * 4]` has no `checked_mul` or max-dimension guard (`maxDim` cap per `NEW-01`/`BUG-18`), risking `usize` overflow on 32-bit Android or multi-GB OOM abort.
-6. **`from_dto` / `clip_from_dto` (`rust/gpen-ffi/src/selection.rs:63-92`):** Does not validate `d.data.len() == (d.w as usize).checked_mul(d.h as usize)` (or `* 4` for `ClipDto`) before indexing `m.data[...]` in `selection.rs`.
+### `PERF-NEW-04` (MEDIUM) — GPU Draw-Call Amplification, 21 MB Wand Allocations & Full-Tree Disk Walks
+1. **`AntsPainter` issues up to 30,000 `canvas.drawRect` calls per 90 ms tick (`flutter/lib/selection.dart:139-150`):**
+   * Looping over `edges` and calling `canvas.drawRect` twice per boundary pixel generates tens of thousands of individual draw calls on complex line-art selections.
+   * *Fix:* Pre-pack halo and phase-filtered blue coordinates into two `Float32List`s and issue **2 batched `canvas.drawRawPoints(ui.PointMode.points, pts, paint..strokeWidth = size..strokeCap = StrokeCap.square)`** calls per tick.
+2. **`_SheetPainter` always repaints & `CanvasPane` calls `setState` on every pan/zoom frame (`flutter/lib/main.dart:112-120, 190`):**
+   * Make `CanvasViewport` extend `ChangeNotifier`, pass `super(repaint: vp)` to `_SheetPainter`, and update `vp` in `onScaleUpdate` without calling `setState`!
+3. **`flood_select` allocates ~21 MB per magic-wand tap (`rust/gpen-core/src/selection.rs:150-151, 188`):**
+   * On a `1600×2200` page, `mask` (`3.52 MB`) + `queue` (`Vec::with_capacity(w*h/4)` = `3.52 MB`) + `dist: Vec<i32>` (`14.08 MB`) allocate `21.1 MB` on every click.
+   * *Fix:* Cap `gap <= 255` and store `dist` as `Vec<i16>` (or `u8` with `u8::MAX` as unvisited, cutting `14.1 MB` → `3.5 MB`), and start `queue` with `Vec::with_capacity(4096)`.
+4. **`LocalFsStore::list(prefix)` walks the entire library root (`rust/gpen-storage/src/lib.rs:135-149`):**
+   * Calling `store.list("docs/b1--p1/tiles/")` walks *every book, template, stamp, and tile in the entire library* and filters afterward.
+   * *Fix:* Validate `norm` via `safe_path`, then walk starting directly from `self.root.join(norm)` (handling both directory and exact-file matches per `IMP-03`).
+5. **LRU Surface Memory Cap & Session Cleanup (`rust/gpen-ffi/src/surface.rs`, `stroke.rs`):**
+   * Add an LRU cap (`PERF-03`, e.g., max 8–12 resident `TileGrid`s, flushing dirty tiles via `PagePersistence` on eviction) and purge any active `stroke.rs` sessions referencing a `surface` when `surface_close(surface)` is called.
 
 ---
 
-### `BUG-STORAGE-01` — Incomplete, write-only `PagePersistence` & swallowed I/O errors
-* **Files:** `rust/gpen-storage/src/lib.rs:148-203, 233-396` and `rust/gpen-format/src/lib.rs:6-17`
-* **Problems:**
-  1. **Write-only tiles (no `load` or PNG decoder):** `PagePersistence` writes `docs/{doc}/tiles/{key}.png`, but there is **no `PagePersistence::load`** and **no `decode_tile_png`** anywhere in `gpen-storage` or `gpen-format` (including the `NEW-01`/`BUG-18` dimension/bomb checks). Saved tiles cannot be loaded back!
-  2. **Missing queue-time tile snapshots (`DESIGN.md:889` regression):** `PagePersistence` only records `pending: Vec<String>` keys and reads `grid.tile_bytes(tx, ty)` later at `save_now()` time, instead of snapshotting tile bytes when queued so asynchronous/debounced background saves remain race-free while the artist keeps drawing.
-  3. **No `LocalFsStore`:** Only `MemoryStore` exists in `gpen-storage`. Nothing persists to disk.
-  4. **Silent error dropping:** `LibraryStore::save_book`, `TemplateStore::save`, `CellTemplateStore::save`, and `StampStore::save` ignore `store.write(...)` `Result`s via `let _ = ...` and still mutate `index.json`, risking index entries pointing to missing/corrupt files on disk-full errors.
-  5. **`encode_tile_png` panics (`gpen-format/src/lib.rs:12-14`):** Uses `.expect(...)` instead of returning `Result<Vec<u8>, FormatError>` when `size == 0` or `rgba.len() != (size * size * 4) as usize`.
+## 4. Correctness Bugs That Must Be Fixed (`CORR-NEW-*`)
+
+### `CORR-NEW-01` (CRITICAL DATA LOSS) — `PagePersistence::mark_dirty` Refuses to Update Already-Queued Tile Snapshots
+* **File:** `rust/gpen-storage/src/lib.rs:452-461, 507`
+* **Bug:**
+  ```rust
+  pub fn mark_dirty(&mut self, grid: &TileGrid, keys: &[String]) {
+      for k in keys {
+          if self.pending.iter().any(|(pk, _, _)| pk == k) {
+              continue; // <--- BUG: keeps stale first-dab snapshot!
+          }
+          ...
+  ```
+  During a debounced autosave window (or after a failed write retry), `mark_dirty` is called repeatedly for tile `"0,0"` as a stroke progresses. Because line 454 `continue`s whenever `k` is already in `self.pending`, **only the very first dab's snapshot is kept; all later dabs on that tile before `save_now()` are discarded and never written to disk!**
+  * Additionally, `PagePersistence::load` (`lib.rs:507`) calls `grid.set_tile(...)`, which marks every freshly loaded tile dirty (`raster/mod.rs:277`) so an unmodified loaded page thinks all its tiles need re-saving.
+* **Required Fix:**
+  * If `k` is already in `self.pending`, **overwrite its stored `(tile_size, bytes)` snapshot in place** with `grid.tile_bytes(tx, ty)` (matching TS `this.pending.set(k, snap)`!). Add a regression test calling `mark_dirty` → painting a second pixel on the same tile → calling `mark_dirty` again → `save_now()` → asserting **both** pixels are persisted in the saved PNG!
+  * Clear `grid.take_dirty()` (or use a `set_tile_clean` helper) at the end of `PagePersistence::load`.
 
 ---
 
-### `BUG-RUST-04` — Minor `selection.rs` precision & coordinate-packing edge cases
-* **Files:** `rust/gpen-core/src/selection.rs:52, 521, 613` and `flutter/lib/selection.dart:103-105`
-* **Problems:**
-  1. `blit_pixel` (`selection.rs:521`) and `paste_clip` (`selection.rs:613`) threshold `if a > 0.004`, which drops valid pixels with `alpha == 1` (`1 / 255.0 = 0.0039215 < 0.004`), whereas `deposit` uses `0.001` (or `src[i + 3] > 0`).
-  2. `edges_of` packs `(px & 0xffff) << 16 | (py & 0xffff)` as `u32`, and Dart `maskEdgeOffsets` unpacks unsigned `& 0xffff`. If a mask ever has negative `ox`/`oy` (or coords ≥ 65,536), `-1` unpacks in Dart as `+65535`. Either unpack signed 16-bit `(e >> 16).toSigned(16)` in Dart or return a flat `Int32List` `[x0, y0, x1, y1, ...]`.
+### `CORR-NEW-02` (CRITICAL) — Synchronous `_disposeRetired()` Causes GPU `ui.Image` Use-After-Dispose Crash
+* **File:** `flutter/lib/raster.dart:100-112`
+* **Bug:**
+  ```dart
+  final prev = _loaded[key];
+  _loaded[key] = img;
+  if (prev != null) _retired.add(prev);
+  ...
+  notifyListeners();
+  _disposeRetired(); // <--- BUG: disposes prev immediately in the same microtask!
+  ```
+  `notifyListeners()` only schedules a frame for the *next* vsync — it does **not** synchronously finish painting! Calling `_disposeRetired()` on the very next line immediately calls `prev.dispose()` while Flutter's raster thread may still be compositing the previous frame's `Picture` referencing `prev` (causing flickering black tiles or an engine `Canvas.drawImage` disposed-image assertion/crash).
+* **Required Fix:**
+  * Schedule disposal after the new frame has actually been submitted:
+    `SchedulerBinding.instance.addPostFrameCallback((_) => _disposeRetired());` (with a guard so `dispose()` on teardown flushes any pending retired images cleanly).
 
 ---
 
-## 4. P1 — Flutter Canvas, Gesture & UI/UX Issues in Current Code
-
-### `UX-01` — Broken rotated zoom, wrong rotation pivot, and missing desktop/coordinate transforms in `CanvasViewport`
-* **Files:** `flutter/lib/viewport.dart:24-48` and `flutter/lib/main.dart:81-88, 132-134`
-* **Problems:**
-  1. **Pinch-zoom jumps wildly whenever `vp.rotation != 0`:** `_SheetPainter` applies `translate(offsetX, offsetY) → rotate(rotation) → scale(scale)`, meaning screen-to-page is $P = \frac{1}{s} R(-\theta)(S - T)$. However, `CanvasViewport.zoomAt` computes `px = (cx - offsetX) / scale` — ignoring `rotation` completely! Any zoom while the canvas is rotated teleports the page away from the pinch focal point.
-  2. **Two-finger rotation pivots around page `(0,0)` instead of the fingers' focal center:** `vp.rotateBy(s.rotation - _lastRot)` increments `rotation` without adjusting `(offsetX, offsetY)` around `s.localFocalPoint`, swinging the canvas out of the viewport when twisting fingers near the center or bottom-right.
-  3. **No `screenToPage` / `pageToScreen` methods:** There is no inverse transform helper to convert `PointerEvent.localPosition` into page coordinates `(0..1600, 0..2200)` for drawing, hit-testing cells/balloons, or magic-wand selection.
-  4. **No desktop mouse/trackpad/keyboard viewport controls:** `Listener` ignores `PointerScrollEvent` (wheel zoom / trackpad pan) and modifier-panning (`Space`+drag, middle-mouse drag, `Alt`+drag).
-* **Recommendation:** Store or derive an explicit `Matrix4` (or exact 2D similarity transform `{offsetX, offsetY, scale, rotation}` with `screenToPage(Offset)`, `pageToScreen(Offset)`, `zoomAt(factor, focalScreen)`, and `rotateAt(deltaRadians, focalScreen)` that both preserve `screenToPage(focalScreen)` invariant — add a unit test asserting `zoomAt` + `rotateAt` keep `focalScreen` pinned when `rotation != 0`!).
+### `CORR-NEW-03` (HIGH) — Selection Pixel Mutations Never Return `DirtyTile`s to Flutter
+* **Files:** `rust/gpen-ffi/src/selection.rs:89-93, 153-228` and `flutter/lib/selection.dart:17-24`
+* **Bug:** `sel_erase`, `sel_recolor`, `sel_invert`, `sel_flip`, `sel_rotate`, `sel_stretch`, `sel_paste`, and `page_stamp` mutate the shared `TileGrid` in `surface.rs`, **but none of them call `drain_dirty(grid)` or return `Vec<DirtyTile>` to Dart!**
+  * As a result, `FfiTileImages` is never updated when the user deletes, cuts, pastes, recolors, inverts, flips, rotates, or stretches a selection — **the Flutter canvas keeps displaying the old pre-edit pixels** until a brush stroke happens to dirty those same tiles later!
+* **Required Fix:**
+  * Share `pub(crate) fn drain_dirty(grid: &mut TileGrid) -> Vec<DirtyTile>` from `surface.rs` / `stroke.rs`, and return `Vec<DirtyTile>` (or `SelEditResultDto { mask: Option<SelMaskDto>, dirty: Vec<DirtyTile> }` for transform ops) from every mutating selection endpoint so Flutter immediately uploads the changed tiles via `FfiTileImages.uploadDirty`.
 
 ---
 
-### `UX-02` — Zero palm rejection / stylus-vs-touch separation, 120–240 Hz `setState` rebuilds, and `Stopwatch` timestamp truncation
-* **File:** `flutter/lib/main.dart:46-94`
-* **Problems:**
-  1. **Stylus & mouse pan the viewport instead of drawing:** `GestureDetector(onScaleUpdate: ...)` captures all single-pointer drags regardless of `PointerDeviceKind`, panning the canvas with the stylus and mouse!
-  2. **2-finger pinch ink-blob hazard:** When drawing is wired up, a naive `Listener` starts a stroke on finger #1 down before finger #2 lands ~20–50 ms later for a pinch-zoom. Without `PointerDeviceKind` filtering (`stylus` + `mouse` draw; `touch` pans/pinches by default in Stylus-Only mode, or cancels/rolls back an uncommitted <60 ms tap if a second touch pointer arrives), every two-finger pinch leaves stray ink dots on the page.
-  3. **Full widget rebuild on every pointer sample:** `_tickLab` calls `setState(() => _lab = s)` on every `onPointerDown` and `onPointerMove` (120–240 Hz on iPad Pro / desktop tablets), rebuilding the `CanvasPane` widget subtree on every input event — violating `DESIGN.md` §2.2.
-  4. **Integer millisecond truncation & dropped stylus fields:** `_clock.elapsedMilliseconds.toDouble()` truncates sub-millisecond timestamps (reporting `0.0 ms` gaps for coalesced high-rate samples instead of reading `PointerEvent.timeStamp.inMicroseconds / 1000.0`), and drops `e.pressure` (with normalization when `e.kind == PointerDeviceKind.mouse || e.kind == PointerDeviceKind.touch` → `0.5` sentinel), `e.tilt`, `e.orientation`, `e.buttons`, and `PointerDeviceKind.invertedStylus` (pen eraser end).
-* **Recommendation:**
-  * Build a dedicated `CanvasInputRouter` (`Listener` on raw pointer events, bypassing Flutter's slow gesture-arena disambiguation delay for `PointerDeviceKind.stylus` so ink starts on frame 0!).
-  * Drive both canvas repaints and the Stylus-Lab HUD via `ValueNotifier` / `ChangeNotifier` (`CustomPainter(repaint: ...)` and `ValueListenableBuilder`), achieving **zero `setState` calls during active strokes**.
-
----
-
-### `UX-03` — Broken polygon closure, ignored border styles/colors, wrong `CellEditView` frame, and invisible marching ants
+### `CORR-NEW-04` (HIGH) — Native FFI Runtime Loading & `just ffi-lib` Still Broken on Real Runs
 * **Files:**
-  * `flutter/lib/cells.dart:124-144, 207-320`
-  * `flutter/lib/raster_pane.dart:28-39`
-  * `flutter/lib/selection.dart:112-132`
-  * `rust/gpen-ffi/src/cells.rs:46-51, 116-124`
+  * `justfile:28-29`
+  * `flutter/lib/bridge/frb_generated.dart:78-80`
+  * `flutter/linux/CMakeLists.txt` (+ Android/Apple/Windows runners)
 * **Problems:**
-  1. **Every cell border is missing its closing 4th edge (`PointMode.polygon` bug):** `shape_polygon` in Rust returns **4 vertices** `[TL, TR, BR, BL]` for a `Rect` (and $N$ unclosed vertices for `Ellipse`, `Polygon`, and `build_repeat_cell`). `CellOutlinePainter` (`cells.dart:133`) and `CellEditPainter` (`cells.dart:315`) draw them with `canvas.drawPoints(PointMode.polygon, line, paint)`, which draws $N-1$ open segments and **never closes `line.last → line.first`**! Every rectangular panel is missing its left border!
-     * *Fix:* Build a `ui.Path()..addPolygon(line, true)` (closed for solid/dashed/calligraphy/jagged closed loops) and call `canvas.drawPath(path, paint)`.
-  2. **`BorderStyle.none`, `BorderStyle.dashed`, and border `color` are ignored:**
-     * `BorderStyle::None` and `BorderStyle::Dashed` return `[poly]` from Rust `border_polylines`, and `CellOutlinePainter` strokes both as solid black! (`None` must not stroke; `Dashed` must dash along the path.)
-     * `CellBorderDto` (`rust/gpen-ffi/src/cells.rs:46-51`) omitted `color` and hardcoded `#101014`, breaking colored panel borders.
-  3. **`CellEditView` draws the wrong clip outline & cannot draw ink:**
-     * `CellEditView` (`cells.dart:234-239, 318`) draws a black dashed rectangle around the *entire widget bounds* `(0, 0, maxWidth, maxHeight)` instead of stroking the edited cell's actual shape (`pageToCanvas(cell.shape)`) in mid-grey `#8a8f98` while compensating viewport pan/zoom so the cell's shape frame stays screen-fixed (`DESIGN.md` §3.1 & §11 line 914).
-     * `CellEditView` has no raster surface/stroke routing and is not connected to `Cell.transform`.
-     * Its `'Done'` button (`cells.dart:260-279`) is ~28 px tall (`Padding(horizontal: 12, vertical: 6)`), lacks `SafeArea` (collides with iPad status bar / notch), has no keyboard focus / `Escape` binding, and lacks `Semantics(button: true)` — violating `DESIGN.md` §6.26 (`≥44×44` touch targets + safe areas + a11y).
-  4. **`AntsPainter` is invisible over dark ink and ignores zoom scale:**
-     * `AntsPainter` (`selection.dart:113, 123-125`) draws `1×1` page-pixel `Color(0xFF000000)` black dots with no white halo and no `1 / vp.scale` sizing. Over GutterPen's default `#101014` black pen ink, black ants are invisible, and at zoomed-out page views `1×1` page-space pixels disappear via subpixel sampling.
-     * *Fix:* Match `DESIGN.md` §6.37c/§6.38: draw a white halo pass + animated high-contrast blue (`#3B82F6`) pass sized in screen pixels (`strokeWidth = 1.5 / vp.scale`).
-  5. **`RasterPainter` (`raster_pane.dart:28-39`) lacks viewport transform, cell/gap clipping, and crisp zoom filtering:** It paints tiles at raw page offsets with no `CanvasViewport` transform, no `clipOverlying` cell union clip, no `offsetPolygon(cellGap)` front-to-back cell-canvas exclusion clip, and default `FilterQuality.none` at all scales.
+  1. `justfile:29` uses **4 spaces** instead of a **tab** (causing `just` to abort with a mixed-indentation parse error) and runs `cargo build -p gpen-ffi --release` from the repo root instead of `cd rust && cargo build -p gpen-ffi --release`.
+  2. `frb_generated.dart:79` hardcodes `ioDirectory: '../rust/gpen-ffi/target/release/'`, whereas Cargo workspace builds output `libgpen_ffi.so` to **`../rust/target/release/`** (and `../rust/target/debug/`). Launching `flutter run -d linux` throws `Failed to load dynamic library` inside `await RustLib.init()`.
+  3. Platform runners still lack Cargokit / CMake bundling, and there is still **zero non-mocked Flutter test** exercising the real `libgpen_ffi.so`.
+* **Required Fix:**
+  * Fix `justfile` tab indentation + `cd rust && ...`.
+  * Pass an explicit `ExternalLibrary` resolver / configure Cargokit so both `flutter test` (integration), `flutter run -d linux`, and release bundles load `libgpen_ffi` reliably, and add a real FFI round-trip test that runs without mocks.
 
 ---
 
-### `UX-04` — Mutable state side-effect inside `LayoutBuilder.builder` & wrong initial fit mode
-* **Files:** `flutter/lib/main.dart:64-66` and `flutter/lib/viewport.dart:40-48`
-* **Problem:**
-  1. `if (vp.scale == 1 && vp.offsetX == 0 && vp.offsetY == 0) { vp.fit(...); }` mutates controller state directly inside `build()`, does not respond to window/orientation resizes once `scale != 1`, and produces negative `(vw - 40) / w` before clamping when constraints are momentarily `< 40 px`.
-  2. `vp.fit(...)` fits the entire page height (`min(fitW, fitH)`), contradicting both its own comment (`// full-width fit on first layout`) and `DESIGN.md` §6.29 (which specifies **Fit Width, top-aligned** as the default open & orientation-change view, alongside explicit `Fit W`, `Fit H`, `−`, `10%–800%`, and `+` controls).
+### `CORR-NEW-05` (MEDIUM) — Dart `RasterBackend` Omits `ToolConfigDto` & `surfaceFloodFill`, and Treats Error Sentinel `0` as a Live Session
+* **File:** `flutter/lib/raster.dart:21-24, 37-38, 167-172`
+* **Problems:**
+  1. `RasterBackend.beginStroke` / `FfiRasterBackend.beginStroke` was not updated to accept `ToolConfigDto? config`, nor was `floodFill(FloodFillDto)` added to `RasterBackend`!
+  2. When `strokeOpen` rejects non-painting tools (`core.fill`, `core.magic`) or an invalid surface, it returns `0`. `StrokeController.begin` stores `_session = 0` instead of treating `0` as "no session opened" (`_session = id == 0 ? null : id`).
 
 ---
 
-## 5. P2 — Unbuilt Application UI/UX & Engine Subsystems (Parity Checklist)
-
-To actually replace the TypeScript app, the following features from `SPEC.md`, `ARCHITECTURE_PLAN.md`, and `DESIGN.md` still need to be implemented and wired together:
-
-### A. Rust Engine, Format, Export & Storage Gaps
-- [ ] **Unified Document State & Undo/Redo (`gpen-core::doc`):**
-  - [ ] Port `History` (raster per-tile before-images + deterministic stroke-replay redo, `final_tip = false` live parity, `onUndo`/`onRedo` selection-mask sync per `BUG-09`, bounded depth).
-  - [ ] Port `commitVector` / `undoVector` / `redoVector` (800 ms same-label gesture merge window, cap 80, mode-aware dispatch).
-  - [ ] LRU surface memory cap (`PERF-03`: evict inactive page/cell `TileGrid`s after flushing dirty tiles).
-- [ ] **Formats & Tool Packs (`gpen-format`):**
-  - [ ] Straight-alpha PNG decoder with `NEW-01`/`BUG-18` security bounds (`IHDR` validation, `maxDim` check before alloc, pre-bounded inflate, non-RGBA stamp fallback).
-  - [ ] Deterministic canonical JSON serializer + `.gpen` book ZIP reader/writer (`docs/format-v0.md`).
-  - [ ] `.gtoolkit` brush pack manifest validator (`SEC-04`: `isFinite` checks, reject `core` / `core.*` collisions) + `bounded_unzip` (≤500 entries, ≤32 MB pack / ≤256 MB book).
-- [ ] **Exporters (`gpen-export`, currently empty 2-line stub):**
-  - [ ] Headless page compositor matching screen render order (paper → union-clipped page raster → z-ordered cell canvases with `offsetPolygon(cellGap)` exclusion clips + behind-cell separation lines → cell borders → topmost balloons/tails/parented lettering, respecting `containInCell`).
-  - [ ] PNG page export, CBZ book export, PDF book export (72/150/300 DPI over 300 BASE_DPI, JPEG quality tiers, `onProgress(done, total)` stream), Webtoon 1080 px vertical strip export (with tall-book downscale cap), and full-library Backup ZIP (excluding `storage/config.json` credentials).
-- [ ] **Storage Backends (`gpen-storage`):**
-  - [ ] `LocalFsStore` (atomic temp-file + rename writes on Linux/macOS/Windows/Android/iOS app-documents directory) + `PagePersistence::load`.
-  - [ ] Debounced `AutosaveActor` (queue-time tile snapshots, never-clobber-on-empty-restore, lifecycle flush on app pause/exit/route-leave per `BUG-16` / `NEW-05`).
-  - [ ] `WebDavStore` (native Rust HTTP — no browser CORS proxy needed!), `SftpStore` (with durable + in-memory fallback TOFU `KnownHostsStore` per `SEC-03`), and `GDriveStore` (OAuth with constant-time `state` CSRF nonce per `SEC-05` and query escaping + `upload/drive/v3` multipart endpoint per `BUG-02`).
-
-### B. Flutter UI/UX Shell & Comic Authoring Workflows
-- [ ] **Routes & Centered Layout Shell (`DESIGN.md` §6.26–§6.30):**
-  - [ ] **Bookshelf screen:** Book grid (`max-width: 1200`), create book with first-page template picker, cover thumbnails (downsampled directly from tiles per `PERF-01`), keyboard-operable cards, always-visible delete button on touch (`≥44×44` hit targets), links to Storage & Settings.
-  - [ ] **Centered Editor shell:** `max-width: 1500` centered layout where full-height Left Sidebar, Topbar, and slim Bottom Bar wrap around the drawing canvas; portrait/narrow `<64rem` responsive mode with slide-over sidebar (`z-index` below bars) and topbar overflow menu; `SafeArea` insets on all edges.
-  - [ ] **Whole-app ⟳ Rotation (§6.27):** `RotatedBox` / 90° layout lock following tablet portrait orientation automatically on touch devices + manual `⟳` toggle on desktop, with exact pointer coordinate mapping (`BUG-01`).
-- [ ] **Left Sidebar & Tool Palette (§6.30–§6.38d):**
-  - [ ] Scrollable Pages + Drawings list (`Page N` with `＋` add-cell shape/template popup & 450 ms long-press page-template popup; child `cell 1..k` rows with `⧉` duplicate & `−` delete, single-click navigate + select + center in Cells mode, double-click enter Cell Edit mode, `openSeq` race guard).
-  - [ ] Bottom collapsible **Tools Accordion** containing mode switches (`Draw`, `Cells`, `Custom cell…`, `Letter`, `Select`), 12-tool GIMP-style square **Icon Grid** (`34px` desktop / `44px+` coarse, active ring + bold non-color state cue), right-edge slide-out `ToolOptionsPanel` + 450 ms long-press roomy tool settings popup, `StampEditor` modal (`160×160` CSS checkerboard, brush filter, auto-trim), and `.gtoolkit` pack import/export.
-  - [ ] Custom tool-icon mouse cursors on desktop (`core.magic` uses normal arrow cursor per §6.38b).
-- [ ] **Slim Bottom Bar (§6.29, §6.30):**
-  - [ ] `Undo`, `Redo`, separator, `Fit W`, `Fit H`, `−`, `10%–800%` zoom dropdown, `+`.
-- [ ] **Cells Designer & Custom Cell Builder (§6.31–§6.38g):**
-  - [ ] Touch- and mouse-unified cell select/move/corner-resize/vertex-drag/freehand-draw gestures, clamped to 4% page content margins.
-  - [ ] Multi-use blue knob (angular drag = shape rotate with `Shift` 15° snap; radial drag = scale 0.1–10×; `Alt`+drag = cell-view rotate; 450 ms long-press = `CellOutlinePopup` with Small[5]/Medium[15]/Thick[20] presets, custom width, color, style, `texture` jitter toggle, saved segment template replace, and `Draw new…` replace mode).
-  - [ ] Z-order `⤒ Front` / `⤓ Back` + `cellGap` (`0–32`, library default `10`) overlap clipping and behind-cell parallel separation line.
-  - [ ] **Custom Cell Builder modal:** `390×180` multi-stroke sketch canvas (pen-lift gated, latest stroke full ink, earlier strokes faint), Rect/Ellipse/Polygon + Triangle/Trapezoid presets, repeats, `edges` (`all four` vs `top only`), `rot` (`0/90/180/270`), and custom template save/load.
-- [ ] **Magic Select & Selection Effects (§6.37–§6.38b):**
-  - [ ] One-finger touch & mouse/pen wand tap in Draw mode (yielding cleanly in Cells/Letter modes per §6.38c), status-line feedback, white-halo + animated blue marching ants, floating `#selection-bar` (`grow`, `shrink`, real color picker `recolor`, `invert`, `flip H/V`, `rotate 90°`, `stretch X/Y`, `clear`), rectangle select mode, and cross-surface `Ctrl+C/X/V` + `Delete` + `Escape`.
-- [ ] **Lettering, Parented Captions & Bubble-Edit View (§6.38h–§6.38i + Dec 8 batches):**
-  - [ ] Tap-any-bubble in any mode jumps to Letter mode and starts dragging in the same gesture (mouse, pen, and touch).
-  - [ ] Balloon move, corner-resize (area-ratio font & child scaling), rotate handle, and tail anchor drag (`pointed`, `rounded`, `thought`, `shout`); `Opaque` / `Transparent` fill; `containInCell` clip.
-  - [ ] Parented `TextObject` captions (`+ Text` onto selected bubble auto-sizes & clamps via `clampTextInsideBubble`; drag-out detaches; drop-in parents).
-  - [ ] **Bubble-Edit View** on double-click / long-press of balloon body (`Fit to bubble`, `Text…` font/color/justify popup, `Done` / `Escape` restoring prior page viewport) + inline text editor overlay.
-- [ ] **Preferences, Shortcuts & Export Modal (§6.29, §6.35, §6.38):**
-  - [ ] Tabbed Settings screen (`User defaults` / `Book overrides` / `Shortcuts & Cell Gap`) with conflict-checked key rebinding and `Escape` modal dismissal (`BUG-12`/`NEW-04` single-closer stack).
-  - [ ] Export dialog with synchronous re-entry lock (`§6.35`), in-dialog progress text (`"Exporting PDF — page 3/12…"`), disabled buttons during export, storage target selector, and native Save/Share sheet integration.
+### `CORR-NEW-06` (MEDIUM) — `_dashClosed` Turns Dense Polygons Into Solid Lines + Missing Border Color / `BorderStyle.none`
+* **Files:** `flutter/lib/cells.dart:137-176, 371-387` and `rust/gpen-ffi/src/cells.rs:46-51, 116-124`
+* **Problems:**
+  1. `_dashClosed` resets `var t = 0.0;` at every polygon vertex. On an `Ellipse` (48 edges), `build_repeat_cell` (192–384+ edges), or `textured` border where each edge is `< 10 px` (`dash = 10.0`), every edge draws from `0..len` with zero gaps — rendering dashed ellipses and custom cells as **100% solid borders**! Carry dash/gap phase continuously across vertices along total perimeter arc length.
+  2. `CellBorderDto` (`rust/gpen-ffi/src/cells.rs:46-51`) still lacks `color_r/g/b` (hardcoding `#101014`), and `BorderStyleDto::None` still emits `[poly]` from `cell_border_polylines` (return empty `Vec::new()` when `border.style == BorderStyle::None` so `None` borders never accidentally stroke!).
 
 ---
 
-## 6. Recommended Execution Plan (Next Steps in Order)
-
-1. **Step 1 — Fix Native FFI Build & Real-Library Integration Test (`BUG-FFI-01`):**
-   * Add `crate-type = ["cdylib", "staticlib", "rlib"]` to `rust/gpen-ffi/Cargo.toml`, wire Cargokit into `flutter/linux` + `flutter/android` (+ Apple/Windows templates), initialize `await RustLib.init()` in `flutter/lib/main.dart`, and add a real FFI smoke test under `flutter/integration_test/` so mocked Dart tests can never hide linkage failures again.
-2. **Step 2 — Unify Rust Surface State, Fix Undo Panic & Stabilizer (`BUG-FFI-02`, `BUG-RUST-01..04`, `BUG-STORAGE-01`):**
-   * Implement `LocalFsStore`, `decode_tile_png`, `PagePersistence::load` (with queue-time snapshots), and `gpen-core::doc` (`History` + vector command stack + `SurfaceRegistry` with LRU eviction).
-   * Fix the `TileGrid::restore_tiles` 0-byte unallocated-tile panic (`BUG-RUST-03a`) and all 6 FFI boundary panic guards (`BUG-RUST-03b..g`), keep `Stabilizer` alive per stroke session, and expose `surface_flood_fill` + full `ToolConfigDto` / `SampleDto`.
-3. **Step 3 — Fix Flutter Tile Upload, Viewport Math & Unified Page Compositor (`BUG-RASTER-01`, `UX-01..04`):**
-   * Switch `FfiTileImages` to `ui.decodeImageFromPixels(..., ui.PixelFormat.rgba8888, ...)` directly from `DirtyTile.data`, invalidating & disposing superseded `ui.Image`s on every dirty batch and notifying `CustomPainter(repaint: ...)` with zero `setState`.
-   * Fix `CanvasViewport` rotated `zoomAt`, focal-anchored `rotateAt`, `fitWidth`, mouse-wheel zoom, and `screenToPage` / `pageToScreen`.
-   * Combine sheet background, cell-clipped page raster, z-ordered cell canvases (with `offsetPolygon` gap exclusion), closed `ui.Path` cell borders (honoring `None`/`Dashed`/color), topmost balloons/lettering, white-halo + blue `AntsPainter`, and selection handles into one coordinated `PageCanvas` with stylus-vs-touch palm rejection.
-4. **Step 4 — Build Out the Comic Authoring UI Shell & Exporters (Section 5 Checklist):**
-   * Land Bookshelf → Centered Editor Shell (Sidebar + Tool Accordion + Slim View Bar + Slide-out/Long-press Tool Options) → Cell Designer & Custom Cell Sketch Builder → Floating Selection Bar & Stamp Editor → Lettering & Bubble-Edit View → `.gpen`/`.gtoolkit` + PNG/CBZ/PDF/Webtoon exporters + WebDAV/SFTP/Drive storage → Tabbed Settings & Shortcuts.
-5. **Step 5 — Parity Verification Before Archiving TypeScript:**
-   * Verify all 16 user workflows from `e2e/*.mjs` pass as Flutter integration tests against the real Rust library and verify on-device 60–120 fps stylus latency before moving `apps/`, `packages/`, and `e2e/` to `legacy/`.
+### `CORR-NEW-07` (MEDIUM) — Stylus Sentinel Normalization, `InvertedStylus` Eraser Routing & Stamp Masks
+* **Files:** `rust/gpen-ffi/src/stroke.rs:163-182, 206`
+* **Problems:**
+  1. Flutter reports `pressure = 1.0` for mouse presses and non-pressure touch screens; without normalizing `PointerKindDto::Mouse | PointerKindDto::Touch` (when `pressure_min == pressure_max`) to `PRESSURE_SENTINEL` (`0.5`), mouse/finger strokes ignore mid-pressure defaults and stamp at 100% maximum pressure.
+  2. `PointerKindDto::InvertedStylus` (physical pen eraser tip) maps to `PointerType::Pen` (`stroke.rs:178`) without flipping the session to eraser mode (`DabRenderer::Eraser`) or setting `PEN_BUTTON_ERASER`.
+  3. `stamp_dab_for(..., None)` (`stroke.rs:206`) still passes `None` for `stamp_mask`, so `core.stamp` cannot render custom user or `.gtoolkit` stamp masks over FFI.
 
 ---
 
-## 7. Remediation log (2026-12-10 session, branch `review_handoff`)
+## 5. Remaining Architecture & UI/UX Parity Backlog (Unchanged from Round 1)
 
-Gates at time of writing: `cargo test --workspace` green (core 108, ffi 14, storage 9, format 1),
-`cargo clippy -D warnings` clean, `flutter analyze` 0 issues, `flutter test` 32/32.
-Commits: `f4b45d9` (Phase A), `037c44c` (Phase B), `93bb6fc` (Phase C), `7c0163b` (Phase E-partial).
+Once Sections 2, 3, and 4 above are green (including **`cargo test --release --workspace`** in parallel mode!), complete the remaining migration milestones before retiring the TypeScript reference app:
 
-### Fixed
-- **BUG-FFI-02** (split-brain registries / per-stroke grid wipe): new `gpen-ffi::surface` is the
-  single owner of persistent `TileGrid`s; `stroke_open(surface, tool_id)` attaches sessions to an
-  existing surface (unknown handle → 0); every `sel_*` endpoint operates on the same registry via
-  `with_grid`/`with_grid_ro`; Dart `RasterBackend`/`StrokeController` are surface-backed and
-  `end()` closes only the session. Stroke N now sees stroke N−1's pixels; eraser/smudge/fill can
-  act on prior ink.
-- **BUG-RASTER-01** (frozen tiles + double-FFI PNG): `stroke_push` drains dirty tiles as
-  PREMULTIPLIED RGBA; Dart `FfiTileImages.uploadDirty` feeds them straight into
-  `ui.decodeImageFromPixels(..., PixelFormat.rgba8888, ...)`, swaps `_loaded[key]`, retires the
-  superseded `ui.Image` (disposed one generation later so a mid-paint frame never touches a
-  disposed handle) and notifies a `ChangeNotifier` that drives `ListenableBuilder` around
-  `CustomPaint` — zero `setState`, no PNG codec on the 120 Hz path. `stroke_tile_png` remains for
-  disk/debug only.
-- **BUG-RUST-01** (stabilizer reset per batch): `Session.stabilizer` lives for the whole stroke;
-  `stabilize_with` applies it incrementally per batch.
-- **BUG-RUST-03a** (`restore_tiles` panic): empty before-images return the tile to unallocated
-  (`flat[i] = None`) + mark dirty; regression test batches over a fresh grid.
-- **BUG-RUST-03b..g** (panic sites): `rotate_mask` returns `None` for non-90/180/270; `cell_offset_polygon`
-  uses `chunks_exact`; `shape_polygon` guards <2-point boxes; `point_in_polygon` guards <3 rings;
-  `nearest_point_on_polygon` returns `Option`; `cell_clip_mask` caps dims (8192) + `checked_mul`;
-  `from_dto`/`clip_from_dto` validate payload lengths before indexing.
-- **BUG-RUST-04** (Rust half): blit/paste alpha gate 0.004 → 0.001 so alpha==1 survives.
-- **BUG-FFI-01 (partial)**: `gpen-ffi` now declares `crate-type = ["cdylib", "staticlib", "rlib"]`
-  (verified: `target/debug/libgpen_ffi.so` builds); `main()` is async and awaits
-  `WidgetsFlutterBinding.ensureInitialized()` + `RustLib.init()`; `just ffi-lib` builds the host lib.
-
-### Fixes D–H (this session, all gate-green)
-
-- **D — BUG-STORAGE-01**: `gpen-format` gains fallible `encode_tile_png` (→ `FormatResult`) and
-  `decode_tile_png` with NEW-01/BUG-18 bomb bounds (IHDR validated + allocation bounded before
-  inflate; only Rgba accepted; `MAX_DIM` ceiling). `gpen-storage`: queue-time tile snapshots
-  (`mark_dirty(grid, keys)` captures bytes at queue time), `PagePersistence::load` restores docs
-  from PNG tiles, `TileGrid::set_tile`, `LocalFsStore` (atomic temp+rename, recursive list), and
-  store writes now propagate errors so `index.json` never references missing files.
-- **F — UX-01/04**: `CanvasViewport` gains `screenToPage`/`pageToScreen`, rotation-aware focal-pinned
-  `zoomAt`, new `rotateAt` (pivots on screen focal, not page origin), width-bound top-aligned `fit`
-  (DESIGN §6.29) with tiny-constraint clamp; main.dart refits on resize until the user transforms and
-  never fits sub-120px constraints.
-- **G — UX-03**: cell borders stroke as CLOSED `ui.Path`s (the missing last→first edge is back),
-  `dashed` support plumbed from `BorderStyle`, `CellEditPainter` takes a color + mid-grey
-  screen-fixed `framePolygon` (cell shape) instead of the widget-bounds rect; `AntsPainter` draws a
-  white halo + #3B82F6 dashes sized in screen px; `maskEdgeOffsets` unpacks signed 16-bit halves
-  (Dart half of BUG-RUST-04).
-- **H — BUG-RUST-02 + UX-02 partial**: `ToolSpec.paints` rejects `core.fill`/`core.magic` at
-  `stroke_open`; new `surface_flood_fill(FloodFillDto)` endpoint; `ToolConfigDto` overrides
-  (color/size/spacing/smoothing/jitter); `SampleDto` carries pointer kind/buttons/tilt; lab readout
-  moved to a `ValueNotifier` (no whole-pane rebuild per sample) and lab timestamps are µs-precision.
-
-### Remaining (planned, not yet fixed)
-- **BUG-FFI-01 rest**: Cargokit/build-hook bundling per platform runner; the generated io directory
-  (`../rust/gpen-ffi/target/release/`) is wrong for the cargo workspace (output is
-  `../rust/target/release/`); an `integration_test` that loads the real `libgpen_ffi`.
-- **UX-02 rest**: the pointer input router (palm rejection, device-kind gating, pressure sentinel for
-  mouse/touch) lands with stroke-input wiring in the authoring shell; `RasterPainter` viewport
-  transform + cell clipping.
-- **P2 checklist** (§5): history/undo port, authoring UI shell, exporters, storage backends, `.gpen`
-  zip container, parity verification before TS archival.
+1. **Wire a Real Unified `PageCanvas` in `flutter/lib/main.dart` (`BUG-UI-01`, `UX-02`):**
+   * Replace the blank M1 `_SheetPainter` stub with the unified compositor stack (sheet → cell-clipped page raster under `CanvasViewport` → z-ordered cell canvases with `offsetPolygon(cellGap)` exclusion clips & behind-cell gap lines → closed cell borders → topmost balloons/tails/parented lettering → `AntsPainter` → designer handles) + `PointerDeviceKind` palm-rejection router (`stylus`/`mouse` draw, 1/2-finger `touch` pan/pinch/rotate).
+2. **Port Document History & Undo/Redo (`gpen-core::doc`):**
+   * Raster tile-diff + stroke-replay `History` (with `onUndo`/`onRedo` selection-mask sync) + 800 ms-merged vector scene undo/redo (`commitVector`).
+3. **Implement `gpen-format` Archives, `gpen-export` Exporters, and `gpen-storage` Remote Connectors:**
+   * Deterministic canonical JSON, `.gpen` book ZIP, `.gtoolkit` pack compiler + `bounded_unzip`.
+   * Headless page exporter + PNG / CBZ / PDF (with progress stream & re-entry guard) / 1080 px Webtoon strip / Backup ZIP (excluding credentials).
+   * Debounced `AutosaveActor` (with pause/detach/route-exit flush) + WebDAV, SFTP (TOFU `KnownHostsStore`), and Google Drive (`state` nonce + query escaping).
+4. **Build the Comic Authoring UI Chrome (Section 5B of Round-1 Handover):**
+   * Bookshelf, Centered Editor Shell (`max-width: 1500` + `<64rem` portrait overlay + `SafeArea` + whole-app `⟳` rotation), Left Sidebar (Pages/Drawings tree + bottom collapsible 12-tool Icon Accordion + Slide-out & 450 ms Long-press Tool Options + `StampEditor`), Slim Bottom Bar (`Undo`/`Redo` + `Fit W`/`Fit H`/zoom), Cell Designer (multi-use knob + `CellOutlinePopup` + `390×180` multi-stroke Custom Cell Builder), Floating `#selection-bar`, Lettering + Parented Captions + Bubble-Edit View, and Tabbed Settings & Rebindable Shortcuts.

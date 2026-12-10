@@ -3,6 +3,29 @@ use super::*;
 use crate::raster::dab::deposit;
 use crate::raster::{PageSize, TileGrid};
 
+#[test]
+fn stretch_and_grow_reject_non_finite_and_huge_inputs() {
+    // SEC-NEW-02.2: no panic, no OOM, mask preserved on reject
+    let mut g = grid(64, 64);
+    deposit(&mut g, 10, 10, 255, 0, 0, 1.0, false);
+    let m = SelMask {
+        ox: 8,
+        oy: 8,
+        w: 8,
+        h: 8,
+        data: vec![1u8; 64],
+        edge: Vec::new(),
+    };
+    let a = stretch_mask(&mut g, &m, f64::NAN, 1.0).unwrap();
+    assert_eq!((a.w, a.h), (8, 8));
+    let b = stretch_mask(&mut g, &m, 1e15, 1.0).unwrap();
+    assert_eq!((b.w, b.h), (8, 8));
+    let c = grow_mask(&m, f64::INFINITY, None).unwrap();
+    assert_eq!((c.w, c.h), (8, 8));
+    let d = grow_mask(&m, 64.0, None).unwrap();
+    assert!(d.w > 8, "finite radius still grows");
+}
+
 fn grid(w: usize, h: usize) -> TileGrid {
     TileGrid::new(PageSize { width: w as u32, height: h as u32 }, 256)
 }

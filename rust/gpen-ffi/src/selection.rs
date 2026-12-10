@@ -37,10 +37,18 @@ fn to_dto(m: &SelMask) -> SelMaskDto {
     }
 }
 
+/// SEC-NEW-02.3: page/mask dimension ceiling (pages are ≤ 8192 px).
+pub const MAX_MASK_DIM: usize = 8192;
+
 fn from_dto(d: &SelMaskDto) -> Option<SelMask> {
     let w = d.w as usize;
     let h = d.h as usize;
-    if d.data.len() != w * h {
+    // bounds + checked area BEFORE any allocation or indexing (32-bit safe)
+    if w == 0 || h == 0 || w > MAX_MASK_DIM || h > MAX_MASK_DIM {
+        return None;
+    }
+    let area = w.checked_mul(h)?;
+    if d.data.len() != area {
         return None; // corrupt or foreign mask: never index it
     }
     Some(SelMask {
@@ -66,7 +74,11 @@ fn clip_to_dto(c: &Clip) -> ClipDto {
 fn clip_from_dto(d: &ClipDto) -> Option<Clip> {
     let w = d.width as usize;
     let h = d.height as usize;
-    if d.data.len() != w * h * 4 {
+    if w == 0 || h == 0 || w > MAX_MASK_DIM || h > MAX_MASK_DIM {
+        return None;
+    }
+    let bytes = w.checked_mul(h).and_then(|px| px.checked_mul(4))?;
+    if d.data.len() != bytes {
         return None; // corrupt clip: never index it
     }
     Some(Clip {
@@ -236,6 +248,30 @@ pub fn page_close(page: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dto_and_surface_guards_reject_oversized_inputs() {
+        // SEC-NEW-02.3/02.4
+        assert_eq!(crate::surface::surface_open(0, 100), 0);
+        assert_eq!(crate::surface::surface_open(9000, 10), 0);
+        let huge = SelMaskDto {
+            ox: 0,
+            oy: 0,
+            w: 100000,
+            h: 100000,
+            data: vec![],
+            edge: vec![],
+        };
+        assert!(sel_grow(huge, 1.0, None, None).is_none());
+        let clip = ClipDto {
+            data: vec![],
+            width: 100000,
+            height: 100000,
+            ox: 0,
+            oy: 0,
+        };
+        sel_paste(0, clip, 0, 0); // unknown page: must not panic
+    }
 
     /// L-shaped ink: run (20..30, y=50) + tail up at x=30 (y=40..50).
     fn l_page() -> u32 {

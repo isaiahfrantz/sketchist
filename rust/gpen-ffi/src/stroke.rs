@@ -58,17 +58,27 @@ fn apply_config(spec: &mut ToolSpec, cfg: Option<&ToolConfigDto>) {
     if let (Some(r), Some(g), Some(b)) = (c.color_r, c.color_g, c.color_b) {
         spec.color = (r, g, b);
     }
+    // SEC-NEW-02.1: NaN/Infinity/huge floats would freeze the stamp loop
+    // (i32::MIN..i32::MAX row scan) or poison spacing math; clamp + finiteness.
     if let Some(s) = c.size {
-        spec.base_size = s;
+        if s.is_finite() {
+            spec.base_size = s.clamp(0.5, 500.0);
+        }
     }
     if let Some(s) = c.spacing {
-        spec.spacing = s;
+        if s.is_finite() {
+            spec.spacing = s.clamp(0.02, 1000.0);
+        }
     }
     if let Some(s) = c.smoothing {
-        spec.smoothing = s;
+        if s.is_finite() {
+            spec.smoothing = s.clamp(0.0, 0.95);
+        }
     }
     if let Some(j) = c.jitter {
-        spec.texture_jitter = j;
+        if j.is_finite() {
+            spec.texture_jitter = j.clamp(0.0, 1.0);
+        }
     }
 }
 
@@ -233,7 +243,9 @@ pub fn surface_flood_fill(opts: FloodFillDto) -> Vec<DirtyTile> {
         let mut spec = spec_for("core.fill");
         spec.color = (opts.r, opts.g, opts.b);
         if let Some(t) = opts.tolerance {
-            spec.fill_tolerance = t;
+            if t.is_finite() {
+                spec.fill_tolerance = t.clamp(0.0, 255.0);
+            }
         }
         if let Some(c) = opts.contiguous {
             spec.fill_contiguous = c;
@@ -405,6 +417,25 @@ mod tests {
         } else {
             assert!(per_frame < 8.0, "frame stamping took {per_frame:.2}ms (> 8ms)");
         }
+    }
+
+    #[test]
+    fn config_clamps_non_finite_and_huge_values() {
+        // SEC-NEW-02.1: NaN/1e9/Infinity must not freeze the stamp loop
+        let surf = crate::surface::surface_open(256, 256);
+        let cfg = ToolConfigDto {
+            color_r: None,
+            color_g: None,
+            color_b: None,
+            size: Some(f64::NAN),
+            spacing: Some(1e9),
+            smoothing: Some(-5.0),
+            jitter: Some(f64::INFINITY),
+        };
+        let s = stroke_open(surf, "core.pen".to_string(), Some(cfg));
+        assert_ne!(s, 0);
+        let tiles = stroke_push(s, vec![sample(20.0, 20.0, 0.0), sample(30.0, 20.0, 8.0)]);
+        assert!(!tiles.is_empty());
     }
 
     #[test]

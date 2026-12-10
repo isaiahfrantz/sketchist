@@ -30,9 +30,16 @@ fn lock() -> std::sync::MutexGuard<'static, Registry> {
 
 /// Open a persistent surface (page or cell canvas); returns the handle.
 pub fn surface_open(width: u32, height: u32) -> u32 {
+    // SEC-NEW-02.4: 0 is the error sentinel; absurd sizes must not allocate
+    if width == 0 || height == 0 || width > 8192 || height > 8192 {
+        return 0;
+    }
     let mut reg = lock();
     let id = reg.next;
-    reg.next += 1;
+    reg.next = reg.next.saturating_add(1);
+    if id == 0 {
+        return 0;
+    }
     reg.surfaces
         .insert(id, TileGrid::new(PageSize { width, height }, 256));
     id

@@ -82,11 +82,19 @@ impl TileGrid {
         format!("{tx},{ty}")
     }
 
-    pub fn tile_index(key: &str) -> (usize, usize) {
+    /// Strict `"<tx>,<ty>"` parse: no extra characters, no fallback.
+    pub fn parse_tile_index(key: &str) -> Option<(usize, usize)> {
         let mut it = key.split(',');
-        let tx = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-        let ty = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-        (tx, ty)
+        let tx = it.next()?.parse().ok()?;
+        let ty = it.next()?.parse().ok()?;
+        if it.next().is_some() {
+            return None;
+        }
+        Some((tx, ty))
+    }
+
+    pub fn tile_index(key: &str) -> (usize, usize) {
+        Self::parse_tile_index(key).unwrap_or((0, 0))
     }
 
     #[inline]

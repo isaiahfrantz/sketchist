@@ -90,15 +90,27 @@ impl LocalFsStore {
         &self.root
     }
 
-    fn path_for(&self, rel: &str) -> std::path::PathBuf {
-        self.root.join(rel)
+    /// SEC-NEW-01.1: only plain relative components; `Path::join` with an
+    /// absolute or `..`-containing rel would ESCAPE the root entirely.
+    fn path_for(&self, rel: &str) -> Result<std::path::PathBuf, String> {
+        let rel = safe_rel(rel).ok_or_else(|| format!("unsafe store path: {rel:?}"))?;
+        Ok(self.root.join(rel))
     }
 
+    /// SEC-NEW-01.2/3: never follow symlinks, never list temp files.
     fn walk(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<String>) {
         let Ok(entries) = std::fs::read_dir(dir) else { return };
         for e in entries.flatten() {
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            let name = e.file_name().to_string_lossy().to_string();
+            if is_temp_name(&name) {
+                continue;
+            }
             let p = e.path();
-            if p.is_dir() {
+            if ft.is_dir() {
                 Self::walk(&p, root, out);
             } else if let Ok(rel) = p.strip_prefix(root) {
                 out.push(rel.to_string_lossy().replace('\\', "/"));
@@ -107,45 +119,99 @@ impl LocalFsStore {
     }
 }
 
+/// Temp-file marker used by atomic writes (SEC-NEW-01.3).
+fn is_temp_name(name: &str) -> bool {
+    name.contains(".gpen-tmp-") || name.ends_with(".tmp")
+}
+
+/// SEC-NEW-01.1: reject empty/NUL/absolute/traversal/temp names.
+fn safe_rel(rel: &str) -> Option<&str> {
+    if rel.is_empty() || rel.contains('\0') {
+        return None;
+    }
+    if rel.starts_with('/') || rel.starts_with('\\') {
+        return None;
+    }
+    let p = std::path::Path::new(rel);
+    for c in p.components() {
+        if !matches!(c, std::path::Component::Normal(_)) {
+            return None;
+        }
+    }
+    let name = p.file_name()?.to_str()?;
+    if is_temp_name(name) {
+        return None;
+    }
+    Some(rel)
+}
+
+/// Identifier guard for doc/book/template/stamp ids (SEC-NEW-01.1 belt).
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id != "."
+        && id != ".."
+        && !id.contains("..")
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ',' | '-'))
+}
+
 impl PageStore for LocalFsStore {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
-        std::fs::read(self.path_for(path)).ok()
+        let Ok(dest) = self.path_for(path) else { return None };
+        std::fs::read(dest).ok()
     }
 
     fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
-        let dest = self.path_for(path);
+        let dest = self.path_for(path)?;
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        // atomic: sibling temp file, then rename over the destination
+        // atomic + race-free: unique sibling temp, then rename over dest
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let tmp = {
             let mut name = dest.file_name().unwrap_or_default().to_os_string();
-            name.push(".tmp");
+            name.push(format!(
+                ".gpen-tmp-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
             dest.with_file_name(name)
         };
-        std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
+        if std::fs::write(&tmp, bytes).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err("temp write failed".to_string());
+        }
+        if let Err(e) = std::fs::rename(&tmp, &dest) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.to_string());
+        }
         Ok(())
     }
 
     fn remove(&mut self, path: &str) {
-        let _ = std::fs::remove_file(self.path_for(path));
+        if let Ok(dest) = self.path_for(path) {
+            let _ = std::fs::remove_file(dest);
+        }
     }
 
     fn list(&self, prefix: &str) -> Vec<String> {
-        let mut all = Vec::new();
-        Self::walk(&self.root, &self.root, &mut all);
         let norm = prefix.trim_end_matches('/');
         if norm.is_empty() {
+            let mut all = Vec::new();
+            Self::walk(&self.root, &self.root, &mut all);
             return all;
         }
-        all.into_iter()
-            .filter(|p| {
-                p.strip_prefix(norm)
-                    .map(|rest| rest.starts_with('/') || rest.is_empty())
-                    .unwrap_or(false)
-            })
-            .collect()
+        // PERF-NEW-04.4: start the walk AT the prefix, not at the root
+        let Some(rel) = safe_rel(norm) else { return Vec::new() };
+        let start = self.root.join(rel);
+        let mut out = Vec::new();
+        if start.is_dir() {
+            Self::walk(&start, &self.root, &mut out);
+        } else if start.is_file() {
+            out.push(norm.to_string());
+        }
+        out
     }
 }
 
@@ -428,7 +494,7 @@ impl<'a> StampStore<'a> {
 /// pending so the next saveNow retries them (BUG-06).
 pub mod persistence {
     use gpen_core::raster::TileGrid;
-    use gpen_format::{decode_tile_png, encode_tile_png, MAX_DIM};
+    use gpen_format::{decode_tile_png, encode_tile_png};
 
     use crate::PageStore;
 
@@ -491,19 +557,30 @@ pub mod persistence {
         /// Restore every stored tile of `doc_id` into `grid`; returns the
         /// tile count. Corrupt/oversized PNGs are skipped, never fatal.
         pub fn load(grid: &mut TileGrid, store: &dyn PageStore, doc_id: &str) -> usize {
+            // SEC-NEW-03.2: never trust a foreign doc id; SEC-NEW-03.3: only
+            // exact tile keys land, and only tile-sized PNGs are accepted
+            if !crate::valid_id(doc_id) {
+                return 0;
+            }
             let prefix = format!("docs/{doc_id}/tiles/");
+            let tile = grid.tile_size;
             let mut n = 0;
             for path in store.list(&prefix) {
                 if !path.ends_with(".png") {
                     continue;
                 }
                 let Some(raw) = store.read(&path) else { continue };
-                let (rgba, _w, _h) = match decode_tile_png(&raw, MAX_DIM) {
+                let (rgba, w, h) = match decode_tile_png(&raw, tile) {
                     Ok(v) => v,
                     Err(_) => continue,
                 };
+                if (w, h) != (tile, tile) {
+                    continue;
+                }
                 let key = &path[prefix.len()..path.len() - 4];
-                let (tx, ty) = TileGrid::tile_index(key);
+                let Some((tx, ty)) = TileGrid::parse_tile_index(key) else {
+                    continue;
+                };
                 grid.set_tile(tx, ty, &rgba);
                 n += 1;
             }
@@ -746,6 +823,65 @@ mod tests {
         assert_eq!(docs_slash, vec!["docs/a.png", "docs/b.png"]);
         assert_eq!(s.list("docs2"), vec!["docs2/c.png"]);
         assert!(s.list("nonexistent").is_empty());
+    }
+
+    #[test]
+    fn local_fs_store_rejects_traversal_and_symlinks() {
+        // SEC-NEW-01.1/01.2: absolute, traversal and temp names are refused;
+        // symlinked directories are neither followed nor listed
+        let root = std::env::temp_dir().join(format!("gpen-sec-{}", now_ms()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut store = LocalFsStore::new(&root);
+        assert!(store.write("/etc/passwd", b"x").is_err());
+        assert!(store.write("../escape", b"x").is_err());
+        assert!(store.write("a/../../escape", b"x").is_err());
+        assert!(store.write("a.gpen-tmp-1", b"x").is_err());
+        assert_eq!(store.read("../../etc/passwd"), None);
+        store.write("docs/a.png", b"ok").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(
+                std::path::Path::new("/etc"),
+                root.join("docs/links"),
+            )
+            .unwrap();
+        }
+        let listed = store.list("docs");
+        assert!(listed.iter().all(|p| !p.contains("links")), "{listed:?}");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn list_walks_only_the_prefix_subtree() {
+        // PERF-NEW-04.4: prefix lists start at the prefix
+        let root = std::env::temp_dir().join(format!("gpen-lst-{}", now_ms()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut store = LocalFsStore::new(&root);
+        store.write("books/a.json", b"1").unwrap();
+        store.write("books/b/c.json", b"2").unwrap();
+        store.write("stamps/x.png", b"3").unwrap();
+        let mut books = store.list("books");
+        books.sort();
+        assert_eq!(books, vec!["books/a.json", "books/b/c.json"]);
+        assert_eq!(store.list("books/a.json"), vec!["books/a.json"]);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn load_skips_bad_keys_and_wrong_tile_sizes() {
+        // SEC-NEW-03.2/03.3: only tile-sized PNGs under exact tile keys load
+        use super::persistence::PagePersistence;
+        use gpen_core::raster::{PageSize, TileGrid};
+        let mut store = MemoryStore::new();
+        let good = gpen_format::encode_tile_png(&vec![7u8; 64 * 64 * 4], 64).unwrap();
+        let bad = gpen_format::encode_tile_png(&vec![9u8; 64 * 64 * 4], 64).unwrap();
+        store.write("docs/d/tiles/0,0.png", &good).unwrap();
+        store.write("docs/d/tiles/zzz.png", &bad).unwrap();
+        store.write("docs/d/tiles/1,0.png", b"not png").unwrap();
+        let mut grid = TileGrid::new(PageSize { width: 128, height: 128 }, 64);
+        assert_eq!(PagePersistence::load(&mut grid, &store, "d"), 1);
+        assert_eq!(grid.get_pixel(0, 0), Some([7, 7, 7, 7]));
+        assert_eq!(PagePersistence::load(&mut grid, &store, "../evil"), 0);
     }
 
     #[test]

@@ -263,14 +263,19 @@ pub fn flood_select(grid: &TileGrid, sx_in: f64, sy_in: f64, opts: &FloodOpts) -
 /// to an integer and the result is clamped into `bounds` (page px) so a mask
 /// near the top/left border never yields negative coords.
 pub fn grow_mask(m: &SelMask, r: f64, bounds: Option<(usize, usize)>) -> Option<SelMask> {
-    let pad = r.floor() as i32;
+    // SEC-NEW-02.2: NaN/Infinity/huge radii would overflow the padded buffer
+    if !r.is_finite() || r <= 0.0 {
+        return Some(m.clone());
+    }
+    let pad = r.min(512.0).floor() as i32;
     if pad <= 0 {
         return Some(m.clone());
     }
     let pad = pad as usize;
-    let w = m.w + 2 * pad;
-    let h = m.h + 2 * pad;
-    let mut cur = vec![0u8; w * h];
+    let w = m.w.checked_add(2 * pad)?;
+    let h = m.h.checked_add(2 * pad)?;
+    let area = w.checked_mul(h)?;
+    let mut cur = vec![0u8; area];
     for y in 0..m.h {
         let dst = (y + pad) * w + pad;
         cur[dst..dst + m.w].copy_from_slice(&m.data[y * m.w..(y + 1) * m.w]);
@@ -583,14 +588,20 @@ pub fn rotate_mask(grid: &mut TileGrid, m: &SelMask, deg: u32) -> Option<SelMask
 /// Stretch the selected object by (fx, fy) (nearest-neighbour sampling of
 /// the ink, anchored at the bbox corner).
 pub fn stretch_mask(grid: &mut TileGrid, m: &SelMask, fx: f64, fy: f64) -> Option<SelMask> {
-    if fx <= 0.0 || fy <= 0.0 {
+    // SEC-NEW-02.2: NaN slips past `<= 0.0` and huge scales would OOM-abort
+    if !fx.is_finite() || !fy.is_finite() || fx <= 0.0 || fy <= 0.0 {
         return Some(m.clone());
     }
     let (ox, oy, w, h) = (m.ox, m.oy, m.w, m.h);
+    let nw_f = (w as f64 * fx).round().max(1.0);
+    let nh_f = (h as f64 * fy).round().max(1.0);
+    if nw_f > 8192.0 || nh_f > 8192.0 {
+        return Some(m.clone());
+    }
     let (src, sel) = read_region(grid, m);
     erase_mask(grid, m);
-    let nw = (w as f64 * fx).round().max(1.0) as usize;
-    let nh = (h as f64 * fy).round().max(1.0) as usize;
+    let nw = nw_f as usize;
+    let nh = nh_f as usize;
     let mut data = vec![0u8; nw * nh];
     for dy in 0..nh {
         for dx in 0..nw {

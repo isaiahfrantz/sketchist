@@ -32,6 +32,9 @@ pub type FormatResult<T> = std::result::Result<T, FormatError>;
 /// Hard ceiling for decode dimensions (tiles are 256px; stamps ≤ 4k).
 pub const MAX_DIM: u32 = 4096;
 
+/// Hard ceiling for encoded input length (SEC-NEW-03.1).
+pub const MAX_INPUT_BYTES: usize = 16 * 1024 * 1024;
+
 /// Straight-alpha RGBA tile → PNG bytes. Fallible: mismatched buffers or
 /// zero size are errors, not panics (review BUG-STORAGE-01.5).
 pub fn encode_tile_png(rgba: &[u8], size: u32) -> FormatResult<Vec<u8>> {
@@ -61,6 +64,10 @@ pub fn encode_tile_png(rgba: &[u8], size: u32) -> FormatResult<Vec<u8>> {
 /// IHDR is validated (and the allocation bounded) BEFORE any inflate; only
 /// Rgba color type is accepted (stamps may add conversion later).
 pub fn decode_tile_png(png: &[u8], max_dim: u32) -> FormatResult<(Vec<u8>, u32, u32)> {
+    // SEC-NEW-03.1: bound the input before the parser touches any chunks
+    if png.len() > MAX_INPUT_BYTES {
+        return Err(FormatError::BadPng("png exceeds 16 MB".to_string()));
+    }
     let decoder = png::Decoder::new(png);
     let mut reader = decoder
         .read_info()
@@ -118,6 +125,16 @@ mod tests {
     fn encode_rejects_mismatched_buffers_and_zero_size() {
         assert_eq!(encode_tile_png(&[0u8; 7], 4), Err(FormatError::SizeMismatch));
         assert_eq!(encode_tile_png(&[], 0), Err(FormatError::DimTooLarge { dim: 0 }));
+    }
+
+    #[test]
+    fn decode_rejects_oversized_input() {
+        // SEC-NEW-03.1: bounded before chunk parsing
+        let big = vec![0u8; MAX_INPUT_BYTES + 1];
+        assert!(matches!(
+            decode_tile_png(&big, MAX_DIM),
+            Err(FormatError::BadPng(_))
+        ));
     }
 
     #[test]
