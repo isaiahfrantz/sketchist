@@ -16,6 +16,7 @@ import 'lib.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_web.dart';
 
+import 'selection.dart';
 import 'stroke.dart';
 
 abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
@@ -42,6 +43,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CellShapeDto dco_decode_box_autoadd_cell_shape_dto(dynamic raw);
 
   @protected
+  ClipDto dco_decode_box_autoadd_clip_dto(dynamic raw);
+
+  @protected
   double dco_decode_box_autoadd_f_64(dynamic raw);
 
   @protected
@@ -49,6 +53,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RepeatSpecDto dco_decode_box_autoadd_repeat_spec_dto(dynamic raw);
+
+  @protected
+  SelMaskDto dco_decode_box_autoadd_sel_mask_dto(dynamic raw);
+
+  @protected
+  int dco_decode_box_autoadd_u_32(dynamic raw);
 
   @protected
   CellBorderDto dco_decode_cell_border_dto(dynamic raw);
@@ -61,6 +71,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CellShapeDto dco_decode_cell_shape_dto(dynamic raw);
+
+  @protected
+  ClipDto dco_decode_clip_dto(dynamic raw);
 
   @protected
   DirtyTile dco_decode_dirty_tile(dynamic raw);
@@ -93,6 +106,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Float64List dco_decode_list_prim_f_64_strict(dynamic raw);
 
   @protected
+  Uint32List dco_decode_list_prim_u_32_strict(dynamic raw);
+
+  @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
 
   @protected
@@ -105,10 +121,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<TemplateDto> dco_decode_list_template_dto(dynamic raw);
 
   @protected
+  ClipDto? dco_decode_opt_box_autoadd_clip_dto(dynamic raw);
+
+  @protected
   double? dco_decode_opt_box_autoadd_f_64(dynamic raw);
 
   @protected
   int? dco_decode_opt_box_autoadd_i_32(dynamic raw);
+
+  @protected
+  SelMaskDto? dco_decode_opt_box_autoadd_sel_mask_dto(dynamic raw);
+
+  @protected
+  int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw);
 
   @protected
   Point dco_decode_point(dynamic raw);
@@ -124,6 +152,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SampleDto dco_decode_sample_dto(dynamic raw);
+
+  @protected
+  SelMaskDto dco_decode_sel_mask_dto(dynamic raw);
 
   @protected
   TemplateDto dco_decode_template_dto(dynamic raw);
@@ -160,6 +191,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ClipDto sse_decode_box_autoadd_clip_dto(SseDeserializer deserializer);
+
+  @protected
   double sse_decode_box_autoadd_f_64(SseDeserializer deserializer);
 
   @protected
@@ -169,6 +203,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RepeatSpecDto sse_decode_box_autoadd_repeat_spec_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  SelMaskDto sse_decode_box_autoadd_sel_mask_dto(SseDeserializer deserializer);
+
+  @protected
+  int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
   CellBorderDto sse_decode_cell_border_dto(SseDeserializer deserializer);
@@ -181,6 +221,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CellShapeDto sse_decode_cell_shape_dto(SseDeserializer deserializer);
+
+  @protected
+  ClipDto sse_decode_clip_dto(SseDeserializer deserializer);
 
   @protected
   DirtyTile sse_decode_dirty_tile(SseDeserializer deserializer);
@@ -217,6 +260,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Float64List sse_decode_list_prim_f_64_strict(SseDeserializer deserializer);
 
   @protected
+  Uint32List sse_decode_list_prim_u_32_strict(SseDeserializer deserializer);
+
+  @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
@@ -229,10 +275,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<TemplateDto> sse_decode_list_template_dto(SseDeserializer deserializer);
 
   @protected
+  ClipDto? sse_decode_opt_box_autoadd_clip_dto(SseDeserializer deserializer);
+
+  @protected
   double? sse_decode_opt_box_autoadd_f_64(SseDeserializer deserializer);
 
   @protected
   int? sse_decode_opt_box_autoadd_i_32(SseDeserializer deserializer);
+
+  @protected
+  SelMaskDto? sse_decode_opt_box_autoadd_sel_mask_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
   Point sse_decode_point(SseDeserializer deserializer);
@@ -248,6 +308,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SampleDto sse_decode_sample_dto(SseDeserializer deserializer);
+
+  @protected
+  SelMaskDto sse_decode_sel_mask_dto(SseDeserializer deserializer);
 
   @protected
   TemplateDto sse_decode_template_dto(SseDeserializer deserializer);
@@ -289,6 +352,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_clip_dto(ClipDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_box_autoadd_f_64(double self, SseSerializer serializer);
 
   @protected
@@ -301,6 +367,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_sel_mask_dto(
+    SelMaskDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
+
+  @protected
   void sse_encode_cell_border_dto(CellBorderDto self, SseSerializer serializer);
 
   @protected
@@ -311,6 +386,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_cell_shape_dto(CellShapeDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_clip_dto(ClipDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_dirty_tile(DirtyTile self, SseSerializer serializer);
@@ -358,6 +436,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_prim_u_32_strict(
+    Uint32List self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_prim_u_8_strict(
     Uint8List self,
     SseSerializer serializer,
@@ -379,10 +463,31 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_clip_dto(
+    ClipDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_f_64(double? self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_box_autoadd_i_32(int? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_sel_mask_dto(
+    SelMaskDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_list_prim_u_8_strict(
+    Uint8List? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_point(Point self, SseSerializer serializer);
@@ -398,6 +503,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_sample_dto(SampleDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_sel_mask_dto(SelMaskDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_template_dto(TemplateDto self, SseSerializer serializer);
