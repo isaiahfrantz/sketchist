@@ -10,3 +10,4 @@ flutter/.dart_tool/
 .gradle/
 flutter/.flutter-plugins
 flutter/.flutter-plugins-dependencies
+/build/
