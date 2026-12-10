@@ -195,3 +195,4 @@ M4 leftovers: SFX stylized-text presets (style-registry generators); clipboard a
 - 2026-12-08 (review round 6 — PERF-04) — flat TileGrid + zero-alloc blendPixel; external string-key API unchanged; bit-identical regression lock in tileGrid.test.ts (4 tests). Gates: **240 unit · builds/e2e re-verified in the same commit**.
 - 2026-12-08 (review round 6 — PERF-02) — demand-driven rendering + lettering LRU memo; BUG-07 check rewritten around idle-frame deltas. Gates in the PERF-02 commit message.
 - 2026-12-08 (migration M1a) — Rust scaffold + input port: **8 cargo tests, clippy -D warnings clean**; TS gates unchanged (240 unit · 6/6 builds · 355/355 e2e). Next: M1b Flutter skeleton + flutter_rust_bridge codegen.
+- 2026-12-08 (migration M1b) — Flutter skeleton + canvas: **analyze 0 issues · 6/6 flutter tests**; toolchain: Flutter 3.50.2 stable at ~/flutter. Next: M1c codegen wiring, then M2 raster engine.

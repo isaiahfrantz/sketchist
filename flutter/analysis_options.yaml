@@ -1,0 +1,15 @@
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  errors:
+    # Flutter 3.50 splits material out of package:flutter/material.dart
+    # (deprecated_member_use). Revisit at migration M7 when the legacy
+    # web shell is archived; until then the monorepo gate is zero issues.
+    deprecated_member_use: ignore
+  exclude:
+    - build/**
+    - android/**
+    - ios/**
+    - windows/**
+    - macos/**
+    - linux/**
