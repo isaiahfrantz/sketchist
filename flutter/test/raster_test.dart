@@ -28,12 +28,16 @@ class FakeRasterBackend implements RasterBackend {
   }
 
   @override
-  Future<int> beginStroke(int surface, String toolId) async {
+  Future<int> beginStroke(int surface, String toolId,
+          {ToolConfigDto? config}) async {
     surfaces.add(surface);
     final s = next++;
     sessions.add(s);
     return s;
   }
+
+  @override
+  Future<List<DirtyTile>> floodFill(FloodFillDto opts) async => const [];
 
   @override
   Future<List<DirtyTile>> push(int session, List<SampleDto> samples) async {
@@ -64,12 +68,12 @@ void main() {
       await c.begin('core.pen');
       expect(backend.surfaces, [1]);
       expect(c.cache, isNotNull);
-      expect(c.cache!.tiles, isEmpty);
+      expect(c.cache!.keys, isEmpty);
     });
 
     test('feed merges dirty tiles and notifies per tile', () async {
       final backend = FakeRasterBackend();
-      final keys = <String>[];
+      final keys = <int>[];
       final c = StrokeController(
         backend: backend,
         surface: 1,
@@ -78,8 +82,8 @@ void main() {
       await c.begin('core.pen');
       await c.feed(const [SampleDto(x: 1, y: 2, t: 0, pressure: 0.5, pointerKind: PointerKindDto.pen, buttons: 0, tiltX: 0.0, tiltY: 0.0)]);
       expect(backend.pushes, [c.session]);
-      expect(c.cache!.tiles.keys, ['0,0', '1,0']);
-      expect(keys, ['0,0', '1,0']);
+      expect(c.cache!.keys, {0, 1});
+      expect(keys, [0, 1]);
     });
 
     test('feed with no samples is a no-op', () async {
@@ -127,13 +131,13 @@ void main() {
         ],
         2,
       );
-      expect(images.loaded.keys, unorderedEquals(['0,0', '1,0']));
+      expect(images.loaded.keys, unorderedEquals([0, 1]));
       expect(notifies, 1);
       // a second upload to the same key must invalidate, never freeze
-      final first = images.loaded['0,0'];
+      final first = images.loaded[0];
       await images.uploadDirty([DirtyTile(tx: 0, ty: 0, data: Uint8List(16))], 2);
       expect(
-        identical(images.loaded['0,0'], first),
+        identical(images.loaded[0], first),
         isFalse,
         reason: 'dirty tiles must invalidate the cached image',
       );
@@ -165,7 +169,7 @@ void main() {
       );
       await c.begin('core.pen', tileSize: 2);
       await c.feed(const [SampleDto(x: 1, y: 1, t: 0, pressure: 0.5, pointerKind: PointerKindDto.pen, buttons: 0, tiltX: 0.0, tiltY: 0.0)]);
-      expect(images.loaded.keys, unorderedEquals(['0,0', '1,0']));
+      expect(images.loaded.keys, unorderedEquals([0, 1]));
     });
   });
 }

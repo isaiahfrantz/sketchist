@@ -2,25 +2,30 @@ import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 
+import 'dart:ui' as ui show PointMode;
+
 import 'bridge/selection.dart';
+import 'bridge/stroke.dart';
 
 /// Selection over FFI (M4b): page registry + magic-select endpoints behind an
 /// injectable interface (same pattern as `RasterBackend` / `CellsBackend`).
 abstract class SelectionBackend {
   Future<int> openPage(int width, int height);
-  Future<void> stamp(int page, int x, int y, int r, int g, int b);
+  Future<List<DirtyTile>> stamp(int page, int x, int y, int r, int g, int b);
   Future<Uint8List?> pixel(int page, int x, int y);
   Future<SelMaskDto?> flood(int page, int x, int y, int tolerance, int gap);
   Future<SelMaskDto?> grow(SelMaskDto mask, double r, int? boundsW, int? boundsH);
   Future<SelMaskDto?> shrink(SelMaskDto mask, int r);
   Future<ClipDto?> extract(int page, SelMaskDto mask);
-  Future<void> erase(int page, SelMaskDto mask);
-  Future<int> recolor(int page, SelMaskDto mask, int r, int g, int b);
-  Future<int> invert(int page, SelMaskDto mask);
-  Future<SelMaskDto?> flip(int page, SelMaskDto mask, bool horizontal);
-  Future<SelMaskDto?> rotate(int page, SelMaskDto mask, int deg);
-  Future<SelMaskDto?> stretch(int page, SelMaskDto mask, double fx, double fy);
-  Future<void> paste(int page, ClipDto clip, int dx, int dy);
+  // CORR-NEW-03: mutating edits hand the changed tiles back so the canvas
+  // uploads them immediately instead of waiting for a later brush stroke.
+  Future<List<DirtyTile>> erase(int page, SelMaskDto mask);
+  Future<List<DirtyTile>> recolor(int page, SelMaskDto mask, int r, int g, int b);
+  Future<List<DirtyTile>> invert(int page, SelMaskDto mask);
+  Future<SelEditDto?> flip(int page, SelMaskDto mask, bool horizontal);
+  Future<SelEditDto?> rotate(int page, SelMaskDto mask, int deg);
+  Future<SelEditDto?> stretch(int page, SelMaskDto mask, double fx, double fy);
+  Future<List<DirtyTile>> paste(int page, ClipDto clip, int dx, int dy);
   Future<bool> closePage(int page);
 }
 
@@ -32,7 +37,7 @@ class FfiSelectionBackend implements SelectionBackend {
       pageOpen(width: width, height: height);
 
   @override
-  Future<void> stamp(int page, int x, int y, int r, int g, int b) =>
+  Future<List<DirtyTile>> stamp(int page, int x, int y, int r, int g, int b) =>
       pageStamp(page: page, x: x, y: y, r: r, g: g, b: b);
 
   @override
@@ -61,27 +66,27 @@ class FfiSelectionBackend implements SelectionBackend {
       selExtract(page: page, mask: mask);
 
   @override
-  Future<void> erase(int page, SelMaskDto mask) =>
+  Future<List<DirtyTile>> erase(int page, SelMaskDto mask) =>
       selErase(page: page, mask: mask);
 
   @override
-  Future<int> recolor(int page, SelMaskDto mask, int r, int g, int b) =>
+  Future<List<DirtyTile>> recolor(int page, SelMaskDto mask, int r, int g, int b) =>
       selRecolor(page: page, mask: mask, r: r, g: g, b: b);
 
   @override
-  Future<int> invert(int page, SelMaskDto mask) =>
+  Future<List<DirtyTile>> invert(int page, SelMaskDto mask) =>
       selInvert(page: page, mask: mask);
 
   @override
-  Future<SelMaskDto?> flip(int page, SelMaskDto mask, bool horizontal) =>
+  Future<SelEditDto?> flip(int page, SelMaskDto mask, bool horizontal) =>
       selFlip(page: page, mask: mask, horizontal: horizontal);
 
   @override
-  Future<SelMaskDto?> rotate(int page, SelMaskDto mask, int deg) =>
+  Future<SelEditDto?> rotate(int page, SelMaskDto mask, int deg) =>
       selRotate(page: page, mask: mask, deg: deg);
 
   @override
-  Future<SelMaskDto?> stretch(
+  Future<SelEditDto?> stretch(
     int page,
     SelMaskDto mask,
     double fx,
@@ -90,7 +95,7 @@ class FfiSelectionBackend implements SelectionBackend {
       selStretch(page: page, mask: mask, fx: fx, fy: fy);
 
   @override
-  Future<void> paste(int page, ClipDto clip, int dx, int dy) =>
+  Future<List<DirtyTile>> paste(int page, ClipDto clip, int dx, int dy) =>
       selPaste(page: page, clip: clip, dx: dx, dy: dy);
 
   @override
@@ -131,22 +136,42 @@ class AntsPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (edges.isEmpty) return;
     final s = scale <= 0 ? 1.0 : scale;
-    final haloPaint = Paint()..color = halo;
-    final bluePaint = Paint()..color = color;
     final haloSize = 3.0 / s;
     final blueSize = 1.5 / s;
-    for (final e in edges) {
-      canvas.drawRect(
-        Rect.fromLTWH(e.dx - haloSize / 2, e.dy - haloSize / 2, haloSize, haloSize),
-        haloPaint,
-      );
+    // PERF-NEW-04.1: two batched point draws per tick instead of up to 30k
+    // individual drawRect calls on complex line-art selections.
+    final haloPts = Float32List(edges.length * 2);
+    final bluePts = Float32List(edges.length * 2);
+    var blue = 0;
+    for (var i = 0; i < edges.length; i++) {
+      final e = edges[i];
+      haloPts[i * 2] = e.dx;
+      haloPts[i * 2 + 1] = e.dy;
       if (((e.dx + e.dy + phase) % 2).round() == 0) {
-        canvas.drawRect(
-          Rect.fromLTWH(e.dx - blueSize / 2, e.dy - blueSize / 2, blueSize, blueSize),
-          bluePaint,
-        );
+        bluePts[blue * 2] = e.dx;
+        bluePts[blue * 2 + 1] = e.dy;
+        blue++;
       }
+    }
+    canvas.drawRawPoints(
+      ui.PointMode.points,
+      haloPts,
+      Paint()
+        ..color = halo
+        ..strokeWidth = haloSize
+        ..strokeCap = StrokeCap.square,
+    );
+    if (blue > 0) {
+      canvas.drawRawPoints(
+        ui.PointMode.points,
+        Float32List.sublistView(bluePts, 0, blue * 2),
+        Paint()
+          ..color = color
+          ..strokeWidth = blueSize
+          ..strokeCap = StrokeCap.square,
+      );
     }
   }
 

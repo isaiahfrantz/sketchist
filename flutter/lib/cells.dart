@@ -160,6 +160,11 @@ class CellOutlinePainter extends CustomPainter {
   void _dashClosed(Canvas canvas, Paint paint, List<Offset> pts) {
     const dash = 10.0;
     const gap = 6.0;
+    // CORR-NEW-06.1: carry the dash phase across vertices along the total
+    // perimeter arc length; resetting per vertex turned dense polygons
+    // (ellipse / repeat cells) into 100% solid strokes.
+    var remain = dash;
+    var drawing = true;
     for (var i = 0; i < pts.length; i++) {
       final a = pts[i];
       final b = pts[(i + 1) % pts.length];
@@ -168,9 +173,16 @@ class CellOutlinePainter extends CustomPainter {
       final dir = (b - a) / len;
       var t = 0.0;
       while (t < len) {
-        final end = (t + dash).clamp(0.0, len);
-        canvas.drawLine(a + dir * t, a + dir * end, paint);
-        t = end + gap;
+        final take = remain < len - t ? remain : len - t;
+        if (drawing) {
+          canvas.drawLine(a + dir * t, a + dir * (t + take), paint);
+        }
+        t += take;
+        remain -= take;
+        if (remain <= 0) {
+          drawing = !drawing;
+          remain = drawing ? dash : gap;
+        }
       }
     }
   }
@@ -371,6 +383,11 @@ class CellEditPainter extends CustomPainter {
   void _dashClosed(Canvas canvas, Paint paint, List<Offset> pts) {
     const dash = 10.0;
     const gap = 6.0;
+    // CORR-NEW-06.1: carry the dash phase across vertices along the total
+    // perimeter arc length; resetting per vertex turned dense polygons
+    // (ellipse / repeat cells) into 100% solid strokes.
+    var remain = dash;
+    var drawing = true;
     for (var i = 0; i < pts.length; i++) {
       final a = pts[i];
       final b = pts[(i + 1) % pts.length];
@@ -379,9 +396,16 @@ class CellEditPainter extends CustomPainter {
       final dir = (b - a) / len;
       var t = 0.0;
       while (t < len) {
-        final end = (t + dash).clamp(0.0, len);
-        canvas.drawLine(a + dir * t, a + dir * end, paint);
-        t = end + gap;
+        final take = remain < len - t ? remain : len - t;
+        if (drawing) {
+          canvas.drawLine(a + dir * t, a + dir * (t + take), paint);
+        }
+        t += take;
+        remain -= take;
+        if (remain <= 0) {
+          drawing = !drawing;
+          remain = drawing ? dash : gap;
+        }
       }
     }
   }

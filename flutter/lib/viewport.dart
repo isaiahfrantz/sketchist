@@ -2,6 +2,8 @@ import 'dart:ui' show Offset;
 
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
+
 /// Viewport transform for the GutterPen canvas: pan / zoom / rotate
 /// (port of the apps/web/src/lib/view.ts semantics; SPEC §1, M1 scope).
 ///
@@ -9,7 +11,9 @@ import 'dart:math' as math;
 /// · (page · scale). Review UX-01: zoom/rotate must be rotation-aware and
 /// keep their focal point pinned; screenToPage/pageToScreen expose the exact
 /// inverse for drawing, hit-testing and selection.
-class CanvasViewport {
+/// PERF-NEW-04.2: the viewport notifies painters via `repaint:` instead of
+/// forcing widget rebuilds through setState on every gesture frame.
+class CanvasViewport extends ChangeNotifier {
   CanvasViewport({
     this.offsetX = 0,
     this.offsetY = 0,
@@ -28,6 +32,7 @@ class CanvasViewport {
   void panBy(double dx, double dy) {
     offsetX += dx;
     offsetY += dy;
+    notifyListeners();
   }
 
   /// Screen → page (exact inverse of [pageToScreen]).
@@ -60,6 +65,7 @@ class CanvasViewport {
     if (ns == scale) return;
     _pinPagePointTo(screenToPage(Offset(cx, cy)), cx, cy, ns, rotation);
     scale = ns;
+    notifyListeners();
   }
 
   void rotateBy(double radians) {
@@ -72,6 +78,7 @@ class CanvasViewport {
     final Offset focalPage = screenToPage(Offset(cx, cy));
     rotation += radians;
     _pinPagePointTo(focalPage, cx, cy, scale, rotation);
+    notifyListeners();
   }
 
   /// Solve for the offset so [page] maps to (cx, cy) under (scale, rotation).
@@ -94,5 +101,6 @@ class CanvasViewport {
     scale = (usableW / w).clamp(minScale, maxScale);
     offsetX = (vw - w * scale) / 2;
     offsetY = margin;
+    notifyListeners();
   }
 }

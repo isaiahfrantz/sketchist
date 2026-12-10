@@ -3,24 +3,31 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show ChangeNotifier, Listenable;
+import 'package:flutter/scheduler.dart' show SchedulerBinding;
 
 import 'bridge/selection.dart';
 import 'bridge/stroke.dart';
 
+/// Stable integer tile key (PERF-NEW-03.4: no "tx,ty" String round-trips).
+int tileKey(int tx, int ty) => (ty << 16) | tx;
+
 /// Page-side raster pipeline (M2b): stroke sessions live in Rust (`gpen-ffi`);
-/// Dart holds a tile cache and notifies the view about changed tiles. The
-/// backend is injectable so all controller logic is testable without the
-/// native library (same pattern as `StatsBackend`).
+/// Dart notifies the view about changed tiles. The backend is injectable so
+/// all controller logic is testable without the native library.
 abstract class RasterBackend {
   /// Open a persistent surface (page/cell canvas); survives strokes.
   Future<int> openSurface(int width, int height);
   Future<bool> closeSurface(int surface);
 
   /// Attach a stroke session to a surface (BUG-FFI-02: sessions no longer
-  /// own grids, so stroke N sees stroke N-1's pixels).
-  Future<int> beginStroke(int surface, String toolId);
+  /// own grids, so stroke N sees stroke N-1's pixels). Returns 0 when the
+  /// tool is not stroke-paintable or the surface is dead (CORR-NEW-05.2).
+  Future<int> beginStroke(int surface, String toolId, {ToolConfigDto? config});
   Future<List<DirtyTile>> push(int session, List<SampleDto> samples);
   Future<bool> endStroke(int session);
+
+  /// Flood-fill a region (CORR-NEW-05.1: the endpoint was missing here).
+  Future<List<DirtyTile>> floodFill(FloodFillDto opts);
 }
 
 class FfiRasterBackend implements RasterBackend {
@@ -34,8 +41,8 @@ class FfiRasterBackend implements RasterBackend {
   Future<bool> closeSurface(int surface) => pageClose(page: surface);
 
   @override
-  Future<int> beginStroke(int surface, String toolId) =>
-      strokeOpen(surface: surface, toolId: toolId);
+  Future<int> beginStroke(int surface, String toolId, {ToolConfigDto? config}) =>
+      strokeOpen(surface: surface, toolId: toolId, config: config);
 
   @override
   Future<List<DirtyTile>> push(int session, List<SampleDto> samples) =>
@@ -44,46 +51,57 @@ class FfiRasterBackend implements RasterBackend {
   @override
   Future<bool> endStroke(int session) => strokeClose(session: session);
 
+  @override
+  Future<List<DirtyTile>> floodFill(FloodFillDto opts) =>
+      surfaceFloodFill(opts: opts);
 }
 
-/// Tiles touched since the last frame, keyed "tx,ty".
+/// Dirty tile keys since the last frame. PERF-NEW-03.3: the cache tracks
+/// WHICH tiles changed; pixel bytes never ride on the Dart heap (Rust owns
+/// the grid, the GPU owns the uploaded image).
 class TileCache {
   TileCache(this.tileSize);
 
   final int tileSize;
-  final Map<String, Uint8List> _tiles = {};
+  final Set<int> _keys = {};
 
-  Map<String, Uint8List> get tiles => Map.unmodifiable(_tiles);
+  Set<int> get keys => _keys;
 
   void merge(List<DirtyTile> dirty) {
     for (final t in dirty) {
-      _tiles['${t.tx},${t.ty}'] = t.data;
+      _keys.add(tileKey(t.tx, t.ty));
     }
   }
 
-  void clear() => _tiles.clear();
+  void clear() => _keys.clear();
 }
 
-/// Decoded tile images (review BUG-RASTER-01 fix): dirty tiles are uploaded
-/// as raw premultiplied RGBA (no PNG round-trip), superseded images are
-/// retired (disposed one generation later, never mid-paint) and listeners are
-/// notified so `CustomPaint(repaint:)` repaints without widget rebuilds.
+/// Decoded tile images (review BUG-RASTER-01 fix): dirty tiles upload as raw
+/// premultiplied RGBA (no PNG round-trip); superseded images are retired and
+/// disposed only after the next frame is submitted (CORR-NEW-02).
 abstract class TileImages {
   void bind(int surface);
   Future<void> uploadDirty(List<DirtyTile> dirty, int tileSize);
-  Map<String, ui.Image> get loaded;
+
+  /// Integer-keyed view; PERF-NEW-03.4: no defensive clone per paint.
+  Map<int, ui.Image> get loaded;
   Listenable get notifier;
   void dispose();
 }
 
-/// Uploads raw premultiplied dirty tiles straight into [ui.Image]s; keys are
-/// "tx,ty". Superseded images go to a retired list disposed one generation
-/// later so a frame mid-paint never touches a disposed handle.
 class FfiTileImages extends ChangeNotifier implements TileImages {
   FfiTileImages();
 
-  final Map<String, ui.Image> _loaded = {};
+  final Map<int, ui.Image> _loaded = {};
   final List<ui.Image> _retired = [];
+
+  /// Monotonic per-tile generations (PERF-NEW-03.2): a slower decode that
+  /// finishes after a newer batch must not overwrite it. Generations beat
+  /// an await-chain queue here: awaiting a future created in another zone
+  /// (e.g. the widget test's fake-async zone) deadlocks the upload.
+  final Map<int, int> _gen = {};
+  int _generation = 0;
+  bool _disposed = false;
 
   @override
   void bind(int surface) {
@@ -91,7 +109,7 @@ class FfiTileImages extends ChangeNotifier implements TileImages {
   }
 
   @override
-  Map<String, ui.Image> get loaded => Map.unmodifiable(_loaded);
+  Map<int, ui.Image> get loaded => _loaded;
 
   @override
   Listenable get notifier => this;
@@ -99,16 +117,35 @@ class FfiTileImages extends ChangeNotifier implements TileImages {
   @override
   Future<void> uploadDirty(List<DirtyTile> dirty, int tileSize) async {
     if (dirty.isEmpty) return;
+    // Stamp generations BEFORE awaiting decodes so overlapping batches
+    // resolve to the newest writer per tile.
+    final stamps = <int, int>{};
     for (final t in dirty) {
-      final key = '${t.tx},${t.ty}';
-      final img = await _decode(t.data, tileSize);
+      final key = tileKey(t.tx, t.ty);
+      stamps[key] = ++_generation;
+    }
+    // PERF-NEW-03.1: decode the whole batch concurrently, then swap in.
+    final decoded = await Future.wait(
+      dirty.map((t) => _decode(t.data, tileSize)),
+    );
+    if (_disposed) return;
+    for (var i = 0; i < dirty.length; i++) {
+      final img = decoded[i];
       if (img == null) continue;
+      final key = tileKey(dirty[i].tx, dirty[i].ty);
+      final gen = stamps[key]!;
+      final landed = _gen[key];
+      if (landed != null && landed > gen) continue; // newer batch won
+      _gen[key] = gen;
       final prev = _loaded[key];
       _loaded[key] = img;
       if (prev != null) _retired.add(prev);
     }
     notifyListeners();
-    _disposeRetired();
+    // CORR-NEW-02: dispose retired images only AFTER the next frame has
+    // been submitted; disposing synchronously can kill a handle the raster
+    // thread is still compositing.
+    SchedulerBinding.instance.addPostFrameCallback((_) => _disposeRetired());
   }
 
   /// Raw premultiplied RGBA -> ui.Image via dart:ui (no PNG codec).
@@ -134,6 +171,7 @@ class FfiTileImages extends ChangeNotifier implements TileImages {
 
   @override
   void dispose() {
+    _disposed = true;
     _disposeRetired();
     for (final img in _loaded.values) {
       img.dispose();
@@ -143,7 +181,7 @@ class FfiTileImages extends ChangeNotifier implements TileImages {
   }
 }
 
-/// Drives a Rust stroke session and caches its dirty tiles.
+/// Drives a Rust stroke session and tracks its dirty tile keys.
 class StrokeController {
   StrokeController({
     required this.backend,
@@ -156,7 +194,7 @@ class StrokeController {
 
   /// The persistent surface strokes draw onto (BUG-FFI-02).
   final int surface;
-  final void Function(String tileKey)? onDirty;
+  final void Function(int tileKey)? onDirty;
   final TileImages? images;
 
   TileCache? cache;
@@ -164,9 +202,16 @@ class StrokeController {
 
   int get session => _session ?? (throw StateError('stroke session not open'));
 
-  Future<void> begin(String toolId, {int tileSize = 256}) async {
+  Future<void> begin(
+    String toolId, {
+    int tileSize = 256,
+    ToolConfigDto? config,
+  }) async {
     await end();
-    _session = await backend.beginStroke(surface, toolId);
+    final id = await backend.beginStroke(surface, toolId, config: config);
+    // CORR-NEW-05.2: 0 is the error sentinel (non-painting tool / dead
+    // surface), never a live session handle.
+    _session = id == 0 ? null : id;
     cache = TileCache(tileSize);
     images?.bind(surface);
   }
@@ -180,7 +225,7 @@ class StrokeController {
     final cb = onDirty;
     if (cb != null) {
       for (final t in dirty) {
-        cb('${t.tx},${t.ty}');
+        cb(tileKey(t.tx, t.ty));
       }
     }
     final imgs = images;

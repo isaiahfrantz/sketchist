@@ -109,7 +109,9 @@ class _CanvasPaneState extends State<CanvasPane> {
                   _lastScale = 1;
                   _lastRot = 0;
                 },
-                onScaleUpdate: (s) => setState(() {
+                onScaleUpdate: (s) {
+                  // PERF-NEW-04.2: mutate the viewport and let its
+                  // ChangeNotifier repaint the painter — no setState per frame.
                   _userTransformed = true;
                   vp.panBy(s.focalPointDelta.dx, s.focalPointDelta.dy);
                   vp.zoomAt(
@@ -117,7 +119,7 @@ class _CanvasPaneState extends State<CanvasPane> {
                   vp.rotateAt(s.rotation - _lastRot, s.localFocalPoint.dx, s.localFocalPoint.dy);
                   _lastScale = s.scale;
                   _lastRot = s.rotation;
-                }),
+                },
                 child: CustomPaint(
                   key: const ValueKey<String>('sheet'),
                   painter: _SheetPainter(vp),
@@ -159,7 +161,7 @@ class _CanvasPaneState extends State<CanvasPane> {
 }
 
 class _SheetPainter extends CustomPainter {
-  _SheetPainter(this.vp);
+  _SheetPainter(this.vp) : super(repaint: vp);
 
   final CanvasViewport vp;
 

@@ -1,47 +1,69 @@
 import 'package:flutter/widgets.dart';
 
 import 'raster.dart';
+import 'viewport.dart';
 
-/// Draws decoded dirty tiles at page coordinates (identity transform for now;
-/// the viewport transform arrives with M3 cells). M2c.
+/// Draws decoded dirty tiles at page coordinates through an optional
+/// [viewport] transform (M3 cells / page pan-zoom). M2c.
 class RasterPane extends StatelessWidget {
-  const RasterPane({super.key, required this.tiles, this.tileSize = 256});
+  const RasterPane({
+    super.key,
+    required this.tiles,
+    this.tileSize = 256,
+    this.viewport,
+  });
 
   final TileImages tiles;
   final int tileSize;
 
+  /// Optional page transform; null = identity.
+  final CanvasViewport? viewport;
+
   @override
   Widget build(BuildContext context) {
-    // repaint on async tile uploads without widget-tree rebuilds
-    // (review BUG-RASTER-01); CustomPaint has no repaint param, so the
-    // notifier drives a ListenableBuilder around it.
-    return ListenableBuilder(
-      listenable: tiles.notifier,
-      builder: (context, _) => CustomPaint(
-        painter: RasterPainter(tiles: tiles, tileSize: tileSize),
+    // PERF-NEW-03.4 / PERF-NEW-04.2: CustomPainter accepts `repaint:` — the
+    // notifier drives render-object repaints with ZERO widget rebuilds (the
+    // old ListenableBuilder rebuilt the subtree on every upload).
+    return CustomPaint(
+      painter: RasterPainter(
+        tiles: tiles,
+        tileSize: tileSize,
+        viewport: viewport,
       ),
     );
   }
 }
 
 class RasterPainter extends CustomPainter {
-  RasterPainter({required this.tiles, required this.tileSize});
+  RasterPainter({
+    required this.tiles,
+    required this.tileSize,
+    this.viewport,
+  }) : super(repaint: tiles.notifier);
 
   final TileImages tiles;
   final int tileSize;
+  final CanvasViewport? viewport;
+
+  /// PERF-NEW-03.4: one hoisted Paint for the whole tile loop.
+  static final Paint _paint = Paint();
 
   @override
   void paint(Canvas canvas, Size size) {
-    for (final entry in tiles.loaded.entries) {
-      final parts = entry.key.split(',');
-      final tx = double.parse(parts[0]);
-      final ty = double.parse(parts[1]);
-      canvas.drawImage(
-        entry.value,
-        Offset(tx * tileSize, ty * tileSize),
-        Paint(),
-      );
+    canvas.save();
+    final vp = viewport;
+    if (vp != null) {
+      canvas.translate(vp.offsetX, vp.offsetY);
+      if (vp.rotation != 0) canvas.rotate(vp.rotation);
+      canvas.scale(vp.scale);
     }
+    final step = tileSize.toDouble();
+    tiles.loaded.forEach((key, img) {
+      final tx = key & 0xffff;
+      final ty = (key >> 16) & 0xffff;
+      canvas.drawImage(img, Offset(tx * step, ty * step), _paint);
+    });
+    canvas.restore();
   }
 
   @override
