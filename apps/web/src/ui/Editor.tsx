@@ -6,7 +6,7 @@ import {
   StampStore, makeBalloon, makeText, defaultLettering, LETTERING_PRESETS, readJson, writeJson,
   makeCell, newCellId, buildRepeatCell, CellTemplateStore, shapeBounds, fitShapeToBox,
   TEMPLATES, getTemplate,
-  type Cell, type StampMeta, type StampMask, type ToolSpec, type TopObject, type BalloonObject,
+  type Cell, type StampMeta, type StampMask, type ToolSpec, type TopObject, type BalloonObject, type LetteringStyle,
   type CellShape, type CellTemplate, type Pt,
 } from "@gutterpen/engine";
 import { clipboard, copySelection, copyShapeSelection, copyMaskSelection, eraseShapeSelection, pasteRasterAt, pasteObjects } from "../lib/clipboard";
@@ -53,6 +53,8 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   // BUG-17: "Save as template" gets a real modal — window.prompt() does not
   // exist in Electron (apps/desktop), and an accessible dialog beats a prompt
   const [saveTplFor, setSaveTplFor] = useState(false);
+  // user batch: long-press a selected bubble/text opens the lettering props
+  const [textPropsFor, setTextPropsFor] = useState<string | null>(null);
   const tplNameRef = useRef<HTMLInputElement>(null);
   // §6.38f: cell-outline popup (long-press the knob) + builder replace mode
   const [showCellOutline, setShowCellOutline] = useState(false);
@@ -137,6 +139,7 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
     else if (showTemplates) setShowTemplates(false);
     else if (showRepeatBuilder) setShowRepeatBuilder(false);
     else if (saveTplFor) setSaveTplFor(false);
+    else if (textPropsFor) setTextPropsFor(null);
     else if (addCellPage) setAddCellPage(null);
     else if (showExport && exporting === null) setShowExport(false);
     else if (showCellOutline) setShowCellOutline(false);
@@ -176,6 +179,25 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       // registry-driven dispatch (defaults + user rebinds from shortcuts.json)
+      // user batch: Ctrl+= / Ctrl+- scale the selected bubble/text font size
+      if (editor.mode === "letter" && editor.selectedObjectId && e.ctrlKey &&
+          (e.key === "=" || e.key === "+" || e.key === "-")) {
+        e.preventDefault();
+        const f = e.key === "-" ? 0.9 : 1.1;
+        const cur = editor.surface;
+        if (cur.kind === "page") {
+          const before = editor.snapshotScene(cur.pageId);
+          editor.setObjects(cur.pageId, editor.objectsOf(cur.pageId).map((o) =>
+            o.id === editor.selectedObjectId
+              ? { ...o, text: { ...o.text, fontSize: Math.max(6, Math.min(200, o.text.fontSize * f)) } }
+              : o));
+          editor.commitVector(cur.pageId, "objects", before,
+            { cells: editor.cellsOf(cur.pageId), objects: editor.objectsOf(cur.pageId) });
+          void editor.saveBook();
+          bump();
+        }
+        return;
+      }
       const norm = normalizeEvent(e);
       let id = findActionId(combosRef.current, norm);
       if (!id && e.key === "Backspace") id = findActionId(combosRef.current, "Delete");
@@ -579,7 +601,10 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
         } />
       <div id="main">
         <CanvasView editor={editor} version={version} requestRerender={bump} notify={(m) => setMsg(m)}
-          onCellOutline={() => setShowCellOutline(true)} />
+          onCellOutline={() => setShowCellOutline(true)}
+          onTextProps={() => {
+            if (editor.selectedObjectId) setTextPropsFor(editor.selectedObjectId);
+          }} />
         {editor.selectionMask && (
           <SelectionBar editor={editor} color={selectionColor} bump={bump} setMsg={setMsg} />
         )}
@@ -588,6 +613,10 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
           saveOverrides={saveOverrides} />
       </div>
       <Toolbar doUndo={doUndo} doRedo={doRedo} />
+      {textPropsFor && (
+        <TextPropsPopup editor={editor} id={textPropsFor} bump={bump}
+          onClose={() => setTextPropsFor(null)} />
+      )}
       {saveTplFor && (
         <div className="modal-back" onClick={() => setSaveTplFor(false)}>
           <div className="modal" role="dialog" aria-modal="true" aria-label="Save as template"
@@ -1749,6 +1778,74 @@ function DrawingsMenu({ editor, version, bump, onDeleteCell, onDuplicateCell, on
             )}
           </div>
         ))}
+      </div>
+    </div>
+  );
+}
+
+/** User batch: long-press lettering properties — font family, colour and
+ *  justification for the selected bubble / text object. */
+const rgbToHex = (c: { r: number; g: number; b: number }): string =>
+  "#" + [c.r, c.g, c.b].map((v) => Math.round(v).toString(16).padStart(2, "0")).join("");
+const hexToRgb = (h: string) => ({
+  r: parseInt(h.slice(1, 3), 16), g: parseInt(h.slice(3, 5), 16), b: parseInt(h.slice(5, 7), 16),
+});
+
+const FONT_FAMILIES: { id: string; label: string }[] = [
+  { id: "ui-monospace, Menlo, monospace", label: "Mono" },
+  { id: "system-ui, sans-serif", label: "Sans" },
+  { id: "Georgia, serif", label: "Serif" },
+  { id: "Impact, Haettenschweiler, sans-serif", label: "Impact" },
+];
+
+function TextPropsPopup({ editor, id, bump, onClose }: {
+  editor: BookEditor; id: string; bump(): void; onClose(): void;
+}) {
+  const s = editor.surface;
+  if (s.kind !== "page") return null;
+  const o = editor.objectsOf(s.pageId).find((x) => x.id === id);
+  if (!o) return null;
+  const apply = (patch: Partial<LetteringStyle>) => {
+    const before = editor.snapshotScene(s.pageId);
+    editor.setObjects(s.pageId, editor.objectsOf(s.pageId).map((x) =>
+      x.id === id ? { ...x, text: { ...x.text, ...patch } } : x));
+    editor.commitVector(s.pageId, "objects", before,
+      { cells: editor.cellsOf(s.pageId), objects: editor.objectsOf(s.pageId) });
+    void editor.saveBook();
+    bump();
+  };
+  return (
+    <div className="modal-back" onClick={onClose}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label="Text properties"
+        data-text-props-popup onClick={(e) => e.stopPropagation()}>
+        <h2>Text properties</h2>
+        <div className="row">
+          <label>Font
+            <select data-text-font value={o.text.fontFamily}
+              onChange={(e) => apply({ fontFamily: e.target.value })}>
+              {FONT_FAMILIES.map((f) => (
+                <option key={f.id} value={f.id}>{f.label}</option>
+              ))}
+            </select>
+          </label>
+          <label>Colour
+            <input type="color" data-text-color value={rgbToHex(o.text.color)}
+              onChange={(e) => apply({ color: hexToRgb(e.target.value) })} />
+          </label>
+        </div>
+        <div className="row" role="radiogroup" aria-label="Justification">
+          {(["left", "center", "right"] as const).map((a) => (
+            <label key={a}>
+              <input type="radio" name="text-align" data-text-align={a}
+                checked={o.text.align === a} onChange={() => apply({ align: a })} />
+              {a}
+            </label>
+          ))}
+        </div>
+        <div className="row spread">
+          <span className="sub">Ctrl+= / Ctrl+- resize the font</span>
+          <button onClick={onClose}>Done</button>
+        </div>
       </div>
     </div>
   );

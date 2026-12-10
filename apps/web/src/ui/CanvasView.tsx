@@ -37,9 +37,11 @@ interface Props {
   notify?: (msg: string) => void; // status-line feedback (§6.37c)
   /** §6.38f: long-press on the selected cell's knob opens the outline popup */
   onCellOutline?: () => void;
+  /** user batch: long-press on a bubble/text opens the lettering props menu */
+  onTextProps?: () => void;
 }
 
-export function CanvasView({ editor, requestRerender, notify, onCellOutline }: Props) {
+export function CanvasView({ editor, requestRerender, notify, onCellOutline, onTextProps }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   // notify arrives as a fresh closure each render; the pointer effect lives
@@ -47,6 +49,7 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
   const notifyRef = useRef(notify);
   notifyRef.current = notify;
   const outlineRef = useRef(onCellOutline);
+  const objLongPress = useRef<{ x: number; y: number; t: number; id: string } | null>(null);
   outlineRef.current = onCellOutline;
   // inline lettering editor (M4): double-click a balloon/text to edit content
   const [textEdit, setTextEdit] = useState<{ id: string; value: string; left: number; top: number; width: number } | null>(null);
@@ -672,6 +675,7 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
         }
         if (hit) {
           editor.selectedObjectId = hit.id;
+          objLongPress.current = { x: e.clientX, y: e.clientY, t: performance.now(), id: hit.id };
           const o = objects.find((x) => x.id === hit.id)!;
           objDrag = { kind: "move", id: hit.id, start: p, orig: JSON.parse(JSON.stringify(o)) as TopObject };
           requestRerender();
@@ -717,6 +721,11 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
     }
 
     const onMove = (e: PointerEvent) => {
+      if (objLongPress.current) {
+        const ddx = e.clientX - objLongPress.current.x;
+        const ddy = e.clientY - objLongPress.current.y;
+        if (ddx * ddx + ddy * ddy > 100) objLongPress.current = null;
+      }
       if (e.pointerType === "touch") {
         if (!touches.has(e.pointerId)) return;
         const lM = locOf(e.clientX, e.clientY);
@@ -914,6 +923,11 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline }: P
     }
 
     const onUp = (e: PointerEvent) => {
+      if (objLongPress.current) {
+        const d0 = objLongPress.current;
+        objLongPress.current = null;
+        if (performance.now() - d0.t > 450) onTextProps?.();
+      }
       const wasCellGesture = !!(cellPan || cellPinch);
       touches.delete(e.pointerId);
       if (touches.size < 2) pinch = null;

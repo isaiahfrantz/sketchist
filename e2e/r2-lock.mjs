@@ -347,9 +347,10 @@ export async function runSpec({ url }) {
       JSON.stringify({ ta, balloonCenter }));
     await page.keyboard.press("Escape");
     await page.waitForTimeout(100);
-    // copy+paste the balloon: the clone brings a child parented to the NEW id
-    const cw2 = await toClient(moved.x + 94, moved.y - 36);
-    await page.mouse.click(cw2.x, cw2.y);
+    // copy+paste the balloon: the clone brings a child parented to the NEW id.
+    // select via the model — a canvas click here sat ~6px off the balloon edge
+    // and flipped hit/miss with geometry changes
+    await page.evaluate(() => { window.__gpen.editor.selectedObjectId = "b1"; });
     await page.keyboard.press("Control+c");
     await page.keyboard.press("Control+v");
     await page.waitForTimeout(200);
@@ -634,6 +635,55 @@ export async function runSpec({ url }) {
     const light6 = (c) => c[0] > 200;
     check("round-6: long lettering wraps + shrinks inside the bubble",
       fit6.inside > 20 && light6(fit6.above) && light6(fit6.below), JSON.stringify(fit6));
+
+    // ---------- user batch: text props popup + Ctrl font scaling ----------
+    await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      ed.setObjects(ed.activePageId, ed.objectsOf(ed.activePageId).filter((o) => o.kind !== "text"));
+    });
+    await page.waitForTimeout(150);
+    const bl6 = await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      const b = ed.objectsOf(ed.activePageId).find((o) => o.kind === "balloon");
+      return { x: b.x + b.w / 2, y: b.y + b.h / 2 };
+    });
+    const cL = await toClient(bl6.x, bl6.y);
+    await page.mouse.move(cL.x, cL.y);
+    await page.mouse.down();
+    await page.waitForTimeout(600);
+    await page.mouse.up();
+    await page.waitForTimeout(200);
+    const popupOpen6 = await page.evaluate(() => !!document.querySelector("[data-text-props-popup]"));
+    check("user batch: long-press opens text properties popup", popupOpen6);
+    if (popupOpen6) {
+      await page.click("[data-text-align=right]");
+      await page.waitForTimeout(150);
+      const align6 = await page.evaluate(() => {
+        const ed = window.__gpen.editor;
+        return ed.objectsOf(ed.activePageId).find((o) => o.kind === "balloon").text.align;
+      });
+      check("user batch: justification radio applies", align6 === "right", String(align6));
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(150);
+      const fsA = await page.evaluate(() => {
+        const ed = window.__gpen.editor;
+        return ed.objectsOf(ed.activePageId).find((o) => o.kind === "balloon").text.fontSize;
+      });
+      await page.keyboard.press("Control+=");
+      await page.waitForTimeout(150);
+      const fsB = await page.evaluate(() => {
+        const ed = window.__gpen.editor;
+        return ed.objectsOf(ed.activePageId).find((o) => o.kind === "balloon").text.fontSize;
+      });
+      check("user batch: Ctrl+= grows the font", fsB > fsA, fsA + " -> " + fsB);
+      await page.keyboard.press("Control+-");
+      await page.waitForTimeout(150);
+      const fsC = await page.evaluate(() => {
+        const ed = window.__gpen.editor;
+        return ed.objectsOf(ed.activePageId).find((o) => o.kind === "balloon").text.fontSize;
+      });
+      check("user batch: Ctrl+- shrinks the font", fsC < fsB, fsB + " -> " + fsC);
+    }
 
     if (failures.length) throw new Error(`${failures.length} check(s) failed: ${failures.join("; ")}`);
     console.log("R2 lock E2E: all checks passed");
