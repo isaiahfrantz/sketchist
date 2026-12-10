@@ -72,7 +72,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -2076927124;
+  int get rustContentHash => -1139662799;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -134,7 +134,7 @@ abstract class RustLibApi extends BaseApi {
     required int y,
   });
 
-  Future<void> crateSelectionPageStamp({
+  Future<List<DirtyTile>> crateSelectionPageStamp({
     required int page,
     required int x,
     required int y,
@@ -145,7 +145,9 @@ abstract class RustLibApi extends BaseApi {
 
   Future<Point> cratePointDefault();
 
-  Future<void> crateSelectionSelErase({
+  Future<BigInt> crateStrokePurgeSessionsForSurface({required int surface});
+
+  Future<List<DirtyTile>> crateSelectionSelErase({
     required int page,
     required SelMaskDto mask,
   });
@@ -155,7 +157,7 @@ abstract class RustLibApi extends BaseApi {
     required SelMaskDto mask,
   });
 
-  Future<SelMaskDto?> crateSelectionSelFlip({
+  Future<SelEditDto?> crateSelectionSelFlip({
     required int page,
     required SelMaskDto mask,
     required bool horizontal,
@@ -176,19 +178,19 @@ abstract class RustLibApi extends BaseApi {
     int? boundsH,
   });
 
-  Future<int> crateSelectionSelInvert({
+  Future<List<DirtyTile>> crateSelectionSelInvert({
     required int page,
     required SelMaskDto mask,
   });
 
-  Future<void> crateSelectionSelPaste({
+  Future<List<DirtyTile>> crateSelectionSelPaste({
     required int page,
     required ClipDto clip,
     required int dx,
     required int dy,
   });
 
-  Future<int> crateSelectionSelRecolor({
+  Future<List<DirtyTile>> crateSelectionSelRecolor({
     required int page,
     required SelMaskDto mask,
     required int r,
@@ -196,7 +198,7 @@ abstract class RustLibApi extends BaseApi {
     required int b,
   });
 
-  Future<SelMaskDto?> crateSelectionSelRotate({
+  Future<SelEditDto?> crateSelectionSelRotate({
     required int page,
     required SelMaskDto mask,
     required int deg,
@@ -207,12 +209,14 @@ abstract class RustLibApi extends BaseApi {
     required int r,
   });
 
-  Future<SelMaskDto?> crateSelectionSelStretch({
+  Future<SelEditDto?> crateSelectionSelStretch({
     required int page,
     required SelMaskDto mask,
     required double fx,
     required double fy,
   });
+
+  Future<BigInt> crateStrokeSessionCountForSurface({required int surface});
 
   Future<List<Point>> crateSmoothPoints({
     required List<Point> points,
@@ -230,6 +234,11 @@ abstract class RustLibApi extends BaseApi {
   Future<List<DirtyTile>> crateStrokeStrokePush({
     required int session,
     required List<SampleDto> samples,
+  });
+
+  Future<bool> crateStrokeStrokeSetStampMask({
+    required int session,
+    required List<int> png,
   });
 
   Future<Uint8List> crateStrokeStrokeTile({
@@ -734,7 +743,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
-  Future<void> crateSelectionPageStamp({
+  Future<List<DirtyTile>> crateSelectionPageStamp({
     required int page,
     required int x,
     required int y,
@@ -760,7 +769,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
+          decodeSuccessData: sse_decode_list_dirty_tile,
           decodeErrorData: null,
         ),
         constMeta: kCrateSelectionPageStampConstMeta,
@@ -803,7 +812,38 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "point_default", argNames: []);
 
   @override
-  Future<void> crateSelectionSelErase({
+  Future<BigInt> crateStrokePurgeSessionsForSurface({required int surface}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_32(surface, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 18,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_usize,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateStrokePurgeSessionsForSurfaceConstMeta,
+        argValues: [surface],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateStrokePurgeSessionsForSurfaceConstMeta =>
+      const TaskConstMeta(
+        debugName: "purge_sessions_for_surface",
+        argNames: ["surface"],
+      );
+
+  @override
+  Future<List<DirtyTile>> crateSelectionSelErase({
     required int page,
     required SelMaskDto mask,
   }) {
@@ -816,12 +856,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 18,
+            funcId: 19,
             port: port_,
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
+          decodeSuccessData: sse_decode_list_dirty_tile,
           decodeErrorData: null,
         ),
         constMeta: kCrateSelectionSelEraseConstMeta,
@@ -848,7 +888,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 19,
+            funcId: 20,
             port: port_,
           );
         },
@@ -867,7 +907,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "sel_extract", argNames: ["page", "mask"]);
 
   @override
-  Future<SelMaskDto?> crateSelectionSelFlip({
+  Future<SelEditDto?> crateSelectionSelFlip({
     required int page,
     required SelMaskDto mask,
     required bool horizontal,
@@ -882,12 +922,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 20,
+            funcId: 21,
             port: port_,
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_opt_box_autoadd_sel_mask_dto,
+          decodeSuccessData: sse_decode_opt_box_autoadd_sel_edit_dto,
           decodeErrorData: null,
         ),
         constMeta: kCrateSelectionSelFlipConstMeta,
@@ -922,7 +962,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 21,
+            funcId: 22,
             port: port_,
           );
         },
@@ -960,7 +1000,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 22,
+            funcId: 23,
             port: port_,
           );
         },
@@ -981,7 +1021,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
-  Future<int> crateSelectionSelInvert({
+  Future<List<DirtyTile>> crateSelectionSelInvert({
     required int page,
     required SelMaskDto mask,
   }) {
@@ -994,12 +1034,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 23,
+            funcId: 24,
             port: port_,
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_u_32,
+          decodeSuccessData: sse_decode_list_dirty_tile,
           decodeErrorData: null,
         ),
         constMeta: kCrateSelectionSelInvertConstMeta,
@@ -1013,7 +1053,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "sel_invert", argNames: ["page", "mask"]);
 
   @override
-  Future<void> crateSelectionSelPaste({
+  Future<List<DirtyTile>> crateSelectionSelPaste({
     required int page,
     required ClipDto clip,
     required int dx,
@@ -1030,12 +1070,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 24,
+            funcId: 25,
             port: port_,
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
+          decodeSuccessData: sse_decode_list_dirty_tile,
           decodeErrorData: null,
         ),
         constMeta: kCrateSelectionSelPasteConstMeta,
@@ -1051,7 +1091,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
-  Future<int> crateSelectionSelRecolor({
+  Future<List<DirtyTile>> crateSelectionSelRecolor({
     required int page,
     required SelMaskDto mask,
     required int r,
@@ -1070,12 +1110,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 25,
+            funcId: 26,
             port: port_,
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_u_32,
+          decodeSuccessData: sse_decode_list_dirty_tile,
           decodeErrorData: null,
         ),
         constMeta: kCrateSelectionSelRecolorConstMeta,
@@ -1091,7 +1131,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
-  Future<SelMaskDto?> crateSelectionSelRotate({
+  Future<SelEditDto?> crateSelectionSelRotate({
     required int page,
     required SelMaskDto mask,
     required int deg,
@@ -1106,12 +1146,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 26,
+            funcId: 27,
             port: port_,
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_opt_box_autoadd_sel_mask_dto,
+          decodeSuccessData: sse_decode_opt_box_autoadd_sel_edit_dto,
           decodeErrorData: null,
         ),
         constMeta: kCrateSelectionSelRotateConstMeta,
@@ -1140,7 +1180,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 27,
+            funcId: 28,
             port: port_,
           );
         },
@@ -1159,7 +1199,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "sel_shrink", argNames: ["mask", "r"]);
 
   @override
-  Future<SelMaskDto?> crateSelectionSelStretch({
+  Future<SelEditDto?> crateSelectionSelStretch({
     required int page,
     required SelMaskDto mask,
     required double fx,
@@ -1176,12 +1216,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 28,
+            funcId: 29,
             port: port_,
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_opt_box_autoadd_sel_mask_dto,
+          decodeSuccessData: sse_decode_opt_box_autoadd_sel_edit_dto,
           decodeErrorData: null,
         ),
         constMeta: kCrateSelectionSelStretchConstMeta,
@@ -1197,6 +1237,37 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<BigInt> crateStrokeSessionCountForSurface({required int surface}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_32(surface, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 30,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_usize,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateStrokeSessionCountForSurfaceConstMeta,
+        argValues: [surface],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateStrokeSessionCountForSurfaceConstMeta =>
+      const TaskConstMeta(
+        debugName: "session_count_for_surface",
+        argNames: ["surface"],
+      );
+
+  @override
   Future<List<Point>> crateSmoothPoints({
     required List<Point> points,
     required double amount,
@@ -1210,7 +1281,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 29,
+            funcId: 31,
             port: port_,
           );
         },
@@ -1240,7 +1311,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 30,
+            funcId: 32,
             port: port_,
           );
         },
@@ -1274,7 +1345,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 31,
+            funcId: 33,
             port: port_,
           );
         },
@@ -1308,7 +1379,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 32,
+            funcId: 34,
             port: port_,
           );
         },
@@ -1329,6 +1400,41 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<bool> crateStrokeStrokeSetStampMask({
+    required int session,
+    required List<int> png,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_32(session, serializer);
+          sse_encode_list_prim_u_8_loose(png, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 35,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateStrokeStrokeSetStampMaskConstMeta,
+        argValues: [session, png],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateStrokeStrokeSetStampMaskConstMeta =>
+      const TaskConstMeta(
+        debugName: "stroke_set_stamp_mask",
+        argNames: ["session", "png"],
+      );
+
+  @override
   Future<Uint8List> crateStrokeStrokeTile({
     required int surface,
     required int tx,
@@ -1344,7 +1450,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 33,
+            funcId: 36,
             port: port_,
           );
         },
@@ -1380,7 +1486,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 34,
+            funcId: 37,
             port: port_,
           );
         },
@@ -1410,7 +1516,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 35,
+            funcId: 38,
             port: port_,
           );
         },
@@ -1440,7 +1546,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 36,
+            funcId: 39,
             port: port_,
           );
         },
@@ -1472,7 +1578,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 37,
+            funcId: 40,
             port: port_,
           );
         },
@@ -1559,6 +1665,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  SelEditDto dco_decode_box_autoadd_sel_edit_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_sel_edit_dto(raw);
+  }
+
+  @protected
   SelMaskDto dco_decode_box_autoadd_sel_mask_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_sel_mask_dto(raw);
@@ -1586,13 +1698,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   CellBorderDto dco_decode_cell_border_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 4)
-      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
     return CellBorderDto(
       style: dco_decode_border_style_dto(arr[0]),
       width: dco_decode_f_64(arr[1]),
       nibAngle: dco_decode_opt_box_autoadd_f_64(arr[2]),
       texture: dco_decode_bool(arr[3]),
+      colorR: dco_decode_opt_box_autoadd_u_8(arr[4]),
+      colorG: dco_decode_opt_box_autoadd_u_8(arr[5]),
+      colorB: dco_decode_opt_box_autoadd_u_8(arr[6]),
     );
   }
 
@@ -1745,6 +1860,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<int> dco_decode_list_prim_u_8_loose(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as List<int>;
+  }
+
+  @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as Uint8List;
@@ -1790,6 +1911,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   int? dco_decode_opt_box_autoadd_i_32(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_i_32(raw);
+  }
+
+  @protected
+  SelEditDto? dco_decode_opt_box_autoadd_sel_edit_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_sel_edit_dto(raw);
   }
 
   @protected
@@ -1889,6 +2016,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  SelEditDto dco_decode_sel_edit_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return SelEditDto(
+      mask: dco_decode_opt_box_autoadd_sel_mask_dto(arr[0]),
+      dirty: dco_decode_list_dirty_tile(arr[1]),
+    );
+  }
+
+  @protected
   SelMaskDto dco_decode_sel_mask_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -1955,6 +2094,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void dco_decode_unit(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return;
+  }
+
+  @protected
+  BigInt dco_decode_usize(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dcoDecodeU64(raw);
   }
 
   @protected
@@ -2034,6 +2179,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  SelEditDto sse_decode_box_autoadd_sel_edit_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_sel_edit_dto(deserializer));
+  }
+
+  @protected
   SelMaskDto sse_decode_box_autoadd_sel_mask_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_sel_mask_dto(deserializer));
@@ -2066,11 +2217,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_width = sse_decode_f_64(deserializer);
     var var_nibAngle = sse_decode_opt_box_autoadd_f_64(deserializer);
     var var_texture = sse_decode_bool(deserializer);
+    var var_colorR = sse_decode_opt_box_autoadd_u_8(deserializer);
+    var var_colorG = sse_decode_opt_box_autoadd_u_8(deserializer);
+    var var_colorB = sse_decode_opt_box_autoadd_u_8(deserializer);
     return CellBorderDto(
       style: var_style,
       width: var_width,
       nibAngle: var_nibAngle,
       texture: var_texture,
+      colorR: var_colorR,
+      colorG: var_colorG,
+      colorB: var_colorB,
     );
   }
 
@@ -2244,6 +2401,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var len_ = sse_decode_i_32(deserializer);
+    return deserializer.buffer.getUint8List(len_);
+  }
+
+  @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var len_ = sse_decode_i_32(deserializer);
@@ -2325,6 +2489,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
     if (sse_decode_bool(deserializer)) {
       return (sse_decode_box_autoadd_i_32(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  SelEditDto? sse_decode_opt_box_autoadd_sel_edit_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_sel_edit_dto(deserializer));
     } else {
       return null;
     }
@@ -2466,6 +2643,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  SelEditDto sse_decode_sel_edit_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_mask = sse_decode_opt_box_autoadd_sel_mask_dto(deserializer);
+    var var_dirty = sse_decode_list_dirty_tile(deserializer);
+    return SelEditDto(mask: var_mask, dirty: var_dirty);
+  }
+
+  @protected
   SelMaskDto sse_decode_sel_mask_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_ox = sse_decode_i_32(deserializer);
@@ -2534,6 +2719,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @protected
   void sse_decode_unit(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+  }
+
+  @protected
+  BigInt sse_decode_usize(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return deserializer.buffer.getBigUint64();
   }
 
   @protected
@@ -2618,6 +2809,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_sel_edit_dto(
+    SelEditDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_sel_edit_dto(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_sel_mask_dto(
     SelMaskDto self,
     SseSerializer serializer,
@@ -2657,6 +2857,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_f_64(self.width, serializer);
     sse_encode_opt_box_autoadd_f_64(self.nibAngle, serializer);
     sse_encode_bool(self.texture, serializer);
+    sse_encode_opt_box_autoadd_u_8(self.colorR, serializer);
+    sse_encode_opt_box_autoadd_u_8(self.colorG, serializer);
+    sse_encode_opt_box_autoadd_u_8(self.colorB, serializer);
   }
 
   @protected
@@ -2811,6 +3014,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_prim_u_8_loose(
+    List<int> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    serializer.buffer.putUint8List(
+      self is Uint8List ? self : Uint8List.fromList(self),
+    );
+  }
+
+  @protected
   void sse_encode_list_prim_u_8_strict(
     Uint8List self,
     SseSerializer serializer,
@@ -2893,6 +3108,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_i_32(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_sel_edit_dto(
+    SelEditDto? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_sel_edit_dto(self, serializer);
     }
   }
 
@@ -3017,6 +3245,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_sel_edit_dto(SelEditDto self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_opt_box_autoadd_sel_mask_dto(self.mask, serializer);
+    sse_encode_list_dirty_tile(self.dirty, serializer);
+  }
+
+  @protected
   void sse_encode_sel_mask_dto(SelMaskDto self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.ox, serializer);
@@ -3070,5 +3305,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @protected
   void sse_encode_unit(void self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+  }
+
+  @protected
+  void sse_encode_usize(BigInt self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    serializer.buffer.putBigUint64(self);
   }
 }

@@ -48,6 +48,11 @@ pub struct CellBorderDto {
     pub width: f64,
     pub nib_angle: Option<f64>,
     pub texture: bool,
+    /// Border color (CORR-NEW-06.2: the DTO used to hardcode #101014);
+    /// None keeps the historical default.
+    pub color_r: Option<u8>,
+    pub color_g: Option<u8>,
+    pub color_b: Option<u8>,
 }
 
 #[frb]
@@ -117,7 +122,11 @@ fn border_of(d: &CellBorderDto) -> CellBorder {
     CellBorder {
         style: style_of(d.style),
         width: d.width,
-        color: Rgb { r: 16, g: 16, b: 20 },
+        color: Rgb {
+            r: d.color_r.unwrap_or(16),
+            g: d.color_g.unwrap_or(16),
+            b: d.color_b.unwrap_or(20),
+        },
         nib_angle: d.nib_angle,
         texture: d.texture,
     }
@@ -265,6 +274,9 @@ mod tests {
             width: 4.0,
             nib_angle: None,
             texture: false,
+            color_r: None,
+            color_g: None,
+            color_b: None,
         };
         let lines = cell_border_polylines(rect_dto(), border, 1337);
         assert_eq!(lines.len(), 1);

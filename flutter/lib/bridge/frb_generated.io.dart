@@ -60,6 +60,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RepeatSpecDto dco_decode_box_autoadd_repeat_spec_dto(dynamic raw);
 
   @protected
+  SelEditDto dco_decode_box_autoadd_sel_edit_dto(dynamic raw);
+
+  @protected
   SelMaskDto dco_decode_box_autoadd_sel_mask_dto(dynamic raw);
 
   @protected
@@ -123,6 +126,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint32List dco_decode_list_prim_u_32_strict(dynamic raw);
 
   @protected
+  List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
+
+  @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
 
   @protected
@@ -145,6 +151,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int? dco_decode_opt_box_autoadd_i_32(dynamic raw);
+
+  @protected
+  SelEditDto? dco_decode_opt_box_autoadd_sel_edit_dto(dynamic raw);
 
   @protected
   SelMaskDto? dco_decode_opt_box_autoadd_sel_mask_dto(dynamic raw);
@@ -180,6 +189,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SampleDto dco_decode_sample_dto(dynamic raw);
 
   @protected
+  SelEditDto dco_decode_sel_edit_dto(dynamic raw);
+
+  @protected
   SelMaskDto dco_decode_sel_mask_dto(dynamic raw);
 
   @protected
@@ -199,6 +211,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void dco_decode_unit(dynamic raw);
+
+  @protected
+  BigInt dco_decode_usize(dynamic raw);
 
   @protected
   String sse_decode_String(SseDeserializer deserializer);
@@ -240,6 +255,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RepeatSpecDto sse_decode_box_autoadd_repeat_spec_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  SelEditDto sse_decode_box_autoadd_sel_edit_dto(SseDeserializer deserializer);
 
   @protected
   SelMaskDto sse_decode_box_autoadd_sel_mask_dto(SseDeserializer deserializer);
@@ -311,6 +329,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint32List sse_decode_list_prim_u_32_strict(SseDeserializer deserializer);
 
   @protected
+  List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer);
+
+  @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
@@ -333,6 +354,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int? sse_decode_opt_box_autoadd_i_32(SseDeserializer deserializer);
+
+  @protected
+  SelEditDto? sse_decode_opt_box_autoadd_sel_edit_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   SelMaskDto? sse_decode_opt_box_autoadd_sel_mask_dto(
@@ -372,6 +398,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SampleDto sse_decode_sample_dto(SseDeserializer deserializer);
 
   @protected
+  SelEditDto sse_decode_sel_edit_dto(SseDeserializer deserializer);
+
+  @protected
   SelMaskDto sse_decode_sel_mask_dto(SseDeserializer deserializer);
 
   @protected
@@ -391,6 +420,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_decode_unit(SseDeserializer deserializer);
+
+  @protected
+  BigInt sse_decode_usize(SseDeserializer deserializer);
 
   @protected
   void sse_encode_String(String self, SseSerializer serializer);
@@ -437,6 +469,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_repeat_spec_dto(
     RepeatSpecDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_sel_edit_dto(
+    SelEditDto self,
     SseSerializer serializer,
   );
 
@@ -528,6 +566,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_prim_u_8_loose(List<int> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_prim_u_8_strict(
     Uint8List self,
     SseSerializer serializer,
@@ -562,6 +603,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_box_autoadd_i_32(int? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_sel_edit_dto(
+    SelEditDto? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_box_autoadd_sel_mask_dto(
@@ -609,6 +656,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_sample_dto(SampleDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_sel_edit_dto(SelEditDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_sel_mask_dto(SelMaskDto self, SseSerializer serializer);
 
   @protected
@@ -628,6 +678,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_unit(void self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_usize(BigInt self, SseSerializer serializer);
 }
 
 // Section: wire_class

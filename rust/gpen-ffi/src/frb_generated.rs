@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -2076927124;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1139662799;
 
 // Section: executor
 
@@ -595,9 +595,9 @@ fn wire__crate__selection__page_stamp_impl(
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, ()>((move || {
-                    let output_ok = Ok::<_, ()>({
-                        crate::selection::page_stamp(api_page, api_x, api_y, api_r, api_g, api_b);
-                    })?;
+                    let output_ok = Ok::<_, ()>(crate::selection::page_stamp(
+                        api_page, api_x, api_y, api_r, api_g, api_b,
+                    ))?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -636,6 +636,40 @@ fn wire__crate__point_default_impl(
         },
     )
 }
+fn wire__crate__stroke__purge_sessions_for_surface_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "purge_sessions_for_surface",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_surface = <u32>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok =
+                        Ok::<_, ()>(crate::stroke::purge_sessions_for_surface(api_surface))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__selection__sel_erase_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -663,9 +697,7 @@ fn wire__crate__selection__sel_erase_impl(
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, ()>((move || {
-                    let output_ok = Ok::<_, ()>({
-                        crate::selection::sel_erase(api_page, api_mask);
-                    })?;
+                    let output_ok = Ok::<_, ()>(crate::selection::sel_erase(api_page, api_mask))?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -892,9 +924,9 @@ fn wire__crate__selection__sel_paste_impl(
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, ()>((move || {
-                    let output_ok = Ok::<_, ()>({
-                        crate::selection::sel_paste(api_page, api_clip, api_dx, api_dy);
-                    })?;
+                    let output_ok = Ok::<_, ()>(crate::selection::sel_paste(
+                        api_page, api_clip, api_dx, api_dy,
+                    ))?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -1048,6 +1080,40 @@ fn wire__crate__selection__sel_stretch_impl(
         },
     )
 }
+fn wire__crate__stroke__session_count_for_surface_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "session_count_for_surface",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_surface = <u32>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok =
+                        Ok::<_, ()>(crate::stroke::session_count_for_surface(api_surface))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__smooth_points_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -1183,6 +1249,41 @@ fn wire__crate__stroke__stroke_push_impl(
                 transform_result_sse::<_, ()>((move || {
                     let output_ok =
                         Ok::<_, ()>(crate::stroke::stroke_push(api_session, api_samples))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__stroke__stroke_set_stamp_mask_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "stroke_set_stamp_mask",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_session = <u32>::sse_decode(&mut deserializer);
+            let api_png = <Vec<u8>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok =
+                        Ok::<_, ()>(crate::stroke::stroke_set_stamp_mask(api_session, api_png))?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -1402,11 +1503,17 @@ impl SseDecode for crate::cells::CellBorderDto {
         let mut var_width = <f64>::sse_decode(deserializer);
         let mut var_nibAngle = <Option<f64>>::sse_decode(deserializer);
         let mut var_texture = <bool>::sse_decode(deserializer);
+        let mut var_colorR = <Option<u8>>::sse_decode(deserializer);
+        let mut var_colorG = <Option<u8>>::sse_decode(deserializer);
+        let mut var_colorB = <Option<u8>>::sse_decode(deserializer);
         return crate::cells::CellBorderDto {
             style: var_style,
             width: var_width,
             nib_angle: var_nibAngle,
             texture: var_texture,
+            color_r: var_colorR,
+            color_g: var_colorG,
+            color_b: var_colorB,
         };
     }
 }
@@ -1703,6 +1810,17 @@ impl SseDecode for Option<i32> {
     }
 }
 
+impl SseDecode for Option<crate::selection::SelEditDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::selection::SelEditDto>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<crate::selection::SelMaskDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -1851,6 +1969,18 @@ impl SseDecode for crate::stroke::SampleDto {
     }
 }
 
+impl SseDecode for crate::selection::SelEditDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_mask = <Option<crate::selection::SelMaskDto>>::sse_decode(deserializer);
+        let mut var_dirty = <Vec<crate::stroke::DirtyTile>>::sse_decode(deserializer);
+        return crate::selection::SelEditDto {
+            mask: var_mask,
+            dirty: var_dirty,
+        };
+    }
+}
+
 impl SseDecode for crate::selection::SelMaskDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -1931,6 +2061,13 @@ impl SseDecode for () {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {}
 }
 
+impl SseDecode for usize {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        deserializer.cursor.read_u64::<NativeEndian>().unwrap() as _
+    }
+}
+
 fn pde_ffi_dispatcher_primary_impl(
     func_id: i32,
     port: flutter_rust_bridge::for_generated::MessagePort,
@@ -1957,26 +2094,33 @@ fn pde_ffi_dispatcher_primary_impl(
         15 => wire__crate__selection__page_pixel_impl(port, ptr, rust_vec_len, data_len),
         16 => wire__crate__selection__page_stamp_impl(port, ptr, rust_vec_len, data_len),
         17 => wire__crate__point_default_impl(port, ptr, rust_vec_len, data_len),
-        18 => wire__crate__selection__sel_erase_impl(port, ptr, rust_vec_len, data_len),
-        19 => wire__crate__selection__sel_extract_impl(port, ptr, rust_vec_len, data_len),
-        20 => wire__crate__selection__sel_flip_impl(port, ptr, rust_vec_len, data_len),
-        21 => wire__crate__selection__sel_flood_impl(port, ptr, rust_vec_len, data_len),
-        22 => wire__crate__selection__sel_grow_impl(port, ptr, rust_vec_len, data_len),
-        23 => wire__crate__selection__sel_invert_impl(port, ptr, rust_vec_len, data_len),
-        24 => wire__crate__selection__sel_paste_impl(port, ptr, rust_vec_len, data_len),
-        25 => wire__crate__selection__sel_recolor_impl(port, ptr, rust_vec_len, data_len),
-        26 => wire__crate__selection__sel_rotate_impl(port, ptr, rust_vec_len, data_len),
-        27 => wire__crate__selection__sel_shrink_impl(port, ptr, rust_vec_len, data_len),
-        28 => wire__crate__selection__sel_stretch_impl(port, ptr, rust_vec_len, data_len),
-        29 => wire__crate__smooth_points_impl(port, ptr, rust_vec_len, data_len),
-        30 => wire__crate__stroke__stroke_close_impl(port, ptr, rust_vec_len, data_len),
-        31 => wire__crate__stroke__stroke_open_impl(port, ptr, rust_vec_len, data_len),
-        32 => wire__crate__stroke__stroke_push_impl(port, ptr, rust_vec_len, data_len),
-        33 => wire__crate__stroke__stroke_tile_impl(port, ptr, rust_vec_len, data_len),
-        34 => wire__crate__stroke__stroke_tile_png_impl(port, ptr, rust_vec_len, data_len),
-        35 => wire__crate__surface__surface_close_impl(port, ptr, rust_vec_len, data_len),
-        36 => wire__crate__stroke__surface_flood_fill_impl(port, ptr, rust_vec_len, data_len),
-        37 => wire__crate__surface__surface_open_impl(port, ptr, rust_vec_len, data_len),
+        18 => {
+            wire__crate__stroke__purge_sessions_for_surface_impl(port, ptr, rust_vec_len, data_len)
+        }
+        19 => wire__crate__selection__sel_erase_impl(port, ptr, rust_vec_len, data_len),
+        20 => wire__crate__selection__sel_extract_impl(port, ptr, rust_vec_len, data_len),
+        21 => wire__crate__selection__sel_flip_impl(port, ptr, rust_vec_len, data_len),
+        22 => wire__crate__selection__sel_flood_impl(port, ptr, rust_vec_len, data_len),
+        23 => wire__crate__selection__sel_grow_impl(port, ptr, rust_vec_len, data_len),
+        24 => wire__crate__selection__sel_invert_impl(port, ptr, rust_vec_len, data_len),
+        25 => wire__crate__selection__sel_paste_impl(port, ptr, rust_vec_len, data_len),
+        26 => wire__crate__selection__sel_recolor_impl(port, ptr, rust_vec_len, data_len),
+        27 => wire__crate__selection__sel_rotate_impl(port, ptr, rust_vec_len, data_len),
+        28 => wire__crate__selection__sel_shrink_impl(port, ptr, rust_vec_len, data_len),
+        29 => wire__crate__selection__sel_stretch_impl(port, ptr, rust_vec_len, data_len),
+        30 => {
+            wire__crate__stroke__session_count_for_surface_impl(port, ptr, rust_vec_len, data_len)
+        }
+        31 => wire__crate__smooth_points_impl(port, ptr, rust_vec_len, data_len),
+        32 => wire__crate__stroke__stroke_close_impl(port, ptr, rust_vec_len, data_len),
+        33 => wire__crate__stroke__stroke_open_impl(port, ptr, rust_vec_len, data_len),
+        34 => wire__crate__stroke__stroke_push_impl(port, ptr, rust_vec_len, data_len),
+        35 => wire__crate__stroke__stroke_set_stamp_mask_impl(port, ptr, rust_vec_len, data_len),
+        36 => wire__crate__stroke__stroke_tile_impl(port, ptr, rust_vec_len, data_len),
+        37 => wire__crate__stroke__stroke_tile_png_impl(port, ptr, rust_vec_len, data_len),
+        38 => wire__crate__surface__surface_close_impl(port, ptr, rust_vec_len, data_len),
+        39 => wire__crate__stroke__surface_flood_fill_impl(port, ptr, rust_vec_len, data_len),
+        40 => wire__crate__surface__surface_open_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -2024,6 +2168,9 @@ impl flutter_rust_bridge::IntoDart for crate::cells::CellBorderDto {
             self.width.into_into_dart().into_dart(),
             self.nib_angle.into_into_dart().into_dart(),
             self.texture.into_into_dart().into_dart(),
+            self.color_r.into_into_dart().into_dart(),
+            self.color_g.into_into_dart().into_dart(),
+            self.color_b.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -2284,6 +2431,24 @@ impl flutter_rust_bridge::IntoIntoDart<crate::stroke::SampleDto> for crate::stro
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::selection::SelEditDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.mask.into_into_dart().into_dart(),
+            self.dirty.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::selection::SelEditDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::selection::SelEditDto>
+    for crate::selection::SelEditDto
+{
+    fn into_into_dart(self) -> crate::selection::SelEditDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::selection::SelMaskDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -2385,6 +2550,9 @@ impl SseEncode for crate::cells::CellBorderDto {
         <f64>::sse_encode(self.width, serializer);
         <Option<f64>>::sse_encode(self.nib_angle, serializer);
         <bool>::sse_encode(self.texture, serializer);
+        <Option<u8>>::sse_encode(self.color_r, serializer);
+        <Option<u8>>::sse_encode(self.color_g, serializer);
+        <Option<u8>>::sse_encode(self.color_b, serializer);
     }
 }
 
@@ -2622,6 +2790,16 @@ impl SseEncode for Option<i32> {
     }
 }
 
+impl SseEncode for Option<crate::selection::SelEditDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::selection::SelEditDto>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<crate::selection::SelMaskDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -2751,6 +2929,14 @@ impl SseEncode for crate::stroke::SampleDto {
     }
 }
 
+impl SseEncode for crate::selection::SelEditDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Option<crate::selection::SelMaskDto>>::sse_encode(self.mask, serializer);
+        <Vec<crate::stroke::DirtyTile>>::sse_encode(self.dirty, serializer);
+    }
+}
+
 impl SseEncode for crate::selection::SelMaskDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -2808,6 +2994,16 @@ impl SseEncode for u8 {
 impl SseEncode for () {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {}
+}
+
+impl SseEncode for usize {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        serializer
+            .cursor
+            .write_u64::<NativeEndian>(self as _)
+            .unwrap();
+    }
 }
 
 #[cfg(not(target_family = "wasm"))]

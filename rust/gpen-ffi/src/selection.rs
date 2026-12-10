@@ -40,6 +40,15 @@ fn to_dto(m: &SelMask) -> SelMaskDto {
 /// SEC-NEW-02.3: page/mask dimension ceiling (pages are ≤ 8192 px).
 pub const MAX_MASK_DIM: usize = 8192;
 
+/// CORR-NEW-03: transform ops return the new mask PLUS the tiles the edit
+/// dirtied, so Flutter can upload the changed pixels immediately.
+#[frb]
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelEditDto {
+    pub mask: Option<SelMaskDto>,
+    pub dirty: Vec<crate::stroke::DirtyTile>,
+}
+
 fn from_dto(d: &SelMaskDto) -> Option<SelMask> {
     let w = d.w as usize;
     let h = d.h as usize;
@@ -98,10 +107,19 @@ pub fn page_open(width: u32, height: u32) -> u32 {
 
 /// Stamp one opaque pixel (test/UI ink).
 #[frb]
-pub fn page_stamp(page: u32, x: i32, y: i32, r: u8, g: u8, b: u8) {
+pub fn page_stamp(
+    page: u32,
+    x: i32,
+    y: i32,
+    r: u8,
+    g: u8,
+    b: u8,
+) -> Vec<crate::stroke::DirtyTile> {
     crate::surface::with_grid(page, |grid| {
         deposit(grid, x, y, r, g, b, 1.0, false);
-    });
+        crate::stroke::drain_dirty(grid)
+    })
+    .unwrap_or_default()
 }
 
 /// Read one pixel (None outside the page); used by tests and overlays.
@@ -163,37 +181,49 @@ pub fn sel_extract(page: u32, mask: SelMaskDto) -> Option<ClipDto> {
 
 /// Erase every masked pixel (cut / Delete).
 #[frb]
-pub fn sel_erase(page: u32, mask: SelMaskDto) {
+pub fn sel_erase(page: u32, mask: SelMaskDto) -> Vec<crate::stroke::DirtyTile> {
     crate::surface::with_grid(page, |grid| {
         if let Some(m) = from_dto(&mask) {
             selection::erase_mask(grid, &m);
         }
-    });
+        crate::stroke::drain_dirty(grid)
+    })
+    .unwrap_or_default()
 }
 
 /// Paint masked ink flat, keeping alpha; returns the recolored count.
 #[frb]
-pub fn sel_recolor(page: u32, mask: SelMaskDto, r: u8, g: u8, b: u8) -> u32 {
+pub fn sel_recolor(
+    page: u32,
+    mask: SelMaskDto,
+    r: u8,
+    g: u8,
+    b: u8,
+) -> Vec<crate::stroke::DirtyTile> {
     crate::surface::with_grid(page, |grid| {
-        from_dto(&mask).map(|m| selection::recolor_mask(grid, &m, [r, g, b]) as u32)
+        if let Some(m) = from_dto(&mask) {
+            selection::recolor_mask(grid, &m, [r, g, b]);
+        }
+        crate::stroke::drain_dirty(grid)
     })
-    .flatten()
-    .unwrap_or(0)
+    .unwrap_or_default()
 }
 
 /// Invert masked RGB; returns the count.
 #[frb]
-pub fn sel_invert(page: u32, mask: SelMaskDto) -> u32 {
+pub fn sel_invert(page: u32, mask: SelMaskDto) -> Vec<crate::stroke::DirtyTile> {
     crate::surface::with_grid(page, |grid| {
-        from_dto(&mask).map(|m| selection::invert_mask(grid, &m) as u32)
+        if let Some(m) = from_dto(&mask) {
+            selection::invert_mask(grid, &m);
+        }
+        crate::stroke::drain_dirty(grid)
     })
-    .flatten()
-    .unwrap_or(0)
+    .unwrap_or_default()
 }
 
 /// Flip masked ink h/v in place; returns the new mask.
 #[frb]
-pub fn sel_flip(page: u32, mask: SelMaskDto, horizontal: bool) -> Option<SelMaskDto> {
+pub fn sel_flip(page: u32, mask: SelMaskDto, horizontal: bool) -> Option<SelEditDto> {
     crate::surface::with_grid(page, |g| {
         from_dto(&mask).and_then(|m| {
             selection::flip_mask(
@@ -201,7 +231,10 @@ pub fn sel_flip(page: u32, mask: SelMaskDto, horizontal: bool) -> Option<SelMask
                 &m,
                 if horizontal { FlipAxis::H } else { FlipAxis::V },
             )
-            .map(|nm| to_dto(&nm))
+            .map(|nm| SelEditDto {
+                mask: Some(to_dto(&nm)),
+                dirty: crate::stroke::drain_dirty(g),
+            })
         })
     })
     .flatten()
@@ -209,34 +242,47 @@ pub fn sel_flip(page: u32, mask: SelMaskDto, horizontal: bool) -> Option<SelMask
 
 /// Rotate masked ink 90/180/270 clockwise about the bbox corner.
 #[frb]
-pub fn sel_rotate(page: u32, mask: SelMaskDto, deg: u32) -> Option<SelMaskDto> {
+pub fn sel_rotate(page: u32, mask: SelMaskDto, deg: u32) -> Option<SelEditDto> {
     crate::surface::with_grid(page, |g| {
         from_dto(&mask)
             .and_then(|m| selection::rotate_mask(g, &m, deg))
-            .map(|nm| to_dto(&nm))
+            .map(|nm| SelEditDto {
+                mask: Some(to_dto(&nm)),
+                dirty: crate::stroke::drain_dirty(g),
+            })
     })
     .flatten()
 }
 
 /// Stretch masked ink by (fx, fy).
 #[frb]
-pub fn sel_stretch(page: u32, mask: SelMaskDto, fx: f64, fy: f64) -> Option<SelMaskDto> {
+pub fn sel_stretch(page: u32, mask: SelMaskDto, fx: f64, fy: f64) -> Option<SelEditDto> {
     crate::surface::with_grid(page, |g| {
         from_dto(&mask)
             .and_then(|m| selection::stretch_mask(g, &m, fx, fy))
-            .map(|nm| to_dto(&nm))
+            .map(|nm| SelEditDto {
+                mask: Some(to_dto(&nm)),
+                dirty: crate::stroke::drain_dirty(g),
+            })
     })
     .flatten()
 }
 
 /// Paste a clip onto a page (cross-surface clipboard put).
 #[frb]
-pub fn sel_paste(page: u32, clip: ClipDto, dx: i32, dy: i32) {
+pub fn sel_paste(
+    page: u32,
+    clip: ClipDto,
+    dx: i32,
+    dy: i32,
+) -> Vec<crate::stroke::DirtyTile> {
     crate::surface::with_grid(page, |grid| {
         if let Some(c) = clip_from_dto(&clip) {
             selection::paste_clip(grid, &c, dx, dy);
         }
-    });
+        crate::stroke::drain_dirty(grid)
+    })
+    .unwrap_or_default()
 }
 
 /// Close a page; returns false for an unknown handle.
@@ -308,22 +354,44 @@ mod tests {
     fn recolor_invert_flip_rotate_stretch_cross_the_boundary() {
         let p = l_page();
         let m = sel_flood(p, 25, 50, 48, 6).unwrap();
-        assert!(sel_recolor(p, m.clone(), 255, 0, 0) > 0);
+        assert!(!sel_recolor(p, m.clone(), 255, 0, 0).is_empty());
         assert_eq!(page_pixel(p, 25, 50), Some(vec![255, 0, 0, 255]));
-        assert!(sel_invert(p, m.clone()) > 0);
+        assert!(!sel_invert(p, m.clone()).is_empty());
         assert_eq!(page_pixel(p, 25, 50), Some(vec![0, 255, 255, 255]));
-        let m2 = sel_flip(p, m.clone(), true).expect("flip");
+        let m2 = sel_flip(p, m.clone(), true)
+            .expect("flip")
+            .mask
+            .expect("flip mask");
         assert_eq!((m2.w, m2.h), (m.w, m.h));
         let (mw, mh) = (m.w, m.h);
-        let m3 = sel_rotate(p, m, 90).expect("rotate");
+        let m3 = sel_rotate(p, m, 90)
+            .expect("rotate")
+            .mask
+            .expect("rotate mask");
         assert_eq!((m3.w, m3.h), (mh, mw));
         let p2 = l_page();
         let m4 = sel_flood(p2, 25, 50, 48, 6).unwrap();
         let mw4 = m4.w;
-        let m5 = sel_stretch(p2, m4, 2.0, 1.0).expect("stretch");
+        let m5 = sel_stretch(p2, m4, 2.0, 1.0)
+            .expect("stretch")
+            .mask
+            .expect("stretch mask");
         assert!(m5.w > mw4);
         page_close(p);
         page_close(p2);
+    }
+
+    #[test]
+    fn mutating_selection_endpoints_return_dirty_tiles() {
+        // CORR-NEW-03: erase/paste must hand the changed tiles back
+        let p = l_page();
+        page_stamp(p, 25, 25, 0, 0, 0);
+        page_stamp(p, 30, 25, 0, 0, 0);
+        let m = sel_flood(p, 25, 25, 48, 6).unwrap();
+        let clip = sel_extract(p, m.clone()).expect("clip");
+        assert!(!sel_erase(p, m.clone()).is_empty(), "erase dirties tiles");
+        assert!(!sel_paste(p, clip, 10, 0).is_empty(), "paste dirties tiles");
+        page_close(p);
     }
 
     #[test]

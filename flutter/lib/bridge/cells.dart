@@ -71,16 +71,31 @@ class CellBorderDto {
   final double? nibAngle;
   final bool texture;
 
+  /// Border color (CORR-NEW-06.2: the DTO used to hardcode #101014);
+  /// None keeps the historical default.
+  final int? colorR;
+  final int? colorG;
+  final int? colorB;
+
   const CellBorderDto({
     required this.style,
     required this.width,
     this.nibAngle,
     required this.texture,
+    this.colorR,
+    this.colorG,
+    this.colorB,
   });
 
   @override
   int get hashCode =>
-      style.hashCode ^ width.hashCode ^ nibAngle.hashCode ^ texture.hashCode;
+      style.hashCode ^
+      width.hashCode ^
+      nibAngle.hashCode ^
+      texture.hashCode ^
+      colorR.hashCode ^
+      colorG.hashCode ^
+      colorB.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -90,7 +105,10 @@ class CellBorderDto {
           style == other.style &&
           width == other.width &&
           nibAngle == other.nibAngle &&
-          texture == other.texture;
+          texture == other.texture &&
+          colorR == other.colorR &&
+          colorG == other.colorG &&
+          colorB == other.colorB;
 }
 
 class CellBoxDto {

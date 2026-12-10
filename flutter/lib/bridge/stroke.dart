@@ -32,8 +32,26 @@ Future<List<DirtyTile>> strokePush({
   samples: samples,
 );
 
+/// Attach a decoded stamp mask (PNG <= 1024 px) to an open session
+/// (CORR-NEW-07.3: `core.stamp` could not render custom masks over FFI).
+Future<bool> strokeSetStampMask({
+  required int session,
+  required List<int> png,
+}) => RustLib.instance.api.crateStrokeStrokeSetStampMask(
+  session: session,
+  png: png,
+);
+
 Future<List<DirtyTile>> surfaceFloodFill({required FloodFillDto opts}) =>
     RustLib.instance.api.crateStrokeSurfaceFloodFill(opts: opts);
+
+/// Drop every session bound to `surface` (PERF-NEW-04.5).
+Future<BigInt> purgeSessionsForSurface({required int surface}) =>
+    RustLib.instance.api.crateStrokePurgeSessionsForSurface(surface: surface);
+
+/// Active session count for a surface (eviction guard).
+Future<BigInt> sessionCountForSurface({required int surface}) =>
+    RustLib.instance.api.crateStrokeSessionCountForSurface(surface: surface);
 
 /// Read one tile's bytes from a SURFACE (full re-upload / debugging).
 Future<Uint8List> strokeTile({

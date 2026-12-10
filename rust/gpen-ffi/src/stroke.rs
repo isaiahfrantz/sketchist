@@ -101,6 +101,8 @@ struct Session {
     dabber: IncrementalDabber,
     /// BUG-RUST-01: smoothing state lives for the whole stroke, not per push.
     stabilizer: Stabilizer,
+    /// CORR-NEW-07.3: decoded stamp mask for `core.stamp`.
+    stamp_mask: Option<gpen_core::raster::dab::StampMask>,
 }
 
 struct Registry {
@@ -153,6 +155,7 @@ pub fn stroke_open(surface: u32, tool_id: String, config: Option<ToolConfigDto>)
             surface,
             dabber: IncrementalDabber::new(spec.clone()),
             stabilizer: Stabilizer::new(spec.smoothing),
+            stamp_mask: None,
             spec,
         },
     );
@@ -163,18 +166,32 @@ pub fn stroke_open(surface: u32, tool_id: String, config: Option<ToolConfigDto>)
 #[frb]
 pub fn stroke_push(session: u32, samples: Vec<SampleDto>) -> Vec<DirtyTile> {
     // Phase 1: stabilize + interpolate dabs under the session lock (no grid).
-    let (surface, spec, dabs) = {
+    let (surface, spec, dabs, inverted, stamp_mask) = {
         let mut reg = lock();
         let Some(s) = reg.sessions.get_mut(&session) else {
             return Vec::new();
         };
+        // CORR-NEW-07.2: the pen's eraser end flips the batch to eraser ink
+        let inverted = samples
+            .iter()
+            .any(|p| p.pointer_kind == PointerKindDto::InvertedStylus);
         let mut pts: Vec<StylusSample> = samples
             .iter()
             .map(|p| StylusSample {
                 x: p.x,
                 y: p.y,
                 t: p.t,
-                pressure: p.pressure,
+                // CORR-NEW-07.1: mouse/finger report full pressure with no
+                // pressure range; normalize to the TS sentinel (0.5) instead
+                // of stamping every dab at maximum.
+                pressure: match p.pointer_kind {
+                    PointerKindDto::Mouse | PointerKindDto::Touch
+                        if p.pressure >= 1.0 =>
+                    {
+                        0.5
+                    }
+                    _ => p.pressure,
+                },
                 tilt_x: p.tilt_x,
                 tilt_y: p.tilt_y,
                 altitude_angle: None,
@@ -199,7 +216,7 @@ pub fn stroke_push(session: u32, samples: Vec<SampleDto>) -> Vec<DirtyTile> {
             // live path: stamp exactly the dabs this batch covered
             dabs.extend(s.dabber.push(*p));
         }
-        (s.surface, s.spec.clone(), dabs)
+        (s.surface, s.spec.clone(), dabs, inverted, s.stamp_mask.clone())
     };
     // Phase 2: stamp onto the SHARED surface (separate lock; never nested).
     let color = gpen_core::raster::dab::Rgba {
@@ -208,17 +225,48 @@ pub fn stroke_push(session: u32, samples: Vec<SampleDto>) -> Vec<DirtyTile> {
         b: spec.color.2,
         a: 1.0,
     };
-    let eraser = matches!(spec.renderer, gpen_core::raster::tool::DabRenderer::Eraser);
-    let seed = (spec.id.len() * 7919) as i32;
+    let mut stamp_spec = spec;
+    let eraser = inverted
+        || matches!(stamp_spec.renderer, gpen_core::raster::tool::DabRenderer::Eraser);
+    if inverted {
+        stamp_spec.renderer = gpen_core::raster::tool::DabRenderer::Eraser;
+    }
+    let seed = (stamp_spec.id.len() * 7919) as i32;
     crate::surface::with_grid(surface, |grid| {
         for d in &dabs {
             gpen_core::raster::stroke::stamp_dab_for(
-                grid, &spec, d, color, eraser, spec.texture_jitter, seed, None,
+                grid,
+                &stamp_spec,
+                d,
+                color,
+                eraser,
+                stamp_spec.texture_jitter,
+                seed,
+                stamp_mask.as_ref(),
             );
         }
         drain_dirty(grid)
     })
     .unwrap_or_default()
+}
+
+/// Attach a decoded stamp mask (PNG <= 1024 px) to an open session
+/// (CORR-NEW-07.3: `core.stamp` could not render custom masks over FFI).
+#[frb]
+pub fn stroke_set_stamp_mask(session: u32, png: Vec<u8>) -> bool {
+    let Ok((rgba, w, h)) = gpen_format::decode_tile_png(&png, 1024) else {
+        return false;
+    };
+    let mut reg = lock();
+    let Some(s) = reg.sessions.get_mut(&session) else {
+        return false;
+    };
+    s.stamp_mask = Some(gpen_core::raster::dab::StampMask {
+        width: w as usize,
+        height: h as usize,
+        data: rgba,
+    });
+    true
 }
 
 /// Flood-fill a region of a surface with a flat colour (review
@@ -282,7 +330,7 @@ pub(crate) fn stabilize_with(st: &mut Stabilizer, pts: &mut [StylusSample]) {
 /// Tiles touched since the last drain, with premultiplied upload bytes.
 /// PERF-NEW-02: coord drain (no String round-trip) + single-allocation
 /// premultiply on the 120 Hz hot path.
-fn drain_dirty(grid: &mut TileGrid) -> Vec<DirtyTile> {
+pub(crate) fn drain_dirty(grid: &mut TileGrid) -> Vec<DirtyTile> {
     grid.take_dirty_coords()
         .into_iter()
         .map(|(tx, ty)| DirtyTile {

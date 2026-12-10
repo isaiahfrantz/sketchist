@@ -13,7 +13,9 @@ pub fn border_polylines(shape: &CellShape, border: &CellBorder, seed: i32) -> Ve
     let poly = shape_polygon(shape);
     let mut out: Vec<Vec<Pt>>;
     match border.style {
-        BorderStyle::Solid | BorderStyle::Dashed | BorderStyle::None => out = vec![poly],
+        BorderStyle::Solid | BorderStyle::Dashed => out = vec![poly],
+        // CORR-NEW-06.2: a None border emits NO polylines
+        BorderStyle::None => out = Vec::new(),
         BorderStyle::Calligraphy => {
             out = calligraphy(&poly, border.nib_angle.unwrap_or(std::f64::consts::FRAC_PI_4), border.width.max(2.0));
         }

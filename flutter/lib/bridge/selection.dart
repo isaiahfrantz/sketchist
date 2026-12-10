@@ -7,15 +7,17 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
+import 'stroke.dart';
+
 // These functions are ignored because they are not marked as `pub`: `clip_from_dto`, `clip_to_dto`, `from_dto`, `to_dto`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `eq`, `eq`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`
 
 /// Open a page surface (alias of the unified surface registry).
 Future<int> pageOpen({required int width, required int height}) =>
     RustLib.instance.api.crateSelectionPageOpen(width: width, height: height);
 
 /// Stamp one opaque pixel (test/UI ink).
-Future<void> pageStamp({
+Future<List<DirtyTile>> pageStamp({
   required int page,
   required int x,
   required int y,
@@ -75,11 +77,13 @@ Future<ClipDto?> selExtract({required int page, required SelMaskDto mask}) =>
     RustLib.instance.api.crateSelectionSelExtract(page: page, mask: mask);
 
 /// Erase every masked pixel (cut / Delete).
-Future<void> selErase({required int page, required SelMaskDto mask}) =>
-    RustLib.instance.api.crateSelectionSelErase(page: page, mask: mask);
+Future<List<DirtyTile>> selErase({
+  required int page,
+  required SelMaskDto mask,
+}) => RustLib.instance.api.crateSelectionSelErase(page: page, mask: mask);
 
 /// Paint masked ink flat, keeping alpha; returns the recolored count.
-Future<int> selRecolor({
+Future<List<DirtyTile>> selRecolor({
   required int page,
   required SelMaskDto mask,
   required int r,
@@ -94,11 +98,13 @@ Future<int> selRecolor({
 );
 
 /// Invert masked RGB; returns the count.
-Future<int> selInvert({required int page, required SelMaskDto mask}) =>
-    RustLib.instance.api.crateSelectionSelInvert(page: page, mask: mask);
+Future<List<DirtyTile>> selInvert({
+  required int page,
+  required SelMaskDto mask,
+}) => RustLib.instance.api.crateSelectionSelInvert(page: page, mask: mask);
 
 /// Flip masked ink h/v in place; returns the new mask.
-Future<SelMaskDto?> selFlip({
+Future<SelEditDto?> selFlip({
   required int page,
   required SelMaskDto mask,
   required bool horizontal,
@@ -109,7 +115,7 @@ Future<SelMaskDto?> selFlip({
 );
 
 /// Rotate masked ink 90/180/270 clockwise about the bbox corner.
-Future<SelMaskDto?> selRotate({
+Future<SelEditDto?> selRotate({
   required int page,
   required SelMaskDto mask,
   required int deg,
@@ -120,7 +126,7 @@ Future<SelMaskDto?> selRotate({
 );
 
 /// Stretch masked ink by (fx, fy).
-Future<SelMaskDto?> selStretch({
+Future<SelEditDto?> selStretch({
   required int page,
   required SelMaskDto mask,
   required double fx,
@@ -133,7 +139,7 @@ Future<SelMaskDto?> selStretch({
 );
 
 /// Paste a clip onto a page (cross-surface clipboard put).
-Future<void> selPaste({
+Future<List<DirtyTile>> selPaste({
   required int page,
   required ClipDto clip,
   required int dx,
@@ -182,6 +188,26 @@ class ClipDto {
           height == other.height &&
           ox == other.ox &&
           oy == other.oy;
+}
+
+/// CORR-NEW-03: transform ops return the new mask PLUS the tiles the edit
+/// dirtied, so Flutter can upload the changed pixels immediately.
+class SelEditDto {
+  final SelMaskDto? mask;
+  final List<DirtyTile> dirty;
+
+  const SelEditDto({this.mask, required this.dirty});
+
+  @override
+  int get hashCode => mask.hashCode ^ dirty.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SelEditDto &&
+          runtimeType == other.runtimeType &&
+          mask == other.mask &&
+          dirty == other.dirty;
 }
 
 class SelMaskDto {

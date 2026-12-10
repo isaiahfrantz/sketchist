@@ -7,7 +7,7 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `lock`, `registry`
+// These functions are ignored because they are not marked as `pub`: `arc_for`, `read_reg`, `registry`, `write_reg`
 // These functions are ignored because they have generic arguments: `with_grid_ro`, `with_grid`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Registry`
 
@@ -15,7 +15,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 Future<int> surfaceOpen({required int width, required int height}) =>
     RustLib.instance.api.crateSurfaceSurfaceOpen(width: width, height: height);
 
-/// Close a surface; false for unknown handles.
+/// Close a surface; false for unknown handles. Stroke sessions bound to it
+/// are purged too (PERF-NEW-04.5).
 Future<bool> surfaceClose({required int id}) =>
     RustLib.instance.api.crateSurfaceSurfaceClose(id: id);
 

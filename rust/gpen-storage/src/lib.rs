@@ -517,10 +517,17 @@ pub mod persistence {
         /// Queue tiles with their bytes AS THEY ARE NOW (queue-time snapshot).
         pub fn mark_dirty(&mut self, grid: &TileGrid, keys: &[String]) {
             for k in keys {
-                if self.pending.iter().any(|(pk, _, _)| pk == k) {
+                let (tx, ty) = TileGrid::tile_index(k);
+                if let Some(slot) =
+                    self.pending.iter_mut().find(|(pk, _, _)| pk == k)
+                {
+                    // CORR-NEW-01: re-queuing a tile REFRESHES its snapshot
+                    // (TS: `this.pending.set(k, snap)`); keeping the first-dab
+                    // bytes would silently lose every later dab in the window.
+                    slot.1 = grid.tile_size;
+                    slot.2 = grid.tile_bytes(tx, ty);
                     continue;
                 }
-                let (tx, ty) = TileGrid::tile_index(k);
                 self.pending
                     .push((k.clone(), grid.tile_size, grid.tile_bytes(tx, ty)));
             }
@@ -584,6 +591,9 @@ pub mod persistence {
                 grid.set_tile(tx, ty, &rgba);
                 n += 1;
             }
+            // set_tile marks tiles dirty; drop that bookkeeping so an
+            // unmodified loaded page never triggers a redundant autosave
+            grid.take_dirty();
             n
         }
     }
@@ -655,6 +665,39 @@ mod persistence_tests {
         assert_eq!(&rgba[o..o + 4], &[10, 10, 10, 255]);
         let o2 = (5 * 64 + 5) * 4;
         assert_eq!(&rgba[o2..o2 + 4], &[0, 0, 0, 0], "snapshot predates the later draw");
+    }
+
+    #[test]
+    fn mark_dirty_refreshes_queued_snapshots() {
+        // CORR-NEW-01: both dabs of one autosave window must land on disk
+        let mut grid = TileGrid::new(PageSize { width: 64, height: 64 }, 64);
+        grid.set_pixel(3, 3, 10, 10, 10, 255);
+        let mut persist = PagePersistence::new("d4");
+        persist.mark_dirty(&grid, &[TileGrid::tile_key(0, 0)]);
+        grid.set_pixel(5, 5, 0, 255, 0, 255);
+        persist.mark_dirty(&grid, &[TileGrid::tile_key(0, 0)]);
+        let mut store = MemoryStore::new();
+        assert!(persist.save_now(&mut store));
+        let tiles = store.list("docs/d4/tiles");
+        let png = store.read(&tiles[0]).unwrap();
+        let (rgba, _, _) = gpen_format::decode_tile_png(&png, 64).unwrap();
+        let o1 = (3 * 64 + 3) * 4;
+        assert_eq!(&rgba[o1..o1 + 4], &[10, 10, 10, 255]);
+        let o2 = (5 * 64 + 5) * 4;
+        assert_eq!(&rgba[o2..o2 + 4], &[0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn load_leaves_the_grid_clean() {
+        // CORR-NEW-01: loaded tiles must not re-dirty autosave
+        let grid = TileGrid::new(PageSize { width: 256, height: 256 }, 256);
+        let mut store = MemoryStore::new();
+        let mut persist = PagePersistence::new("d5");
+        persist.mark_dirty(&grid, &[TileGrid::tile_key(0, 0)]);
+        assert!(persist.save_now(&mut store));
+        let mut restored = TileGrid::new(PageSize { width: 256, height: 256 }, 256);
+        assert_eq!(PagePersistence::load(&mut restored, &store, "d5"), 1);
+        assert!(!restored.has_dirty());
     }
 
     #[test]
