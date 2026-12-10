@@ -5,6 +5,7 @@
 //! add raster/document/storage APIs; the hot stroke path stays synchronous
 //! with batched samples, IO stays async.
 mod frb_generated; /* AUTO INJECTED BY flutter_rust_bridge. This line may not be accurate, and you can change it according to your needs. */
+pub mod cells;
 pub mod stroke;
 
 use std::sync::{Mutex, OnceLock};
