@@ -1,0 +1,276 @@
+//! Flat integer-indexed tile grid — Rust port of
+//! `packages/engine/src/raster/tileGrid.ts` (PERF-04 contract: tiles live in a
+//! flat `idx = ty*cols + tx` array; `"tx,ty"` string keys exist only at the
+//! take_dirty / end_batch / snapshot_tiles API boundaries).
+//!
+//! Pixel math mirrors the TS bit-for-bit, including `Math.round` (floor(x+0.5))
+//! and the float64 source-over division.
+pub mod dab;
+pub mod stroke;
+pub mod tool;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageSize {
+    pub width: u32,
+    pub height: u32,
+}
+
+pub struct TileGrid {
+    pub tile_size: u32,
+    pub cols: usize,
+    pub rows: usize,
+    pub size: PageSize,
+    /// flat tile storage; lazily allocated zeroed tiles
+    flat: Vec<Option<Vec<u8>>>,
+    /// insertion-ordered dirty tile indices (JS Set semantics)
+    dirty: Vec<usize>,
+    dirty_seen: HashSet<usize>,
+    /// batch snapshots: (tile index, before-image), first-touch order
+    batch: Option<Vec<(usize, Vec<u8>)>>,
+    batch_seen: HashSet<usize>,
+}
+
+/// Tile before-images / snapshots keyed "tx,ty".
+pub type TileImages = HashMap<String, Vec<u8>>;
+
+/// JS `Math.round` semantics: floor(x + 0.5), clamped to a byte.
+#[inline]
+fn js_round(v: f64) -> u8 {
+    let r = (v + 0.5).floor();
+    if r <= 0.0 {
+        0
+    } else if r >= 255.0 {
+        255
+    } else {
+        r as u8
+    }
+}
+
+impl TileGrid {
+    pub fn new(size: PageSize, tile_size: u32) -> Self {
+        let cols = size.width.div_ceil(tile_size) as usize;
+        let rows = size.height.div_ceil(tile_size) as usize;
+        Self {
+            tile_size,
+            cols,
+            rows,
+            size,
+            flat: vec![None; cols * rows],
+            dirty: Vec::new(),
+            dirty_seen: HashSet::new(),
+            batch: None,
+            batch_seen: HashSet::new(),
+        }
+    }
+
+    pub fn in_page(&self, x: i32, y: i32) -> bool {
+        x >= 0 && y >= 0 && (x as u32) < self.size.width && (y as u32) < self.size.height
+    }
+
+    pub fn tile_coords_at(&self, x: i32, y: i32) -> (usize, usize) {
+        (
+            (x as u32 / self.tile_size) as usize,
+            (y as u32 / self.tile_size) as usize,
+        )
+    }
+
+    pub fn tile_key(tx: usize, ty: usize) -> String {
+        format!("{tx},{ty}")
+    }
+
+    pub fn tile_index(key: &str) -> (usize, usize) {
+        let mut it = key.split(',');
+        let tx = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let ty = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        (tx, ty)
+    }
+
+    #[inline]
+    fn idx(&self, tx: usize, ty: usize) -> usize {
+        ty * self.cols + tx
+    }
+
+    fn get_tile_mut(&mut self, tx: usize, ty: usize) -> &mut Vec<u8> {
+        let i = self.idx(tx, ty);
+        if self.flat[i].is_none() {
+            let n = (self.tile_size * self.tile_size * 4) as usize;
+            self.flat[i] = Some(vec![0u8; n]);
+        }
+        self.flat[i].as_mut().unwrap()
+    }
+
+    fn tile_slice(&self, tx: usize, ty: usize) -> Option<&[u8]> {
+        self.flat[self.idx(tx, ty)].as_deref()
+    }
+
+    pub fn get_pixel(&self, x: i32, y: i32) -> Option<[u8; 4]> {
+        if !self.in_page(x, y) {
+            return None;
+        }
+        let (tx, ty) = self.tile_coords_at(x, y);
+        let Some(t) = self.tile_slice(tx, ty) else {
+            return Some([0, 0, 0, 0]); // unallocated tile reads transparent
+        };
+        let lx = (x - tx as i32 * self.tile_size as i32) as usize;
+        let ly = (y - ty as i32 * self.tile_size as i32) as usize;
+        let o = (ly * self.tile_size as usize + lx) * 4;
+        Some([t[o], t[o + 1], t[o + 2], t[o + 3]])
+    }
+
+    /// Direct pixel write (marks tile dirty). Clipped to page.
+    pub fn set_pixel(&mut self, x: i32, y: i32, r: u8, g: u8, b: u8, a: u8) {
+        if !self.in_page(x, y) {
+            return;
+        }
+        let (tx, ty) = self.tile_coords_at(x, y);
+        let i = self.idx(tx, ty);
+        if self.batch.is_some() && !self.batch_seen.contains(&i) {
+            let src = self.flat[i].clone().unwrap_or_default();
+            if let Some(bat) = &mut self.batch {
+                bat.push((i, src));
+            }
+            self.batch_seen.insert(i);
+        }
+        let ts = self.tile_size as i32;
+        let t = self.get_tile_mut(tx, ty);
+        let lx = (x - tx as i32 * ts) as usize;
+        let ly = (y - ty as i32 * ts) as usize;
+        let o = (ly * ts as usize + lx) * 4;
+        t[o] = r;
+        t[o + 1] = g;
+        t[o + 2] = b;
+        t[o + 3] = a;
+        self.mark_dirty(i);
+    }
+
+    /// PERF-04: zero-allocation source-over / destination-out blend of one dab
+    /// pixel — bit-identical to the TS `blendPixel` (old getPixel+setPixel math).
+    #[allow(clippy::too_many_arguments)]
+    pub fn blend_pixel(&mut self, x: i32, y: i32, r: u8, g: u8, b: u8, a: f64, eraser: bool) {
+        if !self.in_page(x, y) || a <= 0.001 {
+            return;
+        }
+        let (tx, ty) = self.tile_coords_at(x, y);
+        let i = self.idx(tx, ty);
+        if self.batch.is_some() && !self.batch_seen.contains(&i) {
+            let src = self.flat[i].clone().unwrap_or_default();
+            if let Some(bat) = &mut self.batch {
+                bat.push((i, src));
+            }
+            self.batch_seen.insert(i);
+        }
+        let ts = self.tile_size as i32;
+        let t = self.get_tile_mut(tx, ty);
+        let lx = (x - tx as i32 * ts) as usize;
+        let ly = (y - ty as i32 * ts) as usize;
+        let o = (ly * ts as usize + lx) * 4;
+        let da = t[o + 3] as f64 / 255.0;
+        if eraser {
+            t[o + 3] = js_round(da * (1.0 - a) * 255.0);
+        } else {
+            let na = a + da * (1.0 - a);
+            let inv = if na == 0.0 { 1.0 } else { na };
+            t[o] = js_round((r as f64 * a + t[o] as f64 * da * (1.0 - a)) / inv);
+            t[o + 1] = js_round((g as f64 * a + t[o + 1] as f64 * da * (1.0 - a)) / inv);
+            t[o + 2] = js_round((b as f64 * a + t[o + 2] as f64 * da * (1.0 - a)) / inv);
+            t[o + 3] = js_round(na * 255.0);
+        }
+        self.mark_dirty(i);
+    }
+
+    fn mark_dirty(&mut self, i: usize) {
+        if self.dirty_seen.insert(i) {
+            self.dirty.push(i);
+        }
+    }
+
+    pub fn mark_all_dirty(&mut self) {
+        for i in 0..self.cols * self.rows {
+            self.mark_dirty(i);
+        }
+    }
+
+    pub fn take_dirty(&mut self) -> Vec<String> {
+        let out = self
+            .dirty
+            .iter()
+            .map(|&i| {
+                let ty = i / self.cols;
+                let tx = i - ty * self.cols;
+                Self::tile_key(tx, ty)
+            })
+            .collect();
+        self.dirty.clear();
+        self.dirty_seen.clear();
+        out
+    }
+
+    pub fn begin_batch(&mut self) {
+        self.batch = Some(Vec::new());
+        self.batch_seen.clear();
+    }
+
+    /// End batch; returns (before-images keyed "tx,ty", touched keys in
+    /// first-touch order).
+    pub fn end_batch(&mut self) -> Option<(TileImages, Vec<String>)> {
+        let bat = self.batch.take()?;
+        let mut images = HashMap::new();
+        let mut keys = Vec::new();
+        for (i, data) in bat {
+            let ty = i / self.cols;
+            let tx = i - ty * self.cols;
+            let k = Self::tile_key(tx, ty);
+            keys.push(k.clone());
+            images.insert(k, data);
+        }
+        Some((images, keys))
+    }
+
+    pub fn snapshot_tiles(&self, keys: &[String]) -> TileImages {
+        let mut out = HashMap::new();
+        for k in keys {
+            let (tx, ty) = Self::tile_index(k);
+            if let Some(t) = self.tile_slice(tx, ty) {
+                out.insert(k.clone(), t.to_vec());
+            }
+        }
+        out
+    }
+
+    pub fn restore_tiles(&mut self, snap: &TileImages) -> Vec<String> {
+        let mut keys = Vec::new();
+        for (k, data) in snap {
+            let (tx, ty) = Self::tile_index(k);
+            let i = self.idx(tx, ty);
+            {
+                let t = self.get_tile_mut(tx, ty);
+                t.copy_from_slice(data);
+            }
+            self.mark_dirty(i);
+            keys.push(k.clone());
+        }
+        keys
+    }
+
+    /// Copy whole tiles into a dst buffer (stride = dst_width pixels).
+    pub fn copy_tiles_into(&self, dst: &mut [u8], dst_width: usize) {
+        for ty in 0..self.rows {
+            for tx in 0..self.cols {
+                let Some(t) = self.tile_slice(tx, ty) else { continue };
+                let x0 = (tx * self.tile_size as usize) as i32;
+                let y0 = (ty * self.tile_size as usize) as i32;
+                let w = std::cmp::min(self.tile_size as i32, self.size.width as i32 - x0) as usize;
+                let h = std::cmp::min(self.tile_size as i32, self.size.height as i32 - y0) as usize;
+                for row in 0..h {
+                    let src = row * self.tile_size as usize * 4;
+                    let d = ((y0 + row as i32) as usize * dst_width + x0 as usize) * 4;
+                    dst[d..d + w * 4].copy_from_slice(&t[src..src + w * 4]);
+                }
+            }
+        }
+    }
+}

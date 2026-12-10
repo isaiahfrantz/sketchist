@@ -5,3 +5,4 @@
 //! document state. Determinism contract: brush math and lab stats are golden
 //! tested against the TypeScript reference (SPEC §11).
 pub mod input;
+pub mod raster;

@@ -368,9 +368,6 @@ version = "0.1.0"
 [[package]]
 name = "gpen-export"
 version = "0.1.0"
-dependencies = [
- "gpen-core",
-]
 
 [[package]]
 name = "gpen-ffi"
@@ -383,16 +380,10 @@ dependencies = [
 [[package]]
 name = "gpen-format"
 version = "0.1.0"
-dependencies = [
- "gpen-core",
-]
 
 [[package]]
 name = "gpen-storage"
 version = "0.1.0"
-dependencies = [
- "gpen-core",
-]
 
 [[package]]
 name = "hashbrown"
