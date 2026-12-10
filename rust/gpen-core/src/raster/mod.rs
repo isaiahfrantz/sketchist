@@ -202,6 +202,60 @@ impl TileGrid {
         }
     }
 
+    /// True when unsaved dirty tiles are pending (eviction guard).
+    pub fn has_dirty(&self) -> bool {
+        !self.dirty.is_empty()
+    }
+
+    /// PERF-NEW-02.2: drain the dirty set as `(tx, ty)` coords - the live
+    /// path never round-trips through `"tx,ty"` Strings.
+    pub fn take_dirty_coords(&mut self) -> Vec<(usize, usize)> {
+        let out = self
+            .dirty
+            .iter()
+            .map(|&i| {
+                let ty = i / self.cols;
+                let tx = i - ty * self.cols;
+                (tx, ty)
+            })
+            .collect();
+        self.dirty.clear();
+        self.dirty_seen.clear();
+        out
+    }
+
+    /// PERF-NEW-02.1/3: ONE allocation of premultiplied upload bytes.
+    /// Unallocated tiles return zeros; `a == 0` / `a == 255` skip the
+    /// multiply; the general case rounds (`+127`) instead of truncating so
+    /// anti-aliased edges do not darken by 1 LSB.
+    pub fn tile_bytes_premultiplied(&self, tx: usize, ty: usize) -> Vec<u8> {
+        let n = self.tile_size as usize;
+        let mut out = vec![0u8; n * n * 4];
+        let Some(src) = self.tile_slice(tx, ty) else {
+            return out;
+        };
+        for i in (0..out.len()).step_by(4) {
+            let s = &src[i..i + 4];
+            let dst = &mut out[i..i + 4];
+            let a = s[3] as u32;
+            if a == 0 {
+                continue; // already zeroed
+            }
+            if a == 255 {
+                dst[0] = s[0];
+                dst[1] = s[1];
+                dst[2] = s[2];
+                dst[3] = 255;
+            } else {
+                dst[0] = ((s[0] as u32 * a + 127) / 255) as u8;
+                dst[1] = ((s[1] as u32 * a + 127) / 255) as u8;
+                dst[2] = ((s[2] as u32 * a + 127) / 255) as u8;
+                dst[3] = s[3];
+            }
+        }
+        out
+    }
+
     pub fn take_dirty(&mut self) -> Vec<String> {
         let out = self
             .dirty

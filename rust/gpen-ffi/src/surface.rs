@@ -5,27 +5,52 @@
 //! wiped the previous one's pixels. Surfaces are page- or cell-canvas-sized
 //! grids keyed by opaque u32 handles; callers borrow via `with_grid*`.
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use gpen_core::raster::{PageSize, TileGrid};
 
+/// Resident-surface ceiling before quiescent eviction (PERF-NEW-04.5).
+pub const MAX_RESIDENT_SURFACES: usize = 32;
+
 struct Registry {
     next: u32,
-    surfaces: HashMap<u32, TileGrid>,
+    /// PERF-NEW-01: every surface lives behind its OWN mutex; the registry
+    /// lock is held only to clone the Arc (~nanoseconds), so a long stroke on
+    /// one surface no longer blocks every other surface in the process.
+    surfaces: HashMap<u32, Arc<Mutex<TileGrid>>>,
+    /// Least-recently-used first (PERF-NEW-04.5).
+    lru: Vec<u32>,
 }
 
-fn registry() -> &'static Mutex<Registry> {
-    static REG: OnceLock<Mutex<Registry>> = OnceLock::new();
+fn registry() -> &'static RwLock<Registry> {
+    static REG: OnceLock<RwLock<Registry>> = OnceLock::new();
     REG.get_or_init(|| {
-        Mutex::new(Registry {
+        RwLock::new(Registry {
             next: 1,
             surfaces: HashMap::new(),
+            lru: Vec::new(),
         })
     })
 }
 
-fn lock() -> std::sync::MutexGuard<'static, Registry> {
-    registry().lock().unwrap_or_else(|e| e.into_inner())
+fn read_reg() -> std::sync::RwLockReadGuard<'static, Registry> {
+    registry().read().unwrap_or_else(|e| e.into_inner())
+}
+
+fn write_reg() -> std::sync::RwLockWriteGuard<'static, Registry> {
+    registry().write().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Clone the surface Arc (registry lock released immediately) and refresh the
+/// LRU position. Lock order is always registry -> surface, never the reverse.
+fn arc_for(id: u32) -> Option<Arc<Mutex<TileGrid>>> {
+    let arc = read_reg().surfaces.get(&id).cloned()?;
+    let mut reg = write_reg();
+    if let Some(pos) = reg.lru.iter().position(|x| *x == id) {
+        reg.lru.remove(pos);
+    }
+    reg.lru.push(id);
+    Some(arc)
 }
 
 /// Open a persistent surface (page or cell canvas); returns the handle.
@@ -34,35 +59,71 @@ pub fn surface_open(width: u32, height: u32) -> u32 {
     if width == 0 || height == 0 || width > 8192 || height > 8192 {
         return 0;
     }
-    let mut reg = lock();
+    let mut reg = write_reg();
+    // PERF-NEW-04.5: cap resident grids; evict only quiescent surfaces
+    // (no live session, fully drained) so eviction never loses pixels.
+    if reg.surfaces.len() >= MAX_RESIDENT_SURFACES {
+        let victim = reg.lru.iter().copied().find(|id| {
+            crate::stroke::session_count_for_surface(*id) == 0
+                && reg
+                    .surfaces
+                    .get(id)
+                    .map(|a| {
+                        let g = a.lock().unwrap_or_else(|e| e.into_inner());
+                        !g.has_dirty()
+                    })
+                    .unwrap_or(false)
+        });
+        if let Some(v) = victim {
+            reg.surfaces.remove(&v);
+            reg.lru.retain(|x| *x != v);
+        }
+    }
     let id = reg.next;
     reg.next = reg.next.saturating_add(1);
     if id == 0 {
         return 0;
     }
-    reg.surfaces
-        .insert(id, TileGrid::new(PageSize { width, height }, 256));
+    reg.surfaces.insert(
+        id,
+        Arc::new(Mutex::new(TileGrid::new(PageSize { width, height }, 256))),
+    );
+    reg.lru.push(id);
     id
 }
 
-/// Close a surface; false for unknown handles.
+/// Close a surface; false for unknown handles. Stroke sessions bound to it
+/// are purged too (PERF-NEW-04.5).
 pub fn surface_close(id: u32) -> bool {
-    lock().surfaces.remove(&id).is_some()
+    let existed = {
+        let mut reg = write_reg();
+        let existed = reg.surfaces.remove(&id).is_some();
+        if existed {
+            reg.lru.retain(|x| *x != id);
+        }
+        existed
+    };
+    if existed {
+        crate::stroke::purge_sessions_for_surface(id);
+    }
+    existed
 }
 
 /// True when the handle is live.
 pub fn has(id: u32) -> bool {
-    lock().surfaces.contains_key(&id)
+    read_reg().surfaces.contains_key(&id)
 }
 
 /// Mutable borrow of a surface grid for the duration of `f`.
 pub fn with_grid<R>(id: u32, f: impl FnOnce(&mut TileGrid) -> R) -> Option<R> {
-    let mut reg = lock();
-    reg.surfaces.get_mut(&id).map(f)
+    let arc = arc_for(id)?;
+    let mut grid = arc.lock().unwrap_or_else(|e| e.into_inner());
+    Some(f(&mut grid))
 }
 
 /// Shared borrow of a surface grid.
 pub fn with_grid_ro<R>(id: u32, f: impl FnOnce(&TileGrid) -> R) -> Option<R> {
-    let reg = lock();
-    reg.surfaces.get(&id).map(f)
+    let arc = arc_for(id)?;
+    let grid = arc.lock().unwrap_or_else(|e| e.into_inner());
+    Some(f(&grid))
 }

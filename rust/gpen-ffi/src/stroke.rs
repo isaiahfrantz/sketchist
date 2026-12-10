@@ -280,27 +280,34 @@ pub(crate) fn stabilize_with(st: &mut Stabilizer, pts: &mut [StylusSample]) {
 }
 
 /// Tiles touched since the last drain, with premultiplied upload bytes.
+/// PERF-NEW-02: coord drain (no String round-trip) + single-allocation
+/// premultiply on the 120 Hz hot path.
 fn drain_dirty(grid: &mut TileGrid) -> Vec<DirtyTile> {
-    let keys = grid.take_dirty();
-    keys.into_iter()
-        .map(|k| {
-            let (tx, ty) = TileGrid::tile_index(&k);
-            let straight = grid.tile_bytes(tx, ty);
-            let mut data = straight.clone();
-            // premultiply: rgb *= a / 255 (dart:ui rgba8888 is premultiplied)
-            for i in (0..data.len()).step_by(4) {
-                let a = data[i + 3] as u32;
-                data[i] = (data[i] as u32 * a / 255) as u8;
-                data[i + 1] = (data[i + 1] as u32 * a / 255) as u8;
-                data[i + 2] = (data[i + 2] as u32 * a / 255) as u8;
-            }
-            DirtyTile {
-                tx: tx as u32,
-                ty: ty as u32,
-                data,
-            }
+    grid.take_dirty_coords()
+        .into_iter()
+        .map(|(tx, ty)| DirtyTile {
+            tx: tx as u32,
+            ty: ty as u32,
+            data: grid.tile_bytes_premultiplied(tx, ty),
         })
         .collect()
+}
+
+/// Drop every session bound to `surface` (PERF-NEW-04.5).
+pub fn purge_sessions_for_surface(surface: u32) -> usize {
+    let mut reg = lock();
+    let before = reg.sessions.len();
+    reg.sessions.retain(|_, s| s.surface != surface);
+    before - reg.sessions.len()
+}
+
+/// Active session count for a surface (eviction guard).
+pub fn session_count_for_surface(surface: u32) -> usize {
+    lock()
+        .sessions
+        .values()
+        .filter(|s| s.surface == surface)
+        .count()
 }
 
 /// Read one tile's bytes from a SURFACE (full re-upload / debugging).
@@ -367,12 +374,13 @@ mod tests {
         let tile0 = tiles[0].clone();
         let read = stroke_tile(surf, tile0.tx, tile0.ty);
         // push emits PREMULTIPLIED bytes; the raw read is straight alpha
+        // (rounded per tile_bytes_premultiplied: +127 before /255)
         let mut prem = read.clone();
         for i in (0..prem.len()).step_by(4) {
             let a = prem[i + 3] as u32;
-            prem[i] = (prem[i] as u32 * a / 255) as u8;
-            prem[i + 1] = (prem[i + 1] as u32 * a / 255) as u8;
-            prem[i + 2] = (prem[i + 2] as u32 * a / 255) as u8;
+            prem[i] = ((prem[i] as u32 * a + 127) / 255) as u8;
+            prem[i + 1] = ((prem[i + 1] as u32 * a + 127) / 255) as u8;
+            prem[i + 2] = ((prem[i + 2] as u32 * a + 127) / 255) as u8;
         }
         assert_eq!(tile0.data, prem);
         // PNG upload path: magic bytes for a live tile, empty for dead ones

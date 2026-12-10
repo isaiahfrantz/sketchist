@@ -2,6 +2,9 @@
 //! morphology, and pixel ops — port of `packages/engine/src/raster/selection.ts`
 //! (GIMP fuzzy-select parity, §6.38). The mask carries precomputed boundary
 //! pixels so marching ants need no per-frame scan.
+
+/// u8 wavefront sentinel for gap bridging (PERF-NEW-04.3): 255 = unvisited.
+const DIST_UNVISITED: u8 = 255;
 use crate::raster::dab::deposit;
 use crate::raster::TileGrid;
 
@@ -120,7 +123,8 @@ pub struct FloodOpts {
 /// same colour join into one selection. Null when the seed is on empty paper.
 pub fn flood_select(grid: &TileGrid, sx_in: f64, sy_in: f64, opts: &FloodOpts) -> Option<SelMask> {
     let tol = opts.tolerance.unwrap_or(48);
-    let gap = (opts.gap.unwrap_or(6)).max(0) as usize;
+    // PERF-NEW-04.3: gap stays inside the u8 distance wavefront's range
+    let gap = (opts.gap.unwrap_or(6)).clamp(0, 254) as usize;
     let ink_alpha = opts.ink_alpha.unwrap_or(20);
     let w = grid.size.width as usize;
     let h = grid.size.height as usize;
@@ -148,7 +152,7 @@ pub fn flood_select(grid: &TileGrid, sx_in: f64, sy_in: f64, opts: &FloodOpts) -
     };
 
     let mut mask = vec![0u8; w * h];
-    let mut queue: Vec<i32> = Vec::with_capacity(w * h / 4);
+    let mut queue: Vec<i32> = Vec::with_capacity(4096.min(w * h));
     let start = sy as usize * w + sx as usize;
     mask[start] = 1;
     queue.push(start as i32);
@@ -185,7 +189,7 @@ pub fn flood_select(grid: &TileGrid, sx_in: f64, sy_in: f64, opts: &FloodOpts) -
     // Distances never reset for other branches, so a long nearby stroke
     // cannot drag the wavefront onto unrelated objects.
     {
-        let mut dist = vec![-1i32; w * h];
+        let mut dist = vec![DIST_UNVISITED; w * h];
         let mut wave: Vec<i32> = Vec::with_capacity(queue.len());
         for &i in &queue {
             dist[i as usize] = 0;
@@ -209,11 +213,11 @@ pub fn flood_select(grid: &TileGrid, sx_in: f64, sy_in: f64, opts: &FloodOpts) -
                                 continue;
                             }
                             let ni = ny as usize * w + nx as usize;
-                            if dist[ni] >= 0 {
+                            if dist[ni] != DIST_UNVISITED {
                                 continue;
                             }
                             if matches(grid, nx, ny) {
-                                dist[ni] = step as i32;
+                                dist[ni] = step as u8;
                                 mask[ni] = 1;
                                 nxt.push(ni as i32);
                             }
@@ -244,10 +248,10 @@ pub fn flood_select(grid: &TileGrid, sx_in: f64, sy_in: f64, opts: &FloodOpts) -
                             continue;
                         }
                         let ni = ny as usize * w + nx as usize;
-                        if dist[ni] >= 0 {
+                        if dist[ni] != DIST_UNVISITED {
                             continue;
                         }
-                        dist[ni] = step as i32 + 1;
+                        dist[ni] = step as u8 + 1;
                         nxt.push(ni as i32);
                     }
                 }
