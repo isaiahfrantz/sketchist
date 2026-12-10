@@ -55,11 +55,15 @@ class _CanvasPaneState extends State<CanvasPane> {
   final Stopwatch _clock = Stopwatch();
   double _lastMs = -1;
   LabStats? _lab;
+  bool _fitted = false;
+  bool _userTransformed = false;
+  double _lastVw = -1;
+  double _lastVh = -1;
 
   void _tickLab(PointerEvent e) {
     if (!_clock.isRunning) _clock.start();
-    final double now = _clock.elapsedMilliseconds.toDouble();
-    final double? gap = _lastMs < 0 ? null : (now - _lastMs).toDouble();
+    final double now = _clock.elapsedMicroseconds / 1000.0;
+    final double? gap = _lastMs < 0 ? null : now - _lastMs;
     _lastMs = now;
     widget.stats.tick(now, gap).then((s) {
       if (mounted) setState(() => _lab = s);
@@ -70,9 +74,19 @@ class _CanvasPaneState extends State<CanvasPane> {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        // full-width fit on first layout (mirrors the TS app's default mode)
-        if (vp.scale == 1 && vp.offsetX == 0 && vp.offsetY == 0) {
-          vp.fit(pageW, pageH, constraints.maxWidth, constraints.maxHeight);
+        // Full-width top-aligned fit on first layout (DESIGN §6.29), refit on
+        // resize until the user transforms manually (UX-04); tiny constraints
+        // never fit (UX-04.1). Mutation is idempotent, so build stays safe.
+        final double vw = constraints.maxWidth;
+        final double vh = constraints.maxHeight;
+        if (vw > 120 && vh > 120) {
+          if (!_fitted ||
+              (!_userTransformed && (vw != _lastVw || vh != _lastVh))) {
+            vp.fit(pageW, pageH, vw, vh);
+            _fitted = true;
+          }
+          _lastVw = vw;
+          _lastVh = vh;
         }
         return Stack(
           // expand: a childless CustomPaint collapses under loose constraints,
@@ -88,10 +102,11 @@ class _CanvasPaneState extends State<CanvasPane> {
                   _lastRot = 0;
                 },
                 onScaleUpdate: (s) => setState(() {
+                  _userTransformed = true;
                   vp.panBy(s.focalPointDelta.dx, s.focalPointDelta.dy);
                   vp.zoomAt(
                       s.scale / _lastScale, s.localFocalPoint.dx, s.localFocalPoint.dy);
-                  vp.rotateBy(s.rotation - _lastRot);
+                  vp.rotateAt(s.rotation - _lastRot, s.localFocalPoint.dx, s.localFocalPoint.dy);
                   _lastScale = s.scale;
                   _lastRot = s.rotation;
                 }),

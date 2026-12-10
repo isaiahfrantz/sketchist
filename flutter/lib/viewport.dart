@@ -1,5 +1,14 @@
+import 'dart:ui' show Offset;
+
+import 'dart:math' as math;
+
 /// Viewport transform for the GutterPen canvas: pan / zoom / rotate
 /// (port of the apps/web/src/lib/view.ts semantics; SPEC §1, M1 scope).
+///
+/// Transform contract (matches _SheetPainter): screen = offset + R(rotation)
+/// · (page · scale). Review UX-01: zoom/rotate must be rotation-aware and
+/// keep their focal point pinned; screenToPage/pageToScreen expose the exact
+/// inverse for drawing, hit-testing and selection.
 class CanvasViewport {
   CanvasViewport({
     this.offsetX = 0,
@@ -21,14 +30,35 @@ class CanvasViewport {
     offsetY += dy;
   }
 
-  /// Zoom keeping the page point under [cx, cy] (screen px) fixed.
+  /// Screen → page (exact inverse of [pageToScreen]).
+  Offset screenToPage(Offset screen) {
+    final double dx = screen.dx - offsetX;
+    final double dy = screen.dy - offsetY;
+    final double cos = math.cos(-rotation);
+    final double sin = math.sin(-rotation);
+    final double rx = dx * cos - dy * sin;
+    final double ry = dx * sin + dy * cos;
+    return Offset(rx / scale, ry / scale);
+  }
+
+  /// Page → screen.
+  Offset pageToScreen(Offset page) {
+    final double cos = math.cos(rotation);
+    final double sin = math.sin(rotation);
+    final double sx = page.dx * scale;
+    final double sy = page.dy * scale;
+    return Offset(
+      offsetX + sx * cos - sy * sin,
+      offsetY + sx * sin + sy * cos,
+    );
+  }
+
+  /// Zoom keeping the SCREEN point (cx, cy) fixed — rotation-aware (UX-01.1):
+  /// the page point under the focal before the zoom is still under it after.
   void zoomAt(double factor, double cx, double cy) {
     final double ns = (scale * factor).clamp(minScale, maxScale);
     if (ns == scale) return;
-    final double px = (cx - offsetX) / scale;
-    final double py = (cy - offsetY) / scale;
-    offsetX = cx - px * ns;
-    offsetY = cy - py * ns;
+    _pinPagePointTo(screenToPage(Offset(cx, cy)), cx, cy, ns, rotation);
     scale = ns;
   }
 
@@ -36,14 +66,33 @@ class CanvasViewport {
     rotation += radians;
   }
 
-  /// Fit a page of [w]x[h] centered in a [vw]x[vh] viewport with [margin].
+  /// Rotate about the SCREEN focal (cx, cy), keeping that point pinned
+  /// (UX-01.2): the old rotateBy pivoted around page (0,0).
+  void rotateAt(double radians, double cx, double cy) {
+    final Offset focalPage = screenToPage(Offset(cx, cy));
+    rotation += radians;
+    _pinPagePointTo(focalPage, cx, cy, scale, rotation);
+  }
+
+  /// Solve for the offset so [page] maps to (cx, cy) under (scale, rotation).
+  void _pinPagePointTo(Offset page, double cx, double cy, double s, double rot) {
+    final double cos = math.cos(rot);
+    final double sin = math.sin(rot);
+    final double sx = page.dx * s;
+    final double sy = page.dy * s;
+    offsetX = cx - (sx * cos - sy * sin);
+    offsetY = cy - (sx * sin + sy * cos);
+  }
+
+  /// Fit a [w]x[h] page to the viewport WIDTH, top-aligned with [margin]
+  /// (DESIGN §6.29 default open view; UX-04.2). Tiny constraints clamp
+  /// instead of producing negative scales (UX-04.1). [h]/[vh] are accepted
+  /// for API stability; width-bound is the contract.
   void fit(double w, double h, double vw, double vh, {double margin = 20}) {
     rotation = 0;
-    scale = ((vw - margin * 2) / w < (vh - margin * 2) / h
-            ? (vw - margin * 2) / w
-            : (vh - margin * 2) / h)
-        .clamp(minScale, maxScale);
+    final double usableW = math.max(vw - margin * 2, 1);
+    scale = (usableW / w).clamp(minScale, maxScale);
     offsetX = (vw - w * scale) / 2;
-    offsetY = (vh - h * scale) / 2;
+    offsetY = margin;
   }
 }

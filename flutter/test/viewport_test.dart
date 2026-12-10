@@ -37,14 +37,66 @@ void main() {
       expect(vp.rotation, closeTo(0.3, 1e-12));
     });
 
-    test('fit centers the sheet and resets rotation', () {
+    test('fit is width-bound, top-aligned and resets rotation', () {
       final vp = CanvasViewport()..rotation = 1.0;
       vp.fit(1600, 2200, 820, 2400); // width-bound: (820-40)/1600 wins
       expect(vp.rotation, 0);
-      // width-bound: (820-40)/1600 = 0.4875 < (900-40)/2200
+      // width-bound: (820-40)/1600 = 0.4875
       expect(vp.scale, closeTo(0.4875, 1e-9));
       expect(vp.offsetX, closeTo((820 - 1600 * vp.scale) / 2, 1e-9));
-      expect(vp.offsetY, closeTo((2400 - 2200 * vp.scale) / 2, 1e-9));
+      // DESIGN §6.29: top-aligned default, not centered
+      expect(vp.offsetY, closeTo(20, 1e-9));
+    });
+
+    test('screenToPage inverts pageToScreen with rotation', () {
+      final vp = CanvasViewport(
+        offsetX: 37,
+        offsetY: -12,
+        scale: 1.7,
+        rotation: 0.6,
+      );
+      const p = Offset(123, 456);
+      final back = vp.screenToPage(vp.pageToScreen(p));
+      expect(back.dx, closeTo(p.dx, 1e-9));
+      expect(back.dy, closeTo(p.dy, 1e-9));
+    });
+
+    test('zoomAt pins the focal point when rotated', () {
+      final vp = CanvasViewport(
+        offsetX: 30,
+        offsetY: 40,
+        scale: 1.7,
+        rotation: 0.6,
+      );
+      const focal = Offset(210, 180);
+      final before = vp.screenToPage(focal);
+      vp.zoomAt(2.0, focal.dx, focal.dy);
+      final after = vp.screenToPage(focal);
+      expect(after.dx, closeTo(before.dx, 1e-9));
+      expect(after.dy, closeTo(before.dy, 1e-9));
+      expect(vp.scale, closeTo(3.4, 1e-9));
+    });
+
+    test('rotateAt pins the focal point instead of page (0,0)', () {
+      final vp = CanvasViewport(
+        offsetX: 30,
+        offsetY: 40,
+        scale: 1.7,
+        rotation: 0.6,
+      );
+      const focal = Offset(210, 180);
+      final before = vp.screenToPage(focal);
+      vp.rotateAt(0.9, focal.dx, focal.dy);
+      final after = vp.screenToPage(focal);
+      expect(after.dx, closeTo(before.dx, 1e-9));
+      expect(after.dy, closeTo(before.dy, 1e-9));
+    });
+
+    test('fit clamps tiny constraints instead of going negative', () {
+      final vp = CanvasViewport();
+      vp.fit(1600, 2200, 10, 10);
+      expect(vp.scale, greaterThanOrEqualTo(CanvasViewport.minScale));
+      expect(vp.scale.isFinite, isTrue);
     });
   });
 }
