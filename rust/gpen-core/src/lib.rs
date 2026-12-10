@@ -7,4 +7,5 @@
 pub mod input;
 pub mod raster;
 pub mod cells;
+pub mod lettering;
 pub mod selection;

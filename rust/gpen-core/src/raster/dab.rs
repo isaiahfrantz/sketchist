@@ -386,3 +386,77 @@ pub fn flood_fill(
     }
     filled
 }
+
+/// Extract a page region as straight-alpha RGBA (clipboard copy). Clipped to
+/// the page; returns (data, width, height) actually extracted (0x0 outside).
+pub fn extract_rect(grid: &TileGrid, x: f64, y: f64, w: f64, h: f64) -> (Vec<u8>, usize, usize) {
+    let x0 = x.max(0.0).floor() as i32;
+    let y0 = y.max(0.0).floor() as i32;
+    let x1 = (x + w).ceil().min(grid.size.width as f64) as i32;
+    let y1 = (y + h).ceil().min(grid.size.height as f64) as i32;
+    let rw = (x1 - x0).max(0) as usize;
+    let rh = (y1 - y0).max(0) as usize;
+    let mut data = vec![0u8; rw * rh * 4];
+    for py in 0..rh {
+        for px in 0..rw {
+            if let Some(p) = grid.get_pixel(x0 + px as i32, y0 + py as i32) {
+                let i = (py * rw + px) * 4;
+                data[i..i + 4].copy_from_slice(&p);
+            }
+        }
+    }
+    (data, rw, rh)
+}
+
+/// Source-over blit of straight-alpha RGBA into the grid (clipboard paste).
+/// Returns the pixel count deposited.
+pub fn blit_raster(
+    grid: &mut TileGrid,
+    x: f64,
+    y: f64,
+    data: &[u8],
+    w: usize,
+    h: usize,
+    opacity: f64,
+) -> usize {
+    let mut n = 0;
+    for py in 0..h {
+        for px in 0..w {
+            let i = (py * w + px) * 4;
+            if i + 3 >= data.len() {
+                break;
+            }
+            let a = (data[i + 3] as f64 / 255.0) * opacity;
+            if a <= 0.001 {
+                continue;
+            }
+            deposit(
+                grid,
+                x.floor() as i32 + px as i32,
+                y.floor() as i32 + py as i32,
+                data[i],
+                data[i + 1],
+                data[i + 2],
+                a,
+                false,
+            );
+            n += 1;
+        }
+    }
+    n
+}
+
+#[cfg(test)]
+#[path = "region_tests.rs"]
+mod region_tests;
+
+/// Fully erase a page region (clipboard cut).
+pub fn erase_rect(grid: &mut TileGrid, x: f64, y: f64, w: usize, h: usize) {
+    let x0 = x.floor() as i32;
+    let y0 = y.floor() as i32;
+    for py in 0..h {
+        for px in 0..w {
+            deposit(grid, x0 + px as i32, y0 + py as i32, 0, 0, 0, 1.0, true);
+        }
+    }
+}
