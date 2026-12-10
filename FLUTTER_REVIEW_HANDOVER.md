@@ -284,3 +284,55 @@ To actually replace the TypeScript app, the following features from `SPEC.md`, `
    * Land Bookshelf → Centered Editor Shell (Sidebar + Tool Accordion + Slim View Bar + Slide-out/Long-press Tool Options) → Cell Designer & Custom Cell Sketch Builder → Floating Selection Bar & Stamp Editor → Lettering & Bubble-Edit View → `.gpen`/`.gtoolkit` + PNG/CBZ/PDF/Webtoon exporters + WebDAV/SFTP/Drive storage → Tabbed Settings & Shortcuts.
 5. **Step 5 — Parity Verification Before Archiving TypeScript:**
    * Verify all 16 user workflows from `e2e/*.mjs` pass as Flutter integration tests against the real Rust library and verify on-device 60–120 fps stylus latency before moving `apps/`, `packages/`, and `e2e/` to `legacy/`.
+
+---
+
+## 7. Remediation log (2026-12-10 session, branch `review_handoff`)
+
+Gates at time of writing: `cargo test --workspace` green (core 108, ffi 14, storage 9, format 1),
+`cargo clippy -D warnings` clean, `flutter analyze` 0 issues, `flutter test` 32/32.
+Commits: `f4b45d9` (Phase A), `037c44c` (Phase B), `93bb6fc` (Phase C), `7c0163b` (Phase E-partial).
+
+### Fixed
+- **BUG-FFI-02** (split-brain registries / per-stroke grid wipe): new `gpen-ffi::surface` is the
+  single owner of persistent `TileGrid`s; `stroke_open(surface, tool_id)` attaches sessions to an
+  existing surface (unknown handle → 0); every `sel_*` endpoint operates on the same registry via
+  `with_grid`/`with_grid_ro`; Dart `RasterBackend`/`StrokeController` are surface-backed and
+  `end()` closes only the session. Stroke N now sees stroke N−1's pixels; eraser/smudge/fill can
+  act on prior ink.
+- **BUG-RASTER-01** (frozen tiles + double-FFI PNG): `stroke_push` drains dirty tiles as
+  PREMULTIPLIED RGBA; Dart `FfiTileImages.uploadDirty` feeds them straight into
+  `ui.decodeImageFromPixels(..., PixelFormat.rgba8888, ...)`, swaps `_loaded[key]`, retires the
+  superseded `ui.Image` (disposed one generation later so a mid-paint frame never touches a
+  disposed handle) and notifies a `ChangeNotifier` that drives `ListenableBuilder` around
+  `CustomPaint` — zero `setState`, no PNG codec on the 120 Hz path. `stroke_tile_png` remains for
+  disk/debug only.
+- **BUG-RUST-01** (stabilizer reset per batch): `Session.stabilizer` lives for the whole stroke;
+  `stabilize_with` applies it incrementally per batch.
+- **BUG-RUST-03a** (`restore_tiles` panic): empty before-images return the tile to unallocated
+  (`flat[i] = None`) + mark dirty; regression test batches over a fresh grid.
+- **BUG-RUST-03b..g** (panic sites): `rotate_mask` returns `None` for non-90/180/270; `cell_offset_polygon`
+  uses `chunks_exact`; `shape_polygon` guards <2-point boxes; `point_in_polygon` guards <3 rings;
+  `nearest_point_on_polygon` returns `Option`; `cell_clip_mask` caps dims (8192) + `checked_mul`;
+  `from_dto`/`clip_from_dto` validate payload lengths before indexing.
+- **BUG-RUST-04** (Rust half): blit/paste alpha gate 0.004 → 0.001 so alpha==1 survives.
+- **BUG-FFI-01 (partial)**: `gpen-ffi` now declares `crate-type = ["cdylib", "staticlib", "rlib"]`
+  (verified: `target/debug/libgpen_ffi.so` builds); `main()` is async and awaits
+  `WidgetsFlutterBinding.ensureInitialized()` + `RustLib.init()`; `just ffi-lib` builds the host lib.
+
+### Remaining (planned, not yet fixed)
+- **BUG-FFI-01 rest**: Cargokit/build-hook bundling per platform runner; the generated io directory
+  (`../rust/gpen-ffi/target/release/`) is wrong for the cargo workspace (output is
+  `../rust/target/release/`); an `integration_test` that loads the real `libgpen_ffi`.
+- **BUG-RUST-02**: `core.fill` branch + cell-bound clip, non-painting tool rejection, `ToolConfigDto`
+  overrides, richer `SampleDto` (tilt/buttons/pointer kind), `surface_flood_fill` endpoint.
+- **BUG-STORAGE-01**: `decode_tile_png` + `PagePersistence::load`, queue-time tile snapshots,
+  `LocalFsStore`, store-write error propagation, `encode_tile_png` → `Result`.
+- **BUG-RUST-04 (Dart half)**: `maskEdgeOffsets` signed 16-bit unpack.
+- **UX-01..04**: rotation-aware `zoomAt`/`rotateAt` + `screenToPage`/`pageToScreen` + Fit-Width
+  default + resize-aware fit; input router with palm rejection + µs timestamps + pressure sentinel
+  + `ValueNotifier` repaint; closed `ui.Path` cell borders honoring None/Dashed/color; ants white
+  halo + blue screen-space sizing; `CellEditView` shape-frame outline + raster routing; `RasterPainter`
+  viewport transform + cell clipping.
+- **P2 checklist** (§5): history/undo port, authoring UI shell, exporters, storage backends, parity
+  verification before TS archival.
