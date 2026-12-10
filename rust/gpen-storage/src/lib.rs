@@ -1,2 +1,497 @@
-//! gpen-storage — placeholder crate (M1 skeleton). Responsibilities per
-//! ARCHITECTURE_PLAN.md §3; filled in at its milestone with tests first.
+//! gpen-storage — //! Library / book / page metadata persisted through any PageStore — port of
+//! `library.ts` (M6). DOM-free + testable; raster lives in PagePersistence
+//! tiles (M6b), scenes live here.
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+
+/// Page background: blank or a stock/user template id.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PageBackground {
+    Blank,
+    Template { template_id: String },
+}
+
+/// Vector scene per page (cells/objects stay opaque JSON at this layer; the
+/// drawing code parses them with the gpen-core domain types).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageVector {
+    pub id: String,
+    pub background: PageBackground,
+    pub cells: Vec<serde_json::Value>,
+    pub objects: Vec<serde_json::Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookMeta {
+    pub id: String,
+    pub title: String,
+    pub rtl: bool,
+    pub cover_page_id: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookFile {
+    pub meta: BookMeta,
+    pub page_order: Vec<String>,
+    pub pages: HashMap<String, PageVector>,
+}
+
+/// Generic JSON file in a store (book scenes, settings, template packs...).
+pub fn read_json<T: serde::de::DeserializeOwned>(store: &dyn PageStore, path: &str) -> Option<T> {
+    let raw = store.read(path)?;
+    serde_json::from_slice(&raw).ok()
+}
+
+pub fn write_json(store: &mut dyn PageStore, path: &str, value: &(impl Serialize + ?Sized)) -> Result<(), String> {
+    let bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
+    store.write(path, &bytes);
+    Ok(())
+}
+
+/// Page persistence doc id inside the library namespace.
+pub fn page_doc_id(book_id: &str, page_id: &str) -> String {
+    format!("{book_id}--{page_id}")
+}
+
+/// Cell-canvas raster doc id (per cell, inside the same book namespace).
+pub fn cell_doc_id(book_id: &str, page_id: &str, cell_id: &str) -> String {
+    format!("{book_id}--{page_id}--{cell_id}")
+}
+
+/// Byte store abstraction (OPFS/IDB on web, files on desktop, remote sync
+/// behind the same surface). Sync by design: callers batch on their side.
+pub trait PageStore {
+    fn read(&self, path: &str) -> Option<Vec<u8>>;
+    fn write(&mut self, path: &str, bytes: &[u8]);
+    fn remove(&mut self, path: &str);
+    /// IMP-03 contract: empty prefix lists everything; a dir prefix lists its
+    /// contents (trailing slash tolerated); siblings stay isolated.
+    fn list(&self, prefix: &str) -> Vec<String>;
+}
+
+/// In-memory store (tests + the web fallback path).
+#[derive(Default)]
+pub struct MemoryStore {
+    files: HashMap<String, Vec<u8>>,
+}
+
+impl MemoryStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl PageStore for MemoryStore {
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        self.files.get(path).cloned()
+    }
+
+    fn write(&mut self, path: &str, bytes: &[u8]) {
+        self.files.insert(path.to_string(), bytes.to_vec());
+    }
+
+    fn remove(&mut self, path: &str) {
+        self.files.remove(path);
+    }
+
+    fn list(&self, prefix: &str) -> Vec<String> {
+        let norm = prefix.trim_end_matches('/');
+        self.files
+            .keys()
+            .filter(|p| {
+                if norm.is_empty() {
+                    return true;
+                }
+                p.strip_prefix(norm)
+                    .map(|rest| rest.starts_with('/') || rest.is_empty())
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect()
+    }
+}
+
+const LIBRARY_INDEX: &str = "library/index.json";
+
+fn book_path(id: &str) -> String {
+    format!("books/{id}/book.json")
+}
+
+fn now_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+/// Library/book shelf over any PageStore (port of `LibraryStore`).
+pub struct LibraryStore<'a> {
+    store: &'a mut dyn PageStore,
+}
+
+impl<'a> LibraryStore<'a> {
+    pub fn new(store: &'a mut dyn PageStore) -> Self {
+        Self { store }
+    }
+
+    pub fn list_books(&mut self) -> Vec<BookMeta> {
+        read_json::<Vec<BookMeta>>(self.store, LIBRARY_INDEX).unwrap_or_default()
+    }
+
+    fn write_index(&mut self, books: &[BookMeta]) {
+        let _ = write_json(self.store, LIBRARY_INDEX, books);
+    }
+
+    /// Collision-proof id: millis + counter (same-millisecond creates can't
+    /// collide, IMP-02).
+    pub fn create_book(&mut self, title: &str) -> BookFile {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
+        let id = format!("book-{}-{}", now_ms(), SEQ.fetch_add(1, Ordering::Relaxed));
+        let meta = BookMeta {
+            id,
+            title: title.to_string(),
+            rtl: false,
+            cover_page_id: None,
+            updated_at: now_ms().to_string(),
+        };
+        let mut file = BookFile {
+            meta,
+            page_order: Vec::new(),
+            pages: HashMap::new(),
+        };
+        self.save_book(&mut file); // save_book maintains the index entry
+        let last = self.list_books().first().map(|b| b.id.clone()).unwrap_or_default();
+        self.load_book(&last).unwrap_or(file)
+    }
+
+    pub fn load_book(&mut self, id: &str) -> Option<BookFile> {
+        read_json::<BookFile>(self.store, &book_path(id))
+    }
+
+    pub fn save_book(&mut self, file: &mut BookFile) {
+        file.meta.updated_at = now_ms().to_string();
+        let bytes = serde_json::to_vec(&file).unwrap_or_default();
+        self.store.write(&book_path(&file.meta.id), &bytes);
+        let mut books = self.list_books();
+        match books.iter().position(|b| b.id == file.meta.id) {
+            Some(i) => books[i] = file.meta.clone(),
+            None => books.insert(0, file.meta.clone()),
+        }
+        self.write_index(&books);
+    }
+
+    pub fn delete_book(&mut self, id: &str) {
+        self.store.remove(&book_path(id));
+        // BUG-13: purge the book's raster docs too, or their tiles leak in
+        // OPFS/IDB and in every backup zip forever
+        let prefix = format!("docs/{id}--");
+        for p in self.store.list("") {
+            if p.starts_with(&prefix) {
+                self.store.remove(&p);
+            }
+        }
+        let books: Vec<BookMeta> = self.list_books().into_iter().filter(|b| b.id != id).collect();
+        self.write_index(&books);
+    }
+}
+
+/// Library-level user templates: a saved page scene reusable across books.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserTemplate {
+    pub id: String,
+    pub name: String,
+    pub width: f64,
+    pub height: f64,
+    pub cells: Vec<serde_json::Value>,
+    pub created_at: String,
+}
+
+const TEMPLATE_INDEX: &str = "templates/index.json";
+
+pub struct TemplateStore<'a> {
+    store: &'a mut dyn PageStore,
+}
+
+impl<'a> TemplateStore<'a> {
+    pub fn new(store: &'a mut dyn PageStore) -> Self {
+        Self { store }
+    }
+
+    pub fn list(&mut self) -> Vec<UserTemplate> {
+        read_json::<Vec<UserTemplate>>(self.store, TEMPLATE_INDEX).unwrap_or_default()
+    }
+
+    pub fn save(&mut self, t: &UserTemplate) {
+        let _ = write_json(self.store, &format!("templates/{}.json", t.id), t);
+        let mut all = self.list();
+        match all.iter().position(|x| x.id == t.id) {
+            Some(i) => all[i] = t.clone(),
+            None => all.insert(0, t.clone()),
+        }
+        let _ = write_json(self.store, TEMPLATE_INDEX, &all);
+    }
+
+    pub fn remove(&mut self, id: &str) {
+        self.store.remove(&format!("templates/{id}.json"));
+        let all: Vec<UserTemplate> = self.list().into_iter().filter(|x| x.id != id).collect();
+        let _ = write_json(self.store, TEMPLATE_INDEX, &all);
+    }
+}
+
+/// Custom repeat-cell templates (segment-stamp builder, DESIGN §3.1).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellTemplate {
+    pub id: String,
+    pub name: String,
+    pub spec: serde_json::Value,
+    pub created_at: String,
+}
+
+const CELL_TEMPLATE_INDEX: &str = "cell-templates/index.json";
+
+pub struct CellTemplateStore<'a> {
+    store: &'a mut dyn PageStore,
+}
+
+impl<'a> CellTemplateStore<'a> {
+    pub fn new(store: &'a mut dyn PageStore) -> Self {
+        Self { store }
+    }
+
+    pub fn list(&mut self) -> Vec<CellTemplate> {
+        read_json::<Vec<CellTemplate>>(self.store, CELL_TEMPLATE_INDEX).unwrap_or_default()
+    }
+
+    pub fn save(&mut self, t: &CellTemplate) {
+        let _ = write_json(self.store, &format!("cell-templates/{}.json", t.id), t);
+        let mut all = self.list();
+        match all.iter().position(|x| x.id == t.id) {
+            Some(i) => all[i] = t.clone(),
+            None => all.insert(0, t.clone()),
+        }
+        let _ = write_json(self.store, CELL_TEMPLATE_INDEX, &all);
+    }
+
+    pub fn remove(&mut self, id: &str) {
+        self.store.remove(&format!("cell-templates/{id}.json"));
+        let all: Vec<CellTemplate> = self.list().into_iter().filter(|x| x.id != id).collect();
+        let _ = write_json(self.store, CELL_TEMPLATE_INDEX, &all);
+    }
+}
+
+/// User stamps/textures (DESIGN §4.3): PNG mask + metadata in the library.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StampMeta {
+    pub id: String,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    /// tileable => usable as a repeating brush texture (v1: metadata only)
+    pub tileable: bool,
+    pub created_at: String,
+}
+
+const STAMP_INDEX: &str = "stamps/index.json";
+
+fn stamp_png_path(id: &str) -> String {
+    format!("stamps/{id}.png")
+}
+
+pub struct StampStore<'a> {
+    store: &'a mut dyn PageStore,
+}
+
+impl<'a> StampStore<'a> {
+    pub fn new(store: &'a mut dyn PageStore) -> Self {
+        Self { store }
+    }
+
+    pub fn list(&mut self) -> Vec<StampMeta> {
+        read_json::<Vec<StampMeta>>(self.store, STAMP_INDEX).unwrap_or_default()
+    }
+
+    pub fn save(&mut self, meta: &StampMeta, png: &[u8]) {
+        self.store.write(&stamp_png_path(&meta.id), png);
+        let _ = write_json(self.store, &format!("stamps/{}.json", meta.id), meta);
+        let mut all = self.list();
+        match all.iter().position(|x| x.id == meta.id) {
+            Some(i) => all[i] = meta.clone(),
+            None => all.insert(0, meta.clone()),
+        }
+        let _ = write_json(self.store, STAMP_INDEX, &all);
+    }
+
+    pub fn read_png(&mut self, id: &str) -> Option<Vec<u8>> {
+        self.store.read(&stamp_png_path(id))
+    }
+
+    pub fn remove(&mut self, id: &str) {
+        self.store.remove(&stamp_png_path(id));
+        self.store.remove(&format!("stamps/{id}.json"));
+        let all: Vec<StampMeta> = self.list().into_iter().filter(|x| x.id != id).collect();
+        let _ = write_json(self.store, STAMP_INDEX, &all);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page_vector(id: &str) -> PageVector {
+        PageVector {
+            id: id.to_string(),
+            background: PageBackground::Template { template_id: "grid-2".to_string() },
+            cells: Vec::new(),
+            objects: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn library_create_save_load_delete_maintains_the_index() {
+        let mut store = MemoryStore::new();
+        let mut lib = LibraryStore::new(&mut store);
+        assert!(lib.list_books().is_empty());
+        let book = lib.create_book("Test Comics");
+        let titles: Vec<String> = lib.list_books().iter().map(|b| b.title.clone()).collect();
+        assert_eq!(titles, vec!["Test Comics"]);
+        let id = book.meta.id.clone();
+        let mut file = lib.load_book(&id).unwrap();
+        file.page_order = vec!["p1".to_string()];
+        file.pages.insert("p1".to_string(), page_vector("p1"));
+        file.meta.cover_page_id = Some("p1".to_string());
+        lib.save_book(&mut file);
+        let loaded = lib.load_book(&id).unwrap();
+        assert_eq!(
+            loaded.pages["p1"].background,
+            PageBackground::Template { template_id: "grid-2".to_string() }
+        );
+        assert_eq!(loaded.meta.cover_page_id.as_deref(), Some("p1"));
+        lib.delete_book(&id);
+        assert!(lib.list_books().is_empty());
+        assert!(lib.load_book(&id).is_none());
+    }
+
+    #[test]
+    fn delete_book_purges_raster_docs_bug13() {
+        let mut store = MemoryStore::new();
+        store.write("docs/bk--p1/tiles/0-0.png", &[1]);
+        store.write("docs/bk--p1/tiles/0-1.png", &[2]);
+        store.write("docs/other--p1/tiles/0-0.png", &[3]);
+        let book_id;
+        {
+            let mut lib = LibraryStore::new(&mut store);
+            let book = lib.create_book("x");
+            book_id = book.meta.id.clone();
+        }
+        // give the created book its own docs so delete purges exactly those
+        store.write(&format!("docs/{book_id}--p1/t.png"), &[9]);
+        {
+            let mut lib = LibraryStore::new(&mut store);
+            lib.delete_book(&book_id);
+        }
+        assert!(store.read(&format!("docs/{book_id}--p1/t.png")).is_none());
+        assert!(store.read("docs/bk--p1/tiles/0-0.png").is_some(), "unrelated docs stay");
+        assert!(store.read("docs/other--p1/tiles/0-0.png").is_some());
+    }
+
+    #[test]
+    fn doc_ids_namespace_pages_and_cell_canvases() {
+        assert_eq!(page_doc_id("b1", "p2"), "b1--p2");
+        assert_eq!(cell_doc_id("b", "p", "c"), "b--p--c");
+        assert_ne!(cell_doc_id("b", "p", "c"), page_doc_id("b", "p"));
+    }
+
+    #[test]
+    fn read_write_json_round_trip_and_missing_is_null() {
+        let mut store = MemoryStore::new();
+        assert!(read_json::<serde_json::Value>(&store, "a/b.json").is_none());
+        write_json(&mut store, "a/b.json", &serde_json::json!({ "hi": 1 })).unwrap();
+        let back = read_json::<serde_json::Value>(&store, "a/b.json").unwrap();
+        assert_eq!(back, serde_json::json!({ "hi": 1 }));
+    }
+
+    #[test]
+    fn template_store_save_list_remove_maintains_its_index() {
+        let mut store = MemoryStore::new();
+        let mut t = TemplateStore::new(&mut store);
+        assert!(t.list().is_empty());
+        let tpl = UserTemplate {
+            id: "t1".to_string(),
+            name: "My layout".to_string(),
+            width: 100.0,
+            height: 200.0,
+            cells: Vec::new(),
+            created_at: "now".to_string(),
+        };
+        t.save(&tpl);
+        let names: Vec<String> = t.list().iter().map(|x| x.name.clone()).collect();
+        assert_eq!(names, vec!["My layout"]);
+        let renamed = UserTemplate { name: "Renamed".to_string(), ..tpl.clone() };
+        t.save(&renamed);
+        let all = t.list();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].name, "Renamed");
+        t.remove("t1");
+        assert!(t.list().is_empty());
+    }
+
+    #[test]
+    fn stamp_store_round_trips_png_bytes() {
+        let mut store = MemoryStore::new();
+        let mut s = StampStore::new(&mut store);
+        let meta = StampMeta {
+            id: "s1".to_string(),
+            name: "grain".to_string(),
+            width: 8,
+            height: 8,
+            tileable: true,
+            created_at: "now".to_string(),
+        };
+        s.save(&meta, &[0x89, b'P', b'N', b'G']);
+        assert_eq!(s.read_png("s1"), Some(vec![0x89, b'P', b'N', b'G']));
+        assert_eq!(s.list().len(), 1);
+        s.remove("s1");
+        assert!(s.read_png("s1").is_none());
+        assert!(s.list().is_empty());
+    }
+
+    #[test]
+    fn imp03_list_contract() {
+        let mut s = MemoryStore::new();
+        s.write("docs/a.png", &[1]);
+        s.write("docs/b.png", &[1]);
+        s.write("docs2/c.png", &[1]);
+        s.write("docs-other/d.png", &[1]);
+        s.write("top.json", &[1]);
+        let mut all = s.list("");
+        all.sort();
+        assert_eq!(
+            all,
+            vec![
+                "docs-other/d.png",
+                "docs/a.png",
+                "docs/b.png",
+                "docs2/c.png",
+                "top.json",
+            ]
+        );
+        let mut docs = s.list("docs");
+        docs.sort();
+        assert_eq!(docs, vec!["docs/a.png", "docs/b.png"]);
+        let mut docs_slash = s.list("docs/");
+        docs_slash.sort();
+        assert_eq!(docs_slash, vec!["docs/a.png", "docs/b.png"]);
+        assert_eq!(s.list("docs2"), vec!["docs2/c.png"]);
+        assert!(s.list("nonexistent").is_empty());
+    }
+}
