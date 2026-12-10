@@ -32,12 +32,16 @@ build_in_container() {
     -v "$PWD:/src:ro" \
     -v "$BUNDLE_DIR:/out" \
     -v gutterpen-pub-cache:/root/.pub-cache \
+    -e TAR_OPTIONS=--no-same-owner \
     "$IMG" bash -c 'set -e
       cd /src && tar cf - \
         --exclude=./rust/target --exclude=./flutter/build \
         --exclude=./flutter/.dart_tool --exclude=./.git \
         . | tar xf - -C /work
       cd /work/flutter
+      # rootless podman: tar cannot chown extracted artifacts; and a
+      # linux-only build must not pull the Android gradle-wrapper
+      flutter config --no-enable-android >/dev/null 2>&1 || true
       flutter pub get
       flutter build linux --release
       cp -a build/linux/x64/release/bundle /out/
@@ -47,7 +51,7 @@ build_in_container() {
 run_in_host() {
   echo "==> native lib (host cargo, incremental)"
   (cd rust && cargo build -p gpen-ffi --release)
-  local bin="$BUNDLE_DIR/gutterpen"
+  local bin="$BUNDLE_DIR/bundle/gutterpen"
   [ -x "$bin" ] || { echo "bundle missing at $bin — run build first" >&2; exit 1; }
   echo "==> launching (cwd=flutter so the bridge io dir resolves)"
   (cd flutter && exec "$bin" "$@")
@@ -66,6 +70,7 @@ case "$MODE" in
     podman run --rm -it \
       -v "$PWD:/src:ro" \
       -v gutterpen-pub-cache:/root/.pub-cache \
+      -e TAR_OPTIONS=--no-same-owner \
       "$IMG" bash
     ;;
   *)

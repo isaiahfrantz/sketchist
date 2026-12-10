@@ -9,6 +9,8 @@
 # from ../rust/target/release/, so the bundle runs with cwd=flutter/).
 FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
+# rootless podman: extracted archives must not try to chown
+ENV TAR_OPTIONS=--no-same-owner
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       clang cmake ninja-build pkg-config \
