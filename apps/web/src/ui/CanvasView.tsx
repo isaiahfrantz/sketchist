@@ -11,7 +11,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import {
-  shapeBounds, withMovedVertex, withResizedBox, pointInShape, newCellId, makeCell,
+  shapeBounds, withMovedVertex, withResizedBox, pointInShape, newCellId, makeCell, defaultBorder,
   cellDocId, PagePersistence, pageToCanvas, rotateCellView, wrapText,
   pageContentBounds, clampPointToBox, clampShapeToBox, floodSelect, rotateCellShape, scaleCellShape,
   CellTemplateStore,
@@ -22,6 +22,7 @@ import { PAGE_W, PAGE_H, type BookEditor } from "../lib/editor";
 import { view, setViewportSize, fitWidth, subscribeView, notifyView, viewReset } from "../lib/view";
 import { subscribeRotation, canvasLocalPoint } from "../lib/orientation";
 import { clipboard } from "../lib/clipboard";
+import { cachedBorderWidth } from "../lib/prefs";
 import { toolCursorCss } from "./toolCursors";
 import {
   drawFrame, hitTestCells, nearCellEdge, screenToPage, cellRotateHandlePos,
@@ -408,7 +409,8 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline, onT
       if (cellDrag) {
         if (cellDrag.kind === "newfreehand") {
           if (cellDrag.points.length >= 8) {
-            const cell = makeCell(newCellId(), { kind: "freehand", points: cellDrag.points });
+            const cell = makeCell(newCellId(), { kind: "freehand", points: cellDrag.points },
+              { border: { ...defaultBorder(), width: cachedBorderWidth() } });
             const cells = [...editor.cellsOf(s.pageId), cell];
             editor.selectedCellId = cell.id;
             editor.setCells(s.pageId, cells);

@@ -5,12 +5,13 @@ import {
   PagePersistence, registry, compilePack, exportGtoolkit, importGtoolkit, manifestFromSpecs,
   StampStore, makeBalloon, makeText, defaultLettering, LETTERING_PRESETS, readJson, writeJson,
   makeCell, newCellId, buildRepeatCell, CellTemplateStore, shapeBounds, fitShapeToBox,
-  TEMPLATES, getTemplate,
+  TEMPLATES, getTemplate, CELL_BORDER_PRESETS, defaultBorder,
   type Cell, type StampMeta, type StampMask, type ToolSpec, type TopObject, type BalloonObject, type LetteringStyle,
   type CellShape, type CellTemplate, type Pt,
 } from "@gutterpen/engine";
 import { clipboard, copySelection, copyShapeSelection, copyMaskSelection, eraseShapeSelection, pasteRasterAt, pasteObjects } from "../lib/clipboard";
 import { syncTextParent } from "../lib/compositor";
+import { primePrefs, cachedBorderWidth } from "../lib/prefs";
 import { growSelection, shrinkSelection, recolorSelection, invertSelection, flipSelection, rotateSelection, stretchSelection, eraseSelection, clearSelection } from "../lib/selectionOps";
 import { PAGE_W, PAGE_H, pageLabel, DEFAULT_CELL_GAP, CELLS_CONFIG, type BookEditor } from "../lib/editor";
 import {
@@ -350,6 +351,9 @@ export function Editor({ editor, onExit }: { editor: BookEditor; onExit(): void 
   }, [editor]);
   // library-wide cell gap (§6.33): remembered in settings/cells.json
   useEffect(() => {
+    // user batch: prime the prefs cache so new cells pick up the preferred
+    // default line thickness (book override > user default > product default)
+    void primePrefs(editor.store, editor.book.meta.id);
     void readJson<{ gap?: number }>(editor.store, CELLS_CONFIG)
       .then((c) => { editor.cellGap = c?.gap ?? DEFAULT_CELL_GAP; bump(); });
   }, [editor, bump]);
@@ -884,6 +888,15 @@ function CellOutlinePopup({ editor, bump, onClose, onDrawNew }: {
       <div className="modal" role="dialog" aria-modal="true" aria-label="Cell outline"
         data-cell-outline-popup onClick={(e) => e.stopPropagation()}>
         <h2>Cell outline</h2>
+        <div className="row" role="radiogroup" aria-label="Line thickness preset" data-outline-presets>
+          {CELL_BORDER_PRESETS.map((pr) => (
+            <label key={pr.id}>
+              <input type="radio" name="outline-width-preset" data-outline-preset={pr.id}
+                checked={cell.border.width === pr.width} onChange={() => patch({ width: pr.width })} />
+              {pr.id} ({pr.width})
+            </label>
+          ))}
+        </div>
         <div className="row" style={{ flexWrap: "wrap", marginTop: 0 }}>
           <label>thickness
             <input type="number" data-outline-width min={1} max={48} value={cell.border.width}
@@ -1208,6 +1221,8 @@ function ToolPalette({ editor, tool, pickTool, bump, cells, tools, userStamps, u
       )}
       {s.kind === "page" && (
         <span className="zrow">
+          <button data-gear title="Preferences" aria-label="Preferences"
+            onClick={() => { location.hash = `/settings?book=${editor.book.meta.id}`; }}>⚙</button>
           <button data-cell-front title="Bring to front" aria-label="Bring selected cell to front"
             disabled={!selected} onClick={() => { reorderCell(editor, 1); bump(); }}>⤒ Front</button>
           <button data-cell-back title="Send to back" aria-label="Send selected cell to back"
@@ -1417,7 +1432,8 @@ function AddCellModal({ editor, pageId, onClose, onCreated, onOpenBuilder }: {
   const add = (shape: CellShape) => {
     const before = editor.snapshotScene(pageId);
     const n = editor.cellsOf(pageId).length;
-    const cell = makeCell(newCellId(), centerShape(shape, PAGE_W / 2 + (n % 5) * 24, PAGE_H / 2 + (n % 5) * 24));
+    const cell = makeCell(newCellId(), centerShape(shape, PAGE_W / 2 + (n % 5) * 24, PAGE_H / 2 + (n % 5) * 24),
+      { border: { ...defaultBorder(), width: cachedBorderWidth() } });
     editor.setCells(pageId, [...editor.cellsOf(pageId), cell]);
     editor.selectedCellId = cell.id;
     // land in the cells designer so the new cell is visibly selected and
@@ -1785,12 +1801,6 @@ function DrawingsMenu({ editor, version, bump, onDeleteCell, onDuplicateCell, on
 
 /** User batch: long-press lettering properties — font family, colour and
  *  justification for the selected bubble / text object. */
-const rgbToHex = (c: { r: number; g: number; b: number }): string =>
-  "#" + [c.r, c.g, c.b].map((v) => Math.round(v).toString(16).padStart(2, "0")).join("");
-const hexToRgb = (h: string) => ({
-  r: parseInt(h.slice(1, 3), 16), g: parseInt(h.slice(3, 5), 16), b: parseInt(h.slice(5, 7), 16),
-});
-
 const FONT_FAMILIES: { id: string; label: string }[] = [
   { id: "ui-monospace, Menlo, monospace", label: "Mono" },
   { id: "system-ui, sans-serif", label: "Sans" },
@@ -1829,8 +1839,8 @@ function TextPropsPopup({ editor, id, bump, onClose }: {
             </select>
           </label>
           <label>Colour
-            <input type="color" data-text-color value={rgbToHex(o.text.color)}
-              onChange={(e) => apply({ color: hexToRgb(e.target.value) })} />
+            <input type="color" data-text-color value={rgbHex(o.text.color)}
+              onChange={(e) => apply({ color: hexRgb(e.target.value) })} />
           </label>
         </div>
         <div className="row" role="radiogroup" aria-label="Justification">

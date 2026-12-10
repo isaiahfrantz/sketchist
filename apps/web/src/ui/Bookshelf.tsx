@@ -29,6 +29,8 @@ export function Bookshelf({ store, tick, onOpen }: {
       <div className="sub">comic drawing — offline-first · local library
         <button style={{ marginLeft: 10 }} data-storage-link onClick={() => { location.hash = "/storage"; }}>Storage…</button>
         <button style={{ marginLeft: 6 }} data-settings-link onClick={() => { location.hash = "/settings"; }}>Settings…</button>
+        <button style={{ marginLeft: 6 }} data-gear title="Preferences" aria-label="Preferences"
+          onClick={() => { location.hash = "/settings"; }}>⚙</button>
         <span style={{ marginLeft: 6 }}><RotateToggle /></span>
       </div>
       <div className="books">

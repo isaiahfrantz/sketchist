@@ -685,6 +685,75 @@ export async function runSpec({ url }) {
       check("user batch: Ctrl+- shrinks the font", fsC < fsB, fsB + " -> " + fsC);
     }
 
+    // ---------- user batch: gear → tabbed preferences ----------
+    const ctx6 = await page.evaluate(() => ({
+      id: window.__gpen.editor.book.meta.id,
+      title: window.__gpen.editor.book.meta.title,
+    }));
+    await page.click("[data-gear]");
+    await page.waitForSelector("[data-prefs-tabs]");
+    const hash6 = await page.evaluate(() => location.hash);
+    check("user batch: editor gear opens preferences for this book",
+      hash6.startsWith("#/settings?book="), hash6);
+    await page.click("[data-tab=book]");
+    await page.waitForTimeout(300);
+    const bookSel6 = await page.evaluate(() =>
+      document.querySelector("[data-pref-book]")?.value ?? "");
+    check("user batch: book tab preselects the current book", bookSel6 === ctx6.id, bookSel6);
+    await page.click("[data-tab=user]");
+    await page.click("[data-pref-preset=user-thick]");
+    await page.waitForTimeout(150);
+    await page.click("[data-tab=book]");
+    await page.click("[data-pref-preset=book-small]");
+    await page.waitForTimeout(150);
+    const shelfTxt6 = await page.evaluate(() => document.querySelector("#shelf")?.textContent ?? "");
+    check("user batch: book override beats user default",
+      shelfTxt6.includes("Effective for new cells in this book: 5"), shelfTxt6.slice(0, 80));
+    // back to the book: new cells take the book override
+    await page.click("text=← Library");
+    await page.waitForSelector(".newbook");
+    await page.click(`text=${ctx6.title}`);
+    await page.waitForSelector("#editor");
+    await page.waitForFunction(() => !!window.__gpen);
+    await page.waitForTimeout(400);
+    // add a stock cell through the drawings-menu add-cell modal (uses the
+    // preferred-default wiring in AddCellModal.add)
+    await page.click("[data-add-cell]");
+    await page.waitForSelector("[data-add-shape=rect]");
+    await page.click("[data-add-shape=rect]");
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(250);
+    const w6 = await page.evaluate(() => {
+      const cs = window.__gpen.editor.cellsOf(window.__gpen.editor.activePageId);
+      return cs[cs.length - 1].border.width;
+    });
+    check("user batch: new cell uses the book override (small = 5)", w6 === 5, String(w6));
+    // inherit the user default (medium)
+    await page.click("[data-gear]");
+    await page.waitForSelector("[data-prefs-tabs]");
+    await page.click("[data-tab=book]");
+    await page.waitForTimeout(250);
+    await page.click("[data-pref-inherit]");
+    await page.click("[data-tab=user]");
+    await page.click("[data-pref-preset=user-medium]");
+    await page.waitForTimeout(150);
+    await page.click("text=← Library");
+    await page.waitForSelector(".newbook");
+    await page.click(`text=${ctx6.title}`);
+    await page.waitForSelector("#editor");
+    await page.waitForFunction(() => !!window.__gpen);
+    await page.waitForTimeout(400);
+    await page.click("[data-add-cell]");
+    await page.waitForSelector("[data-add-shape=rect]");
+    await page.click("[data-add-shape=rect]");
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(250);
+    const w7 = await page.evaluate(() => {
+      const cs = window.__gpen.editor.cellsOf(window.__gpen.editor.activePageId);
+      return cs[cs.length - 1].border.width;
+    });
+    check("user batch: inherit falls back to the user default (medium = 15)", w7 === 15, String(w7));
+
     if (failures.length) throw new Error(`${failures.length} check(s) failed: ${failures.join("; ")}`);
     console.log("R2 lock E2E: all checks passed");
   } finally {

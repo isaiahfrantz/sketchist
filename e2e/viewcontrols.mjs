@@ -41,6 +41,8 @@ export async function runSpec({ url }) {
 
     // ---------- config page: rebind fit-width to a free key ----------
     await page.click("[data-settings-link]");
+    await page.waitForSelector("[data-prefs-tabs]");
+    await page.click("[data-tab=shortcuts]");
     await page.waitForSelector("[data-sc-row='view.fitWidth']");
     const rowBtn = page.locator("[data-sc-row='view.fitWidth'] [data-sc-combo]");
     check("config page lists the fit-width action with its default combo",

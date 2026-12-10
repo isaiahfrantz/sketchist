@@ -43,6 +43,20 @@ export interface Cell {
 export function defaultBorder(): CellBorder {
   return { style: "solid", width: 4, color: { r: 16, g: 16, b: 20 } };
 }
+/** User batch 2026-12-08: line-thickness presets offered as radio buttons in
+ *  the cell-outline popup and the preferences page. */
+export const CELL_BORDER_PRESETS: { id: "small" | "medium" | "thick"; width: number }[] = [
+  { id: "small", width: 5 },
+  { id: "medium", width: 15 },
+  { id: "thick", width: 20 },
+];
+/** Product default for NEW cell borders: medium. */
+export const DEFAULT_CELL_BORDER_WIDTH = 15;
+/** Book-level override beats the user default beats the product default. */
+export function resolveBorderWidth(book?: number, user?: number): number {
+  return book ?? user ?? DEFAULT_CELL_BORDER_WIDTH;
+}
+
 export function identityTransform(): CellTransform {
   return { x: 0, y: 0, scale: 1, rotation: 0 };
 }

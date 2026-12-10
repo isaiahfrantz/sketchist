@@ -271,6 +271,14 @@ export async function runSpec({ url }) {
     await knobPress();
     check("long-press on the knob opens the cell-outline popup",
       (await page.locator("[data-cell-outline-popup]").count()) === 1);
+    // (f0) the thickness preset radios land on the cell border
+    await page.click("[data-outline-preset=thick]");
+    await page.waitForTimeout(150);
+    const presetW = await page.evaluate(() => {
+      const ed = window.__gpen.editor;
+      return ed.cellsOf(ed.activePageId).find((c) => c.id === "cell-t").border.width;
+    });
+    check("popup preset radio sets the border width (thick = 20)", presetW === 20, String(presetW));
     // (f) thickness / pattern / texture land on the cell border
     await page.fill("[data-outline-width]", "12");
     await page.selectOption("[data-outline-style]", "dashed");
@@ -440,6 +448,8 @@ export async function runSpec({ url }) {
     const saved = await readCells();
     check("gap edit persists to settings/cells.json", saved?.gap === 4, JSON.stringify(saved));
     await page.evaluate(() => { location.hash = "/settings"; });
+    await page.waitForSelector("[data-prefs-tabs]");
+    await page.click("[data-tab=shortcuts]");
     await page.waitForSelector("[data-cells-gap]");
     check("config page shows the stored gap", (await page.inputValue("[data-cells-gap]")) === "4");
     await page.click("[data-cells-gap-reset]");

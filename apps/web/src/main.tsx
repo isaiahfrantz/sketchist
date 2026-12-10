@@ -12,7 +12,8 @@ import { SettingsPage } from "./ui/SettingsPage";
 
 function routeFromHash(): string {
   const h = location.hash.replace(/^#\/?/, "");
-  return h;
+  // strip the query string — e.g. #/settings?book=<id> (user batch 2026-12-08)
+  return h.split("?")[0];
 }
 
 function App({ store }: { store: PageStore }) {
