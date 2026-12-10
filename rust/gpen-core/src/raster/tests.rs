@@ -30,6 +30,7 @@ fn sample(x: f64, y: f64, t: f64, pressure: f64) -> StylusSample {
 /// Clone helper (ToolSpec is Copy-free by design; tests need owned copies).
 fn clone_spec(t: &ToolSpec) -> ToolSpec {
     ToolSpec {
+        paints: true,
         id: t.id,
         name: t.name,
         pack: t.pack,
@@ -57,6 +58,7 @@ fn pen() -> ToolSpec {
 
 fn solid(color: (u8, u8, u8), base: f64) -> ToolSpec {
     ToolSpec {
+        paints: true,
         id: "test.solid",
         name: "test",
         pack: "test",

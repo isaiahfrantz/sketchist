@@ -14,6 +14,17 @@ use gpen_core::raster::stroke::IncrementalDabber;
 use gpen_core::raster::tool::{CORE_PACK, ToolSpec};
 use gpen_core::raster::TileGrid;
 
+/// Device kind of a pointer sample (review BUG-RUST-02.5: the old DTO
+/// hardcoded Pen and dropped tilt/buttons entirely).
+#[frb]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerKindDto {
+    Pen,
+    Touch,
+    Mouse,
+    InvertedStylus,
+}
+
 /// One raw pointer sample as delivered by the platform (page coords, ms).
 #[frb]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -22,6 +33,43 @@ pub struct SampleDto {
     pub y: f64,
     pub t: f64,
     pub pressure: f64,
+    pub pointer_kind: PointerKindDto,
+    pub buttons: i32,
+    pub tilt_x: f64,
+    pub tilt_y: f64,
+}
+
+/// Per-stroke overrides of the tool defaults (review BUG-RUST-02.4: user
+/// settings for color/size/spacing/smoothing/grain must cross the boundary).
+#[frb]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToolConfigDto {
+    pub color_r: Option<u8>,
+    pub color_g: Option<u8>,
+    pub color_b: Option<u8>,
+    pub size: Option<f64>,
+    pub spacing: Option<f64>,
+    pub smoothing: Option<f64>,
+    pub jitter: Option<f64>,
+}
+
+fn apply_config(spec: &mut ToolSpec, cfg: Option<&ToolConfigDto>) {
+    let Some(c) = cfg else { return };
+    if let (Some(r), Some(g), Some(b)) = (c.color_r, c.color_g, c.color_b) {
+        spec.color = (r, g, b);
+    }
+    if let Some(s) = c.size {
+        spec.base_size = s;
+    }
+    if let Some(s) = c.spacing {
+        spec.spacing = s;
+    }
+    if let Some(s) = c.smoothing {
+        spec.smoothing = s;
+    }
+    if let Some(j) = c.jitter {
+        spec.texture_jitter = j;
+    }
 }
 
 /// A tile that changed: origin + PREMULTIPLIED RGBA bytes (tile_size^2 * 4).
@@ -75,11 +123,17 @@ fn spec_for(tool_id: &str) -> ToolSpec {
 /// Open a stroke session ONTO an existing surface. Returns the session handle
 /// (0 when the surface handle is unknown).
 #[frb]
-pub fn stroke_open(surface: u32, tool_id: String) -> u32 {
+pub fn stroke_open(surface: u32, tool_id: String, config: Option<ToolConfigDto>) -> u32 {
     if !crate::surface::has(surface) {
         return 0;
     }
-    let spec = spec_for(&tool_id);
+    let mut spec = spec_for(&tool_id);
+    // BUG-RUST-02.2: fill / magic-wand are not stroke tools; opening them
+    // would silently paint black ink. Fill goes through surface_flood_fill.
+    if !spec.paints {
+        return 0;
+    }
+    apply_config(&mut spec, config.as_ref());
     let mut reg = lock();
     let id = reg.next;
     reg.next += 1;
@@ -111,13 +165,19 @@ pub fn stroke_push(session: u32, samples: Vec<SampleDto>) -> Vec<DirtyTile> {
                 y: p.y,
                 t: p.t,
                 pressure: p.pressure,
-                tilt_x: 0.0,
-                tilt_y: 0.0,
+                tilt_x: p.tilt_x,
+                tilt_y: p.tilt_y,
                 altitude_angle: None,
                 azimuth_angle: None,
                 twist: None,
-                pointer_type: PointerType::Pen,
-                buttons: 0,
+                pointer_type: match p.pointer_kind {
+                    PointerKindDto::Pen => PointerType::Pen,
+                    PointerKindDto::Mouse => PointerType::Mouse,
+                    PointerKindDto::Touch => PointerType::Touch,
+                    // pen eraser end normalizes to Pen downstream
+                    PointerKindDto::InvertedStylus => PointerType::Pen,
+                },
+                buttons: p.buttons.max(0) as u32,
                 is_primary: true,
             })
             .collect();
@@ -146,6 +206,53 @@ pub fn stroke_push(session: u32, samples: Vec<SampleDto>) -> Vec<DirtyTile> {
                 grid, &spec, d, color, eraser, spec.texture_jitter, seed, None,
             );
         }
+        drain_dirty(grid)
+    })
+    .unwrap_or_default()
+}
+
+/// Flood-fill a region of a surface with a flat colour (review
+/// BUG-RUST-02.1: `core.fill` was a silent no-op over FFI because stamp_dab
+/// exits early at radius 0). Returns the tiles that changed.
+#[frb]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FloodFillDto {
+    pub surface: u32,
+    pub x: f64,
+    pub y: f64,
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub tolerance: Option<f64>,
+    pub contiguous: Option<bool>,
+}
+
+#[frb]
+pub fn surface_flood_fill(opts: FloodFillDto) -> Vec<DirtyTile> {
+    crate::surface::with_grid(opts.surface, |grid| {
+        let mut spec = spec_for("core.fill");
+        spec.color = (opts.r, opts.g, opts.b);
+        if let Some(t) = opts.tolerance {
+            spec.fill_tolerance = t;
+        }
+        if let Some(c) = opts.contiguous {
+            spec.fill_contiguous = c;
+        }
+        let at = StylusSample {
+            x: opts.x,
+            y: opts.y,
+            t: 0.0,
+            pressure: 0.5,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            altitude_angle: None,
+            azimuth_angle: None,
+            twist: None,
+            pointer_type: PointerType::Mouse,
+            buttons: 0,
+            is_primary: true,
+        };
+        gpen_core::raster::stroke::fill_at(grid, &spec, Some(&at), None);
         drain_dirty(grid)
     })
     .unwrap_or_default()
@@ -212,22 +319,29 @@ pub fn stroke_close(session: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpen_core::raster::dab::deposit;
+
+    fn sample(x: f64, y: f64, t: f64) -> SampleDto {
+        SampleDto {
+            x,
+            y,
+            t,
+            pressure: 0.7,
+            pointer_kind: PointerKindDto::Pen,
+            buttons: 0,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+        }
+    }
 
     fn samples(n: usize) -> Vec<SampleDto> {
-        (0..n)
-            .map(|i| SampleDto {
-                x: 40.0 + i as f64 * 9.0,
-                y: 120.0,
-                t: i as f64 * 8.0,
-                pressure: 0.7,
-            })
-            .collect()
+        (0..n).map(|i| sample(40.0 + i as f64 * 9.0, 120.0, i as f64 * 8.0)).collect()
     }
 
     #[test]
     fn stroke_session_emits_dirty_tiles_and_closes() {
         let surf = crate::surface::surface_open(512, 512);
-        let s = stroke_open(surf, "core.pen".to_string());
+        let s = stroke_open(surf, "core.pen".to_string(), None);
         let tiles = stroke_push(s, samples(12));
         assert!(!tiles.is_empty(), "a stroke must dirty tiles");
         // every emitted tile carries a full tile of bytes
@@ -263,7 +377,7 @@ mod tests {
     fn stroke_frame_budget_under_8ms() {
         // M2 gate: stamping a 60-sample frame (120 Hz => ~8ms budget headroom)
         let surf = crate::surface::surface_open(1600, 2200);
-        let s = stroke_open(surf, "core.brush".to_string());
+        let s = stroke_open(surf, "core.brush".to_string(), None);
         stroke_push(s, samples(4)); // warmup: tile alloc + caches
         let start = std::time::Instant::now();
         for f in 0..8 {
@@ -273,6 +387,10 @@ mod tests {
                     y: 300.0 + (i as f64 * 0.7).sin() * 40.0,
                     t: (f * 60 + i) as f64 * 4.0,
                     pressure: 0.6,
+                    pointer_kind: PointerKindDto::Pen,
+                    buttons: 0,
+                    tilt_x: 0.0,
+                    tilt_y: 0.0,
                 })
                 .collect();
             stroke_push(s, batch);
@@ -290,8 +408,79 @@ mod tests {
     }
 
     #[test]
+    fn stroke_open_rejects_non_paintable_tools() {
+        // BUG-RUST-02.2: fill + magic wand must not open stroke sessions
+        let surf = crate::surface::surface_open(256, 256);
+        assert_eq!(stroke_open(surf, "core.fill".to_string(), None), 0);
+        assert_eq!(stroke_open(surf, "core.magic".to_string(), None), 0);
+        assert_ne!(stroke_open(surf, "core.pen".to_string(), None), 0);
+    }
+
+    #[test]
+    fn flood_fill_endpoint_paints_enclosed_region() {
+        // BUG-RUST-02.1: core.fill works over FFI now
+        let surf = crate::surface::surface_open(128, 128);
+        crate::surface::with_grid(surf, |g| {
+            for x in 20..60 {
+                deposit(g, x, 20, 0, 0, 0, 1.0, false);
+                deposit(g, x, 60, 0, 0, 0, 1.0, false);
+            }
+            for y in 20..60 {
+                deposit(g, 20, y, 0, 0, 0, 1.0, false);
+                deposit(g, 60, y, 0, 0, 0, 1.0, false);
+            }
+        });
+        let tiles = surface_flood_fill(FloodFillDto {
+            surface: surf,
+            x: 40.0,
+            y: 40.0,
+            r: 255,
+            g: 0,
+            b: 0,
+            tolerance: None,
+            contiguous: None,
+        });
+        assert!(!tiles.is_empty(), "fill must dirty tiles");
+        crate::surface::with_grid_ro(surf, |g| {
+            assert_eq!(g.get_pixel(40, 40), Some([255, 0, 0, 255]));
+            assert_eq!(g.get_pixel(5, 5), Some([0, 0, 0, 0]), "outside stays clear");
+        });
+    }
+
+    #[test]
+    fn config_overrides_and_rich_samples_cross_the_boundary() {
+        let surf = crate::surface::surface_open(256, 256);
+        let cfg = ToolConfigDto {
+            color_r: Some(255),
+            color_g: Some(0),
+            color_b: Some(0),
+            size: Some(6.0),
+            spacing: None,
+            smoothing: None,
+            jitter: None,
+        };
+        let s = stroke_open(surf, "core.pen".to_string(), Some(cfg));
+        assert_ne!(s, 0);
+        // rich sample: mouse kind + tilt + buttons must not panic
+        let rich = SampleDto {
+            pointer_kind: PointerKindDto::Mouse,
+            buttons: 1,
+            tilt_x: 0.3,
+            tilt_y: -0.2,
+            ..sample(60.0, 60.0, 0.0)
+        };
+        let tiles = stroke_push(s, vec![rich, sample(70.0, 60.0, 8.0)]);
+        assert!(!tiles.is_empty());
+        crate::surface::with_grid_ro(surf, |g| {
+            let p = g.get_pixel(60, 60).unwrap();
+            assert!(p[3] > 0);
+            assert_eq!(p[0], 255, "override color applied");
+        });
+    }
+
+    #[test]
     fn stabilizer_state_survives_across_batches() {
-        let sample = |x: f64| StylusSample {
+        let mk = |x: f64| StylusSample {
             x,
             y: 10.0,
             t: 0.0,
@@ -306,10 +495,10 @@ mod tests {
             is_primary: true,
         };
         let mut st = Stabilizer::new(0.5);
-        let mut a = vec![sample(10.0)];
+        let mut a = vec![mk(10.0)];
         stabilize_with(&mut st, &mut a);
         assert_eq!((a[0].x, a[0].y), (10.0, 10.0), "first point passes through");
-        let mut b = vec![sample(20.0)];
+        let mut b = vec![mk(20.0)];
         stabilize_with(&mut st, &mut b);
         assert!(
             b[0].x > 10.0 && b[0].x < 20.0,

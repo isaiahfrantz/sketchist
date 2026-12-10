@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 2019091829;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -2076927124;
 
 // Section: executor
 
@@ -1139,11 +1139,15 @@ fn wire__crate__stroke__stroke_open_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_surface = <u32>::sse_decode(&mut deserializer);
             let api_tool_id = <String>::sse_decode(&mut deserializer);
+            let api_config = <Option<crate::stroke::ToolConfigDto>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, ()>((move || {
-                    let output_ok =
-                        Ok::<_, ()>(crate::stroke::stroke_open(api_surface, api_tool_id))?;
+                    let output_ok = Ok::<_, ()>(crate::stroke::stroke_open(
+                        api_surface,
+                        api_tool_id,
+                        api_config,
+                    ))?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -1284,6 +1288,39 @@ fn wire__crate__surface__surface_close_impl(
             move |context| {
                 transform_result_sse::<_, ()>((move || {
                     let output_ok = Ok::<_, ()>(crate::surface::surface_close(api_id))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__stroke__surface_flood_fill_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "surface_flood_fill",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_opts = <crate::stroke::FloodFillDto>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok = Ok::<_, ()>(crate::stroke::surface_flood_fill(api_opts))?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -1455,6 +1492,30 @@ impl SseDecode for f64 {
     }
 }
 
+impl SseDecode for crate::stroke::FloodFillDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_surface = <u32>::sse_decode(deserializer);
+        let mut var_x = <f64>::sse_decode(deserializer);
+        let mut var_y = <f64>::sse_decode(deserializer);
+        let mut var_r = <u8>::sse_decode(deserializer);
+        let mut var_g = <u8>::sse_decode(deserializer);
+        let mut var_b = <u8>::sse_decode(deserializer);
+        let mut var_tolerance = <Option<f64>>::sse_decode(deserializer);
+        let mut var_contiguous = <Option<bool>>::sse_decode(deserializer);
+        return crate::stroke::FloodFillDto {
+            surface: var_surface,
+            x: var_x,
+            y: var_y,
+            r: var_r,
+            g: var_g,
+            b: var_b,
+            tolerance: var_tolerance,
+            contiguous: var_contiguous,
+        };
+    }
+}
+
 impl SseDecode for i32 {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -1598,6 +1659,17 @@ impl SseDecode for Vec<crate::cells::TemplateDto> {
     }
 }
 
+impl SseDecode for Option<bool> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<bool>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<crate::selection::ClipDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -1642,11 +1714,33 @@ impl SseDecode for Option<crate::selection::SelMaskDto> {
     }
 }
 
+impl SseDecode for Option<crate::stroke::ToolConfigDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::stroke::ToolConfigDto>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<u32> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<u32>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<u8> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<u8>::sse_decode(deserializer));
         } else {
             return None;
         }
@@ -1670,6 +1764,20 @@ impl SseDecode for crate::Point {
         let mut var_x = <f64>::sse_decode(deserializer);
         let mut var_y = <f64>::sse_decode(deserializer);
         return crate::Point { x: var_x, y: var_y };
+    }
+}
+
+impl SseDecode for crate::stroke::PointerKindDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::stroke::PointerKindDto::Pen,
+            1 => crate::stroke::PointerKindDto::Touch,
+            2 => crate::stroke::PointerKindDto::Mouse,
+            3 => crate::stroke::PointerKindDto::InvertedStylus,
+            _ => unreachable!("Invalid variant for PointerKindDto: {}", inner),
+        };
     }
 }
 
@@ -1726,11 +1834,19 @@ impl SseDecode for crate::stroke::SampleDto {
         let mut var_y = <f64>::sse_decode(deserializer);
         let mut var_t = <f64>::sse_decode(deserializer);
         let mut var_pressure = <f64>::sse_decode(deserializer);
+        let mut var_pointerKind = <crate::stroke::PointerKindDto>::sse_decode(deserializer);
+        let mut var_buttons = <i32>::sse_decode(deserializer);
+        let mut var_tiltX = <f64>::sse_decode(deserializer);
+        let mut var_tiltY = <f64>::sse_decode(deserializer);
         return crate::stroke::SampleDto {
             x: var_x,
             y: var_y,
             t: var_t,
             pressure: var_pressure,
+            pointer_kind: var_pointerKind,
+            buttons: var_buttons,
+            tilt_x: var_tiltX,
+            tilt_y: var_tiltY,
         };
     }
 }
@@ -1763,6 +1879,28 @@ impl SseDecode for crate::cells::TemplateDto {
         return crate::cells::TemplateDto {
             id: var_id,
             name: var_name,
+        };
+    }
+}
+
+impl SseDecode for crate::stroke::ToolConfigDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_colorR = <Option<u8>>::sse_decode(deserializer);
+        let mut var_colorG = <Option<u8>>::sse_decode(deserializer);
+        let mut var_colorB = <Option<u8>>::sse_decode(deserializer);
+        let mut var_size = <Option<f64>>::sse_decode(deserializer);
+        let mut var_spacing = <Option<f64>>::sse_decode(deserializer);
+        let mut var_smoothing = <Option<f64>>::sse_decode(deserializer);
+        let mut var_jitter = <Option<f64>>::sse_decode(deserializer);
+        return crate::stroke::ToolConfigDto {
+            color_r: var_colorR,
+            color_g: var_colorG,
+            color_b: var_colorB,
+            size: var_size,
+            spacing: var_spacing,
+            smoothing: var_smoothing,
+            jitter: var_jitter,
         };
     }
 }
@@ -1837,7 +1975,8 @@ fn pde_ffi_dispatcher_primary_impl(
         33 => wire__crate__stroke__stroke_tile_impl(port, ptr, rust_vec_len, data_len),
         34 => wire__crate__stroke__stroke_tile_png_impl(port, ptr, rust_vec_len, data_len),
         35 => wire__crate__surface__surface_close_impl(port, ptr, rust_vec_len, data_len),
-        36 => wire__crate__surface__surface_open_impl(port, ptr, rust_vec_len, data_len),
+        36 => wire__crate__stroke__surface_flood_fill_impl(port, ptr, rust_vec_len, data_len),
+        37 => wire__crate__surface__surface_open_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -1986,6 +2125,30 @@ impl flutter_rust_bridge::IntoIntoDart<crate::stroke::DirtyTile> for crate::stro
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::stroke::FloodFillDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.surface.into_into_dart().into_dart(),
+            self.x.into_into_dart().into_dart(),
+            self.y.into_into_dart().into_dart(),
+            self.r.into_into_dart().into_dart(),
+            self.g.into_into_dart().into_dart(),
+            self.b.into_into_dart().into_dart(),
+            self.tolerance.into_into_dart().into_dart(),
+            self.contiguous.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::stroke::FloodFillDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::stroke::FloodFillDto>
+    for crate::stroke::FloodFillDto
+{
+    fn into_into_dart(self) -> crate::stroke::FloodFillDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::LabStats {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -2016,6 +2179,26 @@ impl flutter_rust_bridge::IntoDart for crate::Point {
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::Point {}
 impl flutter_rust_bridge::IntoIntoDart<crate::Point> for crate::Point {
     fn into_into_dart(self) -> crate::Point {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::stroke::PointerKindDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Pen => 0.into_dart(),
+            Self::Touch => 1.into_dart(),
+            Self::Mouse => 2.into_dart(),
+            Self::InvertedStylus => 3.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::stroke::PointerKindDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::stroke::PointerKindDto>
+    for crate::stroke::PointerKindDto
+{
+    fn into_into_dart(self) -> crate::stroke::PointerKindDto {
         self
     }
 }
@@ -2086,6 +2269,10 @@ impl flutter_rust_bridge::IntoDart for crate::stroke::SampleDto {
             self.y.into_into_dart().into_dart(),
             self.t.into_into_dart().into_dart(),
             self.pressure.into_into_dart().into_dart(),
+            self.pointer_kind.into_into_dart().into_dart(),
+            self.buttons.into_into_dart().into_dart(),
+            self.tilt_x.into_into_dart().into_dart(),
+            self.tilt_y.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -2131,6 +2318,29 @@ impl flutter_rust_bridge::IntoDart for crate::cells::TemplateDto {
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::cells::TemplateDto {}
 impl flutter_rust_bridge::IntoIntoDart<crate::cells::TemplateDto> for crate::cells::TemplateDto {
     fn into_into_dart(self) -> crate::cells::TemplateDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::stroke::ToolConfigDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.color_r.into_into_dart().into_dart(),
+            self.color_g.into_into_dart().into_dart(),
+            self.color_b.into_into_dart().into_dart(),
+            self.size.into_into_dart().into_dart(),
+            self.spacing.into_into_dart().into_dart(),
+            self.smoothing.into_into_dart().into_dart(),
+            self.jitter.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::stroke::ToolConfigDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::stroke::ToolConfigDto>
+    for crate::stroke::ToolConfigDto
+{
+    fn into_into_dart(self) -> crate::stroke::ToolConfigDto {
         self
     }
 }
@@ -2238,6 +2448,20 @@ impl SseEncode for f64 {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         serializer.cursor.write_f64::<NativeEndian>(self).unwrap();
+    }
+}
+
+impl SseEncode for crate::stroke::FloodFillDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <u32>::sse_encode(self.surface, serializer);
+        <f64>::sse_encode(self.x, serializer);
+        <f64>::sse_encode(self.y, serializer);
+        <u8>::sse_encode(self.r, serializer);
+        <u8>::sse_encode(self.g, serializer);
+        <u8>::sse_encode(self.b, serializer);
+        <Option<f64>>::sse_encode(self.tolerance, serializer);
+        <Option<bool>>::sse_encode(self.contiguous, serializer);
     }
 }
 
@@ -2358,6 +2582,16 @@ impl SseEncode for Vec<crate::cells::TemplateDto> {
     }
 }
 
+impl SseEncode for Option<bool> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <bool>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<crate::selection::ClipDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -2398,12 +2632,32 @@ impl SseEncode for Option<crate::selection::SelMaskDto> {
     }
 }
 
+impl SseEncode for Option<crate::stroke::ToolConfigDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::stroke::ToolConfigDto>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<u32> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <u32>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<u8> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <u8>::sse_encode(value, serializer);
         }
     }
 }
@@ -2423,6 +2677,24 @@ impl SseEncode for crate::Point {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <f64>::sse_encode(self.x, serializer);
         <f64>::sse_encode(self.y, serializer);
+    }
+}
+
+impl SseEncode for crate::stroke::PointerKindDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::stroke::PointerKindDto::Pen => 0,
+                crate::stroke::PointerKindDto::Touch => 1,
+                crate::stroke::PointerKindDto::Mouse => 2,
+                crate::stroke::PointerKindDto::InvertedStylus => 3,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
     }
 }
 
@@ -2472,6 +2744,10 @@ impl SseEncode for crate::stroke::SampleDto {
         <f64>::sse_encode(self.y, serializer);
         <f64>::sse_encode(self.t, serializer);
         <f64>::sse_encode(self.pressure, serializer);
+        <crate::stroke::PointerKindDto>::sse_encode(self.pointer_kind, serializer);
+        <i32>::sse_encode(self.buttons, serializer);
+        <f64>::sse_encode(self.tilt_x, serializer);
+        <f64>::sse_encode(self.tilt_y, serializer);
     }
 }
 
@@ -2492,6 +2768,19 @@ impl SseEncode for crate::cells::TemplateDto {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.id, serializer);
         <String>::sse_encode(self.name, serializer);
+    }
+}
+
+impl SseEncode for crate::stroke::ToolConfigDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Option<u8>>::sse_encode(self.color_r, serializer);
+        <Option<u8>>::sse_encode(self.color_g, serializer);
+        <Option<u8>>::sse_encode(self.color_b, serializer);
+        <Option<f64>>::sse_encode(self.size, serializer);
+        <Option<f64>>::sse_encode(self.spacing, serializer);
+        <Option<f64>>::sse_encode(self.smoothing, serializer);
+        <Option<f64>>::sse_encode(self.jitter, serializer);
     }
 }
 

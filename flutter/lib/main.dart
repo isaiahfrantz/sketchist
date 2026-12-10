@@ -54,11 +54,17 @@ class _CanvasPaneState extends State<CanvasPane> {
   // lab clock: unambiguous ms source for the Rust RateCounter/Quantile
   final Stopwatch _clock = Stopwatch();
   double _lastMs = -1;
-  LabStats? _lab;
+  final ValueNotifier<LabStats?> _labN = ValueNotifier<LabStats?>(null);
   bool _fitted = false;
   bool _userTransformed = false;
   double _lastVw = -1;
   double _lastVh = -1;
+
+  @override
+  void dispose() {
+    _labN.dispose();
+    super.dispose();
+  }
 
   void _tickLab(PointerEvent e) {
     if (!_clock.isRunning) _clock.start();
@@ -66,7 +72,9 @@ class _CanvasPaneState extends State<CanvasPane> {
     final double? gap = _lastMs < 0 ? null : now - _lastMs;
     _lastMs = now;
     widget.stats.tick(now, gap).then((s) {
-      if (mounted) setState(() => _lab = s);
+      // UX-02.3: ValueNotifier repaints only the readout subtree, never
+      // the whole CanvasPane (setState per sample rebuilt the sheet)
+      if (mounted) _labN.value = s;
     });
   }
 
@@ -116,27 +124,33 @@ class _CanvasPaneState extends State<CanvasPane> {
                 ),
               ),
             ),
-            if (_lab != null)
-              Positioned(
-                left: 8,
-                bottom: 8,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: const Color(0xCC14161A),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    child: Text(
-                      'lab hz ${_lab!.hz.toStringAsFixed(0)} · '
-                      'p50 ${_lab!.p50.toStringAsFixed(1)}ms · '
-                      'p95 ${_lab!.p95.toStringAsFixed(1)}ms · n ${_lab!.count}',
-                      key: const ValueKey<String>('lab-readout'),
-                      style: const TextStyle(color: Color(0xFF9AA4B2), fontSize: 12),
+            ValueListenableBuilder<LabStats?>(
+              valueListenable: _labN,
+              builder: (context, lab, _) => lab == null
+                  ? const SizedBox.shrink()
+                  : Positioned(
+                      left: 8,
+                      bottom: 8,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: const Color(0xCC14161A),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 4),
+                          child: Text(
+                            'lab hz ${lab.hz.toStringAsFixed(0)} · '
+                            'p50 ${lab.p50.toStringAsFixed(1)}ms · '
+                            'p95 ${lab.p95.toStringAsFixed(1)}ms · n ${lab.count}',
+                            key: const ValueKey<String>('lab-readout'),
+                            style: const TextStyle(
+                                color: Color(0xFF9AA4B2), fontSize: 12),
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
-                ),
-              ),
+            ),
           ],
         );
       },

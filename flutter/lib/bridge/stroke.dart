@@ -7,17 +7,21 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `drain_dirty`, `lock`, `registry`, `spec_for`, `stabilize_with`
+// These functions are ignored because they are not marked as `pub`: `apply_config`, `drain_dirty`, `lock`, `registry`, `spec_for`, `stabilize_with`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Session`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `eq`, `eq`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Open a stroke session ONTO an existing surface. Returns the session handle
 /// (0 when the surface handle is unknown).
-Future<int> strokeOpen({required int surface, required String toolId}) =>
-    RustLib.instance.api.crateStrokeStrokeOpen(
-      surface: surface,
-      toolId: toolId,
-    );
+Future<int> strokeOpen({
+  required int surface,
+  required String toolId,
+  ToolConfigDto? config,
+}) => RustLib.instance.api.crateStrokeStrokeOpen(
+  surface: surface,
+  toolId: toolId,
+  config: config,
+);
 
 /// Push one batch of raw samples; returns the tiles that changed.
 Future<List<DirtyTile>> strokePush({
@@ -27,6 +31,9 @@ Future<List<DirtyTile>> strokePush({
   session: session,
   samples: samples,
 );
+
+Future<List<DirtyTile>> surfaceFloodFill({required FloodFillDto opts}) =>
+    RustLib.instance.api.crateStrokeSurfaceFloodFill(opts: opts);
 
 /// Read one tile's bytes from a SURFACE (full re-upload / debugging).
 Future<Uint8List> strokeTile({
@@ -55,7 +62,10 @@ Future<Uint8List> strokeTilePng({
 Future<bool> strokeClose({required int session}) =>
     RustLib.instance.api.crateStrokeStrokeClose(session: session);
 
-/// A tile that changed: origin + straight-alpha RGBA bytes (tile_size^2 * 4).
+/// A tile that changed: origin + PREMULTIPLIED RGBA bytes (tile_size^2 * 4).
+/// Premultiplied so Dart can feed `DirtyTile.data` straight into
+/// `ui.decodeImageFromPixels(..., PixelFormat.rgba8888, ...)` (review
+/// BUG-RASTER-01) without a PNG round-trip on the 120 Hz display path.
 class DirtyTile {
   final int tx;
   final int ty;
@@ -76,22 +86,92 @@ class DirtyTile {
           data == other.data;
 }
 
+/// Flood-fill a region of a surface with a flat colour (review
+/// BUG-RUST-02.1: `core.fill` was a silent no-op over FFI because stamp_dab
+/// exits early at radius 0). Returns the tiles that changed.
+class FloodFillDto {
+  final int surface;
+  final double x;
+  final double y;
+  final int r;
+  final int g;
+  final int b;
+  final double? tolerance;
+  final bool? contiguous;
+
+  const FloodFillDto({
+    required this.surface,
+    required this.x,
+    required this.y,
+    required this.r,
+    required this.g,
+    required this.b,
+    this.tolerance,
+    this.contiguous,
+  });
+
+  @override
+  int get hashCode =>
+      surface.hashCode ^
+      x.hashCode ^
+      y.hashCode ^
+      r.hashCode ^
+      g.hashCode ^
+      b.hashCode ^
+      tolerance.hashCode ^
+      contiguous.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FloodFillDto &&
+          runtimeType == other.runtimeType &&
+          surface == other.surface &&
+          x == other.x &&
+          y == other.y &&
+          r == other.r &&
+          g == other.g &&
+          b == other.b &&
+          tolerance == other.tolerance &&
+          contiguous == other.contiguous;
+}
+
+/// Device kind of a pointer sample (review BUG-RUST-02.5: the old DTO
+/// hardcoded Pen and dropped tilt/buttons entirely).
+enum PointerKindDto { pen, touch, mouse, invertedStylus }
+
 /// One raw pointer sample as delivered by the platform (page coords, ms).
 class SampleDto {
   final double x;
   final double y;
   final double t;
   final double pressure;
+  final PointerKindDto pointerKind;
+  final int buttons;
+  final double tiltX;
+  final double tiltY;
 
   const SampleDto({
     required this.x,
     required this.y,
     required this.t,
     required this.pressure,
+    required this.pointerKind,
+    required this.buttons,
+    required this.tiltX,
+    required this.tiltY,
   });
 
   @override
-  int get hashCode => x.hashCode ^ y.hashCode ^ t.hashCode ^ pressure.hashCode;
+  int get hashCode =>
+      x.hashCode ^
+      y.hashCode ^
+      t.hashCode ^
+      pressure.hashCode ^
+      pointerKind.hashCode ^
+      buttons.hashCode ^
+      tiltX.hashCode ^
+      tiltY.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -101,5 +181,54 @@ class SampleDto {
           x == other.x &&
           y == other.y &&
           t == other.t &&
-          pressure == other.pressure;
+          pressure == other.pressure &&
+          pointerKind == other.pointerKind &&
+          buttons == other.buttons &&
+          tiltX == other.tiltX &&
+          tiltY == other.tiltY;
+}
+
+/// Per-stroke overrides of the tool defaults (review BUG-RUST-02.4: user
+/// settings for color/size/spacing/smoothing/grain must cross the boundary).
+class ToolConfigDto {
+  final int? colorR;
+  final int? colorG;
+  final int? colorB;
+  final double? size;
+  final double? spacing;
+  final double? smoothing;
+  final double? jitter;
+
+  const ToolConfigDto({
+    this.colorR,
+    this.colorG,
+    this.colorB,
+    this.size,
+    this.spacing,
+    this.smoothing,
+    this.jitter,
+  });
+
+  @override
+  int get hashCode =>
+      colorR.hashCode ^
+      colorG.hashCode ^
+      colorB.hashCode ^
+      size.hashCode ^
+      spacing.hashCode ^
+      smoothing.hashCode ^
+      jitter.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ToolConfigDto &&
+          runtimeType == other.runtimeType &&
+          colorR == other.colorR &&
+          colorG == other.colorG &&
+          colorB == other.colorB &&
+          size == other.size &&
+          spacing == other.spacing &&
+          smoothing == other.smoothing &&
+          jitter == other.jitter;
 }

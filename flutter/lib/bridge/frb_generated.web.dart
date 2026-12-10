@@ -38,6 +38,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BorderStyleDto dco_decode_border_style_dto(dynamic raw);
 
   @protected
+  bool dco_decode_box_autoadd_bool(dynamic raw);
+
+  @protected
   CellBorderDto dco_decode_box_autoadd_cell_border_dto(dynamic raw);
 
   @protected
@@ -50,6 +53,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   double dco_decode_box_autoadd_f_64(dynamic raw);
 
   @protected
+  FloodFillDto dco_decode_box_autoadd_flood_fill_dto(dynamic raw);
+
+  @protected
   int dco_decode_box_autoadd_i_32(dynamic raw);
 
   @protected
@@ -59,7 +65,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SelMaskDto dco_decode_box_autoadd_sel_mask_dto(dynamic raw);
 
   @protected
+  ToolConfigDto dco_decode_box_autoadd_tool_config_dto(dynamic raw);
+
+  @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  int dco_decode_box_autoadd_u_8(dynamic raw);
 
   @protected
   CellBorderDto dco_decode_cell_border_dto(dynamic raw);
@@ -81,6 +93,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   double dco_decode_f_64(dynamic raw);
+
+  @protected
+  FloodFillDto dco_decode_flood_fill_dto(dynamic raw);
 
   @protected
   int dco_decode_i_32(dynamic raw);
@@ -122,6 +137,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<TemplateDto> dco_decode_list_template_dto(dynamic raw);
 
   @protected
+  bool? dco_decode_opt_box_autoadd_bool(dynamic raw);
+
+  @protected
   ClipDto? dco_decode_opt_box_autoadd_clip_dto(dynamic raw);
 
   @protected
@@ -134,13 +152,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SelMaskDto? dco_decode_opt_box_autoadd_sel_mask_dto(dynamic raw);
 
   @protected
+  ToolConfigDto? dco_decode_opt_box_autoadd_tool_config_dto(dynamic raw);
+
+  @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  int? dco_decode_opt_box_autoadd_u_8(dynamic raw);
 
   @protected
   Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw);
 
   @protected
   Point dco_decode_point(dynamic raw);
+
+  @protected
+  PointerKindDto dco_decode_pointer_kind_dto(dynamic raw);
 
   @protected
   PtDto dco_decode_pt_dto(dynamic raw);
@@ -159,6 +186,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TemplateDto dco_decode_template_dto(dynamic raw);
+
+  @protected
+  ToolConfigDto dco_decode_tool_config_dto(dynamic raw);
 
   @protected
   int dco_decode_u_32(dynamic raw);
@@ -182,6 +212,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BorderStyleDto sse_decode_border_style_dto(SseDeserializer deserializer);
 
   @protected
+  bool sse_decode_box_autoadd_bool(SseDeserializer deserializer);
+
+  @protected
   CellBorderDto sse_decode_box_autoadd_cell_border_dto(
     SseDeserializer deserializer,
   );
@@ -198,6 +231,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   double sse_decode_box_autoadd_f_64(SseDeserializer deserializer);
 
   @protected
+  FloodFillDto sse_decode_box_autoadd_flood_fill_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int sse_decode_box_autoadd_i_32(SseDeserializer deserializer);
 
   @protected
@@ -209,7 +247,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SelMaskDto sse_decode_box_autoadd_sel_mask_dto(SseDeserializer deserializer);
 
   @protected
+  ToolConfigDto sse_decode_box_autoadd_tool_config_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  int sse_decode_box_autoadd_u_8(SseDeserializer deserializer);
 
   @protected
   CellBorderDto sse_decode_cell_border_dto(SseDeserializer deserializer);
@@ -231,6 +277,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   double sse_decode_f_64(SseDeserializer deserializer);
+
+  @protected
+  FloodFillDto sse_decode_flood_fill_dto(SseDeserializer deserializer);
 
   @protected
   int sse_decode_i_32(SseDeserializer deserializer);
@@ -276,6 +325,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<TemplateDto> sse_decode_list_template_dto(SseDeserializer deserializer);
 
   @protected
+  bool? sse_decode_opt_box_autoadd_bool(SseDeserializer deserializer);
+
+  @protected
   ClipDto? sse_decode_opt_box_autoadd_clip_dto(SseDeserializer deserializer);
 
   @protected
@@ -290,13 +342,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ToolConfigDto? sse_decode_opt_box_autoadd_tool_config_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  int? sse_decode_opt_box_autoadd_u_8(SseDeserializer deserializer);
 
   @protected
   Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
   Point sse_decode_point(SseDeserializer deserializer);
+
+  @protected
+  PointerKindDto sse_decode_pointer_kind_dto(SseDeserializer deserializer);
 
   @protected
   PtDto sse_decode_pt_dto(SseDeserializer deserializer);
@@ -315,6 +378,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TemplateDto sse_decode_template_dto(SseDeserializer deserializer);
+
+  @protected
+  ToolConfigDto sse_decode_tool_config_dto(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_32(SseDeserializer deserializer);
@@ -341,6 +407,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_bool(bool self, SseSerializer serializer);
+
+  @protected
   void sse_encode_box_autoadd_cell_border_dto(
     CellBorderDto self,
     SseSerializer serializer,
@@ -359,6 +428,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_box_autoadd_f_64(double self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_flood_fill_dto(
+    FloodFillDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_i_32(int self, SseSerializer serializer);
 
   @protected
@@ -374,7 +449,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_tool_config_dto(
+    ToolConfigDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_u_8(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_cell_border_dto(CellBorderDto self, SseSerializer serializer);
@@ -396,6 +480,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_f_64(double self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_flood_fill_dto(FloodFillDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
@@ -464,6 +551,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_bool(bool? self, SseSerializer serializer);
+
+  @protected
   void sse_encode_opt_box_autoadd_clip_dto(
     ClipDto? self,
     SseSerializer serializer,
@@ -482,7 +572,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_tool_config_dto(
+    ToolConfigDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_u_8(int? self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_list_prim_u_8_strict(
@@ -492,6 +591,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_point(Point self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_pointer_kind_dto(
+    PointerKindDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_pt_dto(PtDto self, SseSerializer serializer);
@@ -510,6 +615,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_template_dto(TemplateDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_tool_config_dto(ToolConfigDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_32(int self, SseSerializer serializer);

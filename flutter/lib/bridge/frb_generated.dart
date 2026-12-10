@@ -72,7 +72,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 2019091829;
+  int get rustContentHash => -2076927124;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -224,6 +224,7 @@ abstract class RustLibApi extends BaseApi {
   Future<int> crateStrokeStrokeOpen({
     required int surface,
     required String toolId,
+    ToolConfigDto? config,
   });
 
   Future<List<DirtyTile>> crateStrokeStrokePush({
@@ -244,6 +245,10 @@ abstract class RustLibApi extends BaseApi {
   });
 
   Future<bool> crateSurfaceSurfaceClose({required int id});
+
+  Future<List<DirtyTile>> crateStrokeSurfaceFloodFill({
+    required FloodFillDto opts,
+  });
 
   Future<int> crateSurfaceSurfaceOpen({
     required int width,
@@ -1257,6 +1262,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   Future<int> crateStrokeStrokeOpen({
     required int surface,
     required String toolId,
+    ToolConfigDto? config,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1264,6 +1270,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_32(surface, serializer);
           sse_encode_String(toolId, serializer);
+          sse_encode_opt_box_autoadd_tool_config_dto(config, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1276,7 +1283,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: null,
         ),
         constMeta: kCrateStrokeStrokeOpenConstMeta,
-        argValues: [surface, toolId],
+        argValues: [surface, toolId, config],
         apiImpl: this,
       ),
     );
@@ -1284,7 +1291,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateStrokeStrokeOpenConstMeta => const TaskConstMeta(
     debugName: "stroke_open",
-    argNames: ["surface", "toolId"],
+    argNames: ["surface", "toolId", "config"],
   );
 
   @override
@@ -1422,6 +1429,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "surface_close", argNames: ["id"]);
 
   @override
+  Future<List<DirtyTile>> crateStrokeSurfaceFloodFill({
+    required FloodFillDto opts,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_box_autoadd_flood_fill_dto(opts, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 36,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_dirty_tile,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateStrokeSurfaceFloodFillConstMeta,
+        argValues: [opts],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateStrokeSurfaceFloodFillConstMeta =>
+      const TaskConstMeta(debugName: "surface_flood_fill", argNames: ["opts"]);
+
+  @override
   Future<int> crateSurfaceSurfaceOpen({
     required int width,
     required int height,
@@ -1435,7 +1472,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 36,
+            funcId: 37,
             port: port_,
           );
         },
@@ -1474,6 +1511,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  bool dco_decode_box_autoadd_bool(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as bool;
+  }
+
+  @protected
   CellBorderDto dco_decode_box_autoadd_cell_border_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_cell_border_dto(raw);
@@ -1498,6 +1541,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FloodFillDto dco_decode_box_autoadd_flood_fill_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_flood_fill_dto(raw);
+  }
+
+  @protected
   int dco_decode_box_autoadd_i_32(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as int;
@@ -1516,7 +1565,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ToolConfigDto dco_decode_box_autoadd_tool_config_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_tool_config_dto(raw);
+  }
+
+  @protected
   int dco_decode_box_autoadd_u_32(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as int;
+  }
+
+  @protected
+  int dco_decode_box_autoadd_u_8(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as int;
   }
@@ -1599,6 +1660,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   double dco_decode_f_64(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as double;
+  }
+
+  @protected
+  FloodFillDto dco_decode_flood_fill_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    return FloodFillDto(
+      surface: dco_decode_u_32(arr[0]),
+      x: dco_decode_f_64(arr[1]),
+      y: dco_decode_f_64(arr[2]),
+      r: dco_decode_u_8(arr[3]),
+      g: dco_decode_u_8(arr[4]),
+      b: dco_decode_u_8(arr[5]),
+      tolerance: dco_decode_opt_box_autoadd_f_64(arr[6]),
+      contiguous: dco_decode_opt_box_autoadd_bool(arr[7]),
+    );
   }
 
   @protected
@@ -1690,6 +1769,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  bool? dco_decode_opt_box_autoadd_bool(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_bool(raw);
+  }
+
+  @protected
   ClipDto? dco_decode_opt_box_autoadd_clip_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_clip_dto(raw);
@@ -1714,9 +1799,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ToolConfigDto? dco_decode_opt_box_autoadd_tool_config_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_tool_config_dto(raw);
+  }
+
+  @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_u_32(raw);
+  }
+
+  @protected
+  int? dco_decode_opt_box_autoadd_u_8(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_u_8(raw);
   }
 
   @protected
@@ -1732,6 +1829,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     if (arr.length != 2)
       throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
     return Point(x: dco_decode_f_64(arr[0]), y: dco_decode_f_64(arr[1]));
+  }
+
+  @protected
+  PointerKindDto dco_decode_pointer_kind_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return PointerKindDto.values[raw as int];
   }
 
   @protected
@@ -1771,13 +1874,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   SampleDto dco_decode_sample_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 4)
-      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return SampleDto(
       x: dco_decode_f_64(arr[0]),
       y: dco_decode_f_64(arr[1]),
       t: dco_decode_f_64(arr[2]),
       pressure: dco_decode_f_64(arr[3]),
+      pointerKind: dco_decode_pointer_kind_dto(arr[4]),
+      buttons: dco_decode_i_32(arr[5]),
+      tiltX: dco_decode_f_64(arr[6]),
+      tiltY: dco_decode_f_64(arr[7]),
     );
   }
 
@@ -1806,6 +1913,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return TemplateDto(
       id: dco_decode_String(arr[0]),
       name: dco_decode_String(arr[1]),
+    );
+  }
+
+  @protected
+  ToolConfigDto dco_decode_tool_config_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    return ToolConfigDto(
+      colorR: dco_decode_opt_box_autoadd_u_8(arr[0]),
+      colorG: dco_decode_opt_box_autoadd_u_8(arr[1]),
+      colorB: dco_decode_opt_box_autoadd_u_8(arr[2]),
+      size: dco_decode_opt_box_autoadd_f_64(arr[3]),
+      spacing: dco_decode_opt_box_autoadd_f_64(arr[4]),
+      smoothing: dco_decode_opt_box_autoadd_f_64(arr[5]),
+      jitter: dco_decode_opt_box_autoadd_f_64(arr[6]),
     );
   }
 
@@ -1854,6 +1978,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  bool sse_decode_box_autoadd_bool(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_bool(deserializer));
+  }
+
+  @protected
   CellBorderDto sse_decode_box_autoadd_cell_border_dto(
     SseDeserializer deserializer,
   ) {
@@ -1882,6 +2012,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FloodFillDto sse_decode_box_autoadd_flood_fill_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_flood_fill_dto(deserializer));
+  }
+
+  @protected
   int sse_decode_box_autoadd_i_32(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_i_32(deserializer));
@@ -1902,9 +2040,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ToolConfigDto sse_decode_box_autoadd_tool_config_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_tool_config_dto(deserializer));
+  }
+
+  @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_u_32(deserializer));
+  }
+
+  @protected
+  int sse_decode_box_autoadd_u_8(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_u_8(deserializer));
   }
 
   @protected
@@ -1977,6 +2129,29 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   double sse_decode_f_64(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return deserializer.buffer.getFloat64();
+  }
+
+  @protected
+  FloodFillDto sse_decode_flood_fill_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_surface = sse_decode_u_32(deserializer);
+    var var_x = sse_decode_f_64(deserializer);
+    var var_y = sse_decode_f_64(deserializer);
+    var var_r = sse_decode_u_8(deserializer);
+    var var_g = sse_decode_u_8(deserializer);
+    var var_b = sse_decode_u_8(deserializer);
+    var var_tolerance = sse_decode_opt_box_autoadd_f_64(deserializer);
+    var var_contiguous = sse_decode_opt_box_autoadd_bool(deserializer);
+    return FloodFillDto(
+      surface: var_surface,
+      x: var_x,
+      y: var_y,
+      r: var_r,
+      g: var_g,
+      b: var_b,
+      tolerance: var_tolerance,
+      contiguous: var_contiguous,
+    );
   }
 
   @protected
@@ -2112,6 +2287,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  bool? sse_decode_opt_box_autoadd_bool(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_bool(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   ClipDto? sse_decode_opt_box_autoadd_clip_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -2158,11 +2344,35 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ToolConfigDto? sse_decode_opt_box_autoadd_tool_config_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_tool_config_dto(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
     if (sse_decode_bool(deserializer)) {
       return (sse_decode_box_autoadd_u_32(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  int? sse_decode_opt_box_autoadd_u_8(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_u_8(deserializer));
     } else {
       return null;
     }
@@ -2185,6 +2395,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_x = sse_decode_f_64(deserializer);
     var var_y = sse_decode_f_64(deserializer);
     return Point(x: var_x, y: var_y);
+  }
+
+  @protected
+  PointerKindDto sse_decode_pointer_kind_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return PointerKindDto.values[inner];
   }
 
   @protected
@@ -2232,7 +2449,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_y = sse_decode_f_64(deserializer);
     var var_t = sse_decode_f_64(deserializer);
     var var_pressure = sse_decode_f_64(deserializer);
-    return SampleDto(x: var_x, y: var_y, t: var_t, pressure: var_pressure);
+    var var_pointerKind = sse_decode_pointer_kind_dto(deserializer);
+    var var_buttons = sse_decode_i_32(deserializer);
+    var var_tiltX = sse_decode_f_64(deserializer);
+    var var_tiltY = sse_decode_f_64(deserializer);
+    return SampleDto(
+      x: var_x,
+      y: var_y,
+      t: var_t,
+      pressure: var_pressure,
+      pointerKind: var_pointerKind,
+      buttons: var_buttons,
+      tiltX: var_tiltX,
+      tiltY: var_tiltY,
+    );
   }
 
   @protected
@@ -2260,6 +2490,27 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_id = sse_decode_String(deserializer);
     var var_name = sse_decode_String(deserializer);
     return TemplateDto(id: var_id, name: var_name);
+  }
+
+  @protected
+  ToolConfigDto sse_decode_tool_config_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_colorR = sse_decode_opt_box_autoadd_u_8(deserializer);
+    var var_colorG = sse_decode_opt_box_autoadd_u_8(deserializer);
+    var var_colorB = sse_decode_opt_box_autoadd_u_8(deserializer);
+    var var_size = sse_decode_opt_box_autoadd_f_64(deserializer);
+    var var_spacing = sse_decode_opt_box_autoadd_f_64(deserializer);
+    var var_smoothing = sse_decode_opt_box_autoadd_f_64(deserializer);
+    var var_jitter = sse_decode_opt_box_autoadd_f_64(deserializer);
+    return ToolConfigDto(
+      colorR: var_colorR,
+      colorG: var_colorG,
+      colorB: var_colorB,
+      size: var_size,
+      spacing: var_spacing,
+      smoothing: var_smoothing,
+      jitter: var_jitter,
+    );
   }
 
   @protected
@@ -2307,6 +2558,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_bool(bool self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bool(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_cell_border_dto(
     CellBorderDto self,
     SseSerializer serializer,
@@ -2337,6 +2594,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_flood_fill_dto(
+    FloodFillDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_flood_fill_dto(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_i_32(int self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self, serializer);
@@ -2361,9 +2627,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_tool_config_dto(
+    ToolConfigDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_tool_config_dto(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_u_32(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_u_8(int self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_8(self, serializer);
   }
 
   @protected
@@ -2422,6 +2703,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void sse_encode_f_64(double self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     serializer.buffer.putFloat64(self);
+  }
+
+  @protected
+  void sse_encode_flood_fill_dto(FloodFillDto self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_32(self.surface, serializer);
+    sse_encode_f_64(self.x, serializer);
+    sse_encode_f_64(self.y, serializer);
+    sse_encode_u_8(self.r, serializer);
+    sse_encode_u_8(self.g, serializer);
+    sse_encode_u_8(self.b, serializer);
+    sse_encode_opt_box_autoadd_f_64(self.tolerance, serializer);
+    sse_encode_opt_box_autoadd_bool(self.contiguous, serializer);
   }
 
   @protected
@@ -2560,6 +2854,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_bool(bool? self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_bool(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_opt_box_autoadd_clip_dto(
     ClipDto? self,
     SseSerializer serializer,
@@ -2606,12 +2910,35 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_tool_config_dto(
+    ToolConfigDto? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_tool_config_dto(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_u_32(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_u_8(int? self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_u_8(self, serializer);
     }
   }
 
@@ -2633,6 +2960,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_f_64(self.x, serializer);
     sse_encode_f_64(self.y, serializer);
+  }
+
+  @protected
+  void sse_encode_pointer_kind_dto(
+    PointerKindDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
   }
 
   @protected
@@ -2674,6 +3010,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_f_64(self.y, serializer);
     sse_encode_f_64(self.t, serializer);
     sse_encode_f_64(self.pressure, serializer);
+    sse_encode_pointer_kind_dto(self.pointerKind, serializer);
+    sse_encode_i_32(self.buttons, serializer);
+    sse_encode_f_64(self.tiltX, serializer);
+    sse_encode_f_64(self.tiltY, serializer);
   }
 
   @protected
@@ -2692,6 +3032,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.id, serializer);
     sse_encode_String(self.name, serializer);
+  }
+
+  @protected
+  void sse_encode_tool_config_dto(
+    ToolConfigDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_opt_box_autoadd_u_8(self.colorR, serializer);
+    sse_encode_opt_box_autoadd_u_8(self.colorG, serializer);
+    sse_encode_opt_box_autoadd_u_8(self.colorB, serializer);
+    sse_encode_opt_box_autoadd_f_64(self.size, serializer);
+    sse_encode_opt_box_autoadd_f_64(self.spacing, serializer);
+    sse_encode_opt_box_autoadd_f_64(self.smoothing, serializer);
+    sse_encode_opt_box_autoadd_f_64(self.jitter, serializer);
   }
 
   @protected

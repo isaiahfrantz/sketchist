@@ -19,7 +19,7 @@ void main() {
     await c.begin('core.pen', tileSize: 2);
     // codec decoding needs the real async zone, not the widget-test fake clock
     await tester.runAsync(
-      () => c.feed(const [SampleDto(x: 10, y: 10, t: 0, pressure: 0.5)]),
+      () => c.feed(const [SampleDto(x: 10, y: 10, t: 0, pressure: 0.5, pointerKind: PointerKindDto.pen, buttons: 0, tiltX: 0.0, tiltY: 0.0)]),
     );
     expect(images.loaded.length, 2, reason: 'fixture sanity');
 

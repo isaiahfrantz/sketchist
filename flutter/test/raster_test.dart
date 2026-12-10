@@ -76,7 +76,7 @@ void main() {
         onDirty: keys.add,
       );
       await c.begin('core.pen');
-      await c.feed(const [SampleDto(x: 1, y: 2, t: 0, pressure: 0.5)]);
+      await c.feed(const [SampleDto(x: 1, y: 2, t: 0, pressure: 0.5, pointerKind: PointerKindDto.pen, buttons: 0, tiltX: 0.0, tiltY: 0.0)]);
       expect(backend.pushes, [c.session]);
       expect(c.cache!.tiles.keys, ['0,0', '1,0']);
       expect(keys, ['0,0', '1,0']);
@@ -95,12 +95,12 @@ void main() {
       final c = StrokeController(backend: backend, surface: 1);
       await c.begin('core.pen');
       final s = c.session;
-      await c.feed(const [SampleDto(x: 1, y: 1, t: 0, pressure: 0.5)]);
+      await c.feed(const [SampleDto(x: 1, y: 1, t: 0, pressure: 0.5, pointerKind: PointerKindDto.pen, buttons: 0, tiltX: 0.0, tiltY: 0.0)]);
       await c.end();
       expect(backend.closedSessions, [s]);
       expect(c.cache, isNull);
       // feeding after end is a no-op
-      await c.feed(const [SampleDto(x: 1, y: 1, t: 0, pressure: 0.5)]);
+      await c.feed(const [SampleDto(x: 1, y: 1, t: 0, pressure: 0.5, pointerKind: PointerKindDto.pen, buttons: 0, tiltX: 0.0, tiltY: 0.0)]);
       expect(backend.pushes, hasLength(1));
     });
 
@@ -164,7 +164,7 @@ void main() {
         images: images,
       );
       await c.begin('core.pen', tileSize: 2);
-      await c.feed(const [SampleDto(x: 1, y: 1, t: 0, pressure: 0.5)]);
+      await c.feed(const [SampleDto(x: 1, y: 1, t: 0, pressure: 0.5, pointerKind: PointerKindDto.pen, buttons: 0, tiltX: 0.0, tiltY: 0.0)]);
       expect(images.loaded.keys, unorderedEquals(['0,0', '1,0']));
     });
   });
