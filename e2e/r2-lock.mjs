@@ -159,19 +159,35 @@ export async function runSpec({ url }) {
     await newBook("R2 Lock");
     const bookId = await page.evaluate(() => window.__gpen.editor.book.meta.id);
 
-    // ---------- BUG-07: drawFrame calls must not multiply rAF loops ----------
-    const f0 = await page.evaluate(() => window.__gpen.frameCount());
-    await page.waitForTimeout(300);
-    const rate1 = (await page.evaluate(() => window.__gpen.frameCount())) - f0;
+    // ---------- BUG-07 / PERF-02: demand-driven rendering ----------
+    const g0 = await page.evaluate(() => window.__gpen.frameCount());
+    await page.evaluate(() => window.__gpen.drawFrame());
+    const g1 = await page.evaluate(() => window.__gpen.frameCount());
+    check("BUG-07: drawFrame repaints synchronously", g1 > g0, `${g0} -> ${g1}`);
+    await page.waitForTimeout(350);
+    const g2 = await page.evaluate(() => window.__gpen.frameCount());
     await page.evaluate(() => {
       for (let i = 0; i < 10; i++) window.__gpen.drawFrame();
       document.dispatchEvent(new Event("visibilitychange"));
     });
-    const f1 = await page.evaluate(() => window.__gpen.frameCount());
-    await page.waitForTimeout(300);
-    const rate2 = (await page.evaluate(() => window.__gpen.frameCount())) - f1;
-    check("BUG-07: idle frame rate is not multiplied by drawFrame/visibilitychange",
-      rate1 > 0 && rate2 <= Math.max(6, rate1 * 1.6), `rate1=${rate1} rate2=${rate2}`);
+    await page.waitForTimeout(350);
+    const g3 = await page.evaluate(() => window.__gpen.frameCount());
+    check("BUG-07: idle stays demand-driven; drawFrame/visibilitychange don't multiply loops",
+      g2 - g1 <= 2 && g3 - g2 <= 12, `idle1=${g2 - g1} idle2=${g3 - g2}`);
+    // marching ants animate only while a selection is live
+    await page.evaluate(() => {
+      window.__gpen.editor.selectionShape = {
+        kind: "rect", points: [{ x: 100, y: 100 }, { x: 200, y: 200 }],
+      };
+      window.__gpen.drawFrame();
+    });
+    await page.waitForTimeout(350);
+    const g4 = await page.evaluate(() => window.__gpen.frameCount());
+    await page.evaluate(() => { window.__gpen.editor.selectionShape = null; });
+    await page.waitForTimeout(350);
+    const g5 = await page.evaluate(() => window.__gpen.frameCount());
+    check("BUG-07: marching ants animate while selected, stop after clear",
+      g4 - g3 > 2 && g5 - g4 <= 2, `ants=${g4 - g3} after=${g5 - g4}`);
 
     // ---------- BUG-09: selection mask round-trips with undo/redo ----------
     await stroke([300, 300], [700, 340]);

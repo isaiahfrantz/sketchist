@@ -359,6 +359,9 @@ export async function runSpec({ url }) {
     const darkAt = (gap) => page.evaluate((g) => {
       const ed = window.__gpen.editor;
       ed.cellGap = g;
+      // PERF-02: rendering is demand-driven — a direct cellGap write must
+      // ask for a frame explicitly (the perpetual-loop era never needed this)
+      window.__gpen.drawFrame();
       return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => {
         const canvas = document.getElementById("view");
         const dpr = window.devicePixelRatio || 1;
@@ -386,6 +389,7 @@ export async function runSpec({ url }) {
       cells[0] = { ...cells[0], border: { ...cells[0].border, width: 16, color: { r: 255, g: 0, b: 0 } } };
       ed.setCells(ed.activePageId, cells);
       ed.cellGap = 8;
+      window.__gpen.drawFrame();
     });
     const redBand = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => {
       const canvas = document.getElementById("view");
@@ -408,6 +412,7 @@ export async function runSpec({ url }) {
       const cells = ed.cellsOf(ed.activePageId);
       cells[0] = { ...cells[0], border: { ...cells[0].border, style: "none" } };
       ed.setCells(ed.activePageId, cells);
+      window.__gpen.drawFrame();
     });
     const redNone = await redBand();
     check("a borderless behind cell draws no gap line", redNone === 0, `red=${redNone}`);

@@ -324,6 +324,20 @@ export class BookEditor {
     let set = this.dirtyByDoc.get(docId);
     if (!set) this.dirtyByDoc.set(docId, (set = new Set()));
     for (const k of keys) set.add(k);
+    // PERF-02: raster edits must wake the demand-driven renderer
+    this.notifySurface();
+  }
+
+  // ---------- PERF-02: demand-driven rendering ----------
+  /** CanvasView (and anyone else) subscribes here to schedule a repaint when
+   *  the scene or raster changes without a React version bump. */
+  private surfaceSubs = new Set<() => void>();
+  subscribeSurface(cb: () => void): () => void {
+    this.surfaceSubs.add(cb);
+    return () => { this.surfaceSubs.delete(cb); };
+  }
+  private notifySurface(): void {
+    for (const cb of [...this.surfaceSubs]) cb();
   }
   /** External raster edits (clipboard cut/paste) report their tiles here —
    *  same path as stroke dirtying: compositor blit + autosave. */

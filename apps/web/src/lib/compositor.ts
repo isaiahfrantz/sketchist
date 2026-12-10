@@ -475,18 +475,44 @@ function letteringTransform(style: LetteringStyle): (s: string) => string {
  * Draw wrapped lettering inside `box` (page space). Auto-fit shrinks the font
  * until the block fits; align + outline + color per style.
  */
+// PERF-02: fit/wrap layout is expensive (measureText loops) and purely a
+// function of the style + box — memoize with a bounded LRU (~128 entries).
+const LETTERING_CACHE_MAX = 128;
+const letteringCache = new Map<string, { lines: string[]; size: number }>();
+let measureCtx: CanvasRenderingContext2D | null = null;
+function getMeasureCtx(): CanvasRenderingContext2D {
+  if (!measureCtx) measureCtx = document.createElement("canvas").getContext("2d")!;
+  return measureCtx;
+}
+
 export function drawLetteringInBox(
   ctx: AnyCtx, style: LetteringStyle, box: { x: number; y: number; w: number; h: number },
 ): { lines: string[]; size: number } {
-  const transform = letteringTransform(style);
-  const baseSize = style.smallCaps ? style.fontSize * 0.82 : style.fontSize;
-  const size = style.autoFit
-    ? fitFontSize({ ...style, fontSize: baseSize }, box.w, box.h,
-        (w, s) => { ctx.font = letteringFont(style, s); return ctx.measureText(w).width; },
-        transform)
-    : baseSize;
+  const key = [
+    style.content, style.fontFamily, style.fontSize, style.bold,
+    style.allCaps, style.smallCaps, style.autoFit, box.w, box.h,
+  ].join("\u0000");
+  let layout = letteringCache.get(key);
+  if (!layout) {
+    const m = getMeasureCtx();
+    const transform = letteringTransform(style);
+    const baseSize = style.smallCaps ? style.fontSize * 0.82 : style.fontSize;
+    const size = style.autoFit
+      ? fitFontSize({ ...style, fontSize: baseSize }, box.w, box.h,
+          (w, s) => { m.font = letteringFont(style, s); return m.measureText(w).width; },
+          transform)
+      : baseSize;
+    m.font = letteringFont(style, size);
+    const lines = wrapText(style.content, box.w, (w) => m.measureText(w).width, transform);
+    layout = { lines, size };
+    if (letteringCache.size >= LETTERING_CACHE_MAX) {
+      const oldest = letteringCache.keys().next().value;
+      if (oldest !== undefined) letteringCache.delete(oldest);
+    }
+    letteringCache.set(key, layout);
+  }
+  const { lines, size } = layout;
   ctx.font = letteringFont(style, size);
-  const lines = wrapText(style.content, box.w, (w) => ctx.measureText(w).width, transform);
   const lh = size * 1.15;
   const totalH = lines.length * lh;
   let y = box.y + (box.h - totalH) / 2 + size * 0.82; // first baseline

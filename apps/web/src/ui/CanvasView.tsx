@@ -44,7 +44,7 @@ interface Props {
   onBubbleEdit?: (id: string) => void;
 }
 
-export function CanvasView({ editor, requestRerender, notify, onCellOutline, onTextProps, bubbleEditId, onBubbleEdit }: Props) {
+export function CanvasView({ editor, version, requestRerender, notify, onCellOutline, onTextProps, bubbleEditId, onBubbleEdit }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   // notify arrives as a fresh closure each render; the pointer effect lives
@@ -53,6 +53,9 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline, onT
   notifyRef.current = notify;
   const outlineRef = useRef(onCellOutline);
   const objLongPress = useRef<{ x: number; y: number; t: number; id: string } | null>(null);
+  // PERF-02: version bumps (model edits outside the canvas) schedule a frame
+  const scheduleRef = useRef<(() => void) | null>(null);
+  useEffect(() => { scheduleRef.current?.(); }, [version]);
   // user batch: bubble-edit view (blank page, bubble outline + handles)
   const bEditIdRef = useRef<string | null>(null);
   bEditIdRef.current = bubbleEditId ?? null;
@@ -129,6 +132,15 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline, onT
     let dpr = 1;
     let raf = 0;
     let running = true;
+    // PERF-02: demand-driven rendering — at most one rAF in flight
+    let rafPending = false;
+    let antsTimer: number | null = null;
+    function scheduleFrame() {
+      if (rafPending || !running) return;
+      rafPending = true;
+      raf = requestAnimationFrame(() => { rafPending = false; drawOnce(); });
+    }
+    scheduleRef.current = scheduleFrame;
     // BUG-07/PERF-02 e2e: count drawOnce invocations (idle-frame assertions)
     let frames = 0;
 
@@ -164,6 +176,7 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline, onT
             fullyBlitted.add(cd);
           } catch { /* fresh cell canvas — stays empty */ }
           cellLoading.delete(cd);
+          scheduleFrame();
         })();
       }
       return r;
@@ -174,6 +187,7 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline, onT
       canvas.width = Math.round(wrap.clientWidth * dpr);
       canvas.height = Math.round(wrap.clientHeight * dpr);
       setViewportSize(wrap.clientWidth, wrap.clientHeight);
+      scheduleFrame();
     }
     const ro = new ResizeObserver(resize);
     ro.observe(wrap);
@@ -190,6 +204,16 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline, onT
     function drawOnce() {
       if (!running) return;
       frames++;
+      // PERF-02: marching ants animate on a 90ms timer only while a selection
+      // is live; idle pages draw nothing at all.
+      if (editor.selectionMask || editor.selectionShape) {
+        if (antsTimer === null) {
+          antsTimer = window.setTimeout(() => { antsTimer = null; scheduleFrame(); }, 90);
+        }
+      } else if (antsTimer !== null) {
+        clearTimeout(antsTimer);
+        antsTimer = null;
+      }
       const s = surface();
       // tool-icon cursor (§6.37c): swap only when the active tool changes
       if (s.page.tool.id !== lastCursorTool) {
@@ -311,17 +335,14 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline, onT
       });
     }
 
-    /** BUG-07: single loop owner — external callers (visibilitychange,
-     *  __gpen.drawFrame) draw one frame without scheduling a second loop. */
-    function loop() {
-      drawOnce();
-      raf = requestAnimationFrame(loop);
-    }
+    // PERF-02: demand-driven — no perpetual rAF; frames happen on events
+    const unsubView = subscribeView(() => scheduleFrame());
+    const unsubSurface = editor.subscribeSurface(() => scheduleFrame());
 
     document.addEventListener("visibilitychange", onVis);
-    function onVis() { if (!document.hidden) drawOnce(); }
+    function onVis() { if (!document.hidden) scheduleFrame(); }
 
-    raf = requestAnimationFrame(loop);
+    scheduleFrame();
 
     // ---------------- input ----------------
     const touches = new Map<number, { x: number; y: number }>();
@@ -621,6 +642,7 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline, onT
     };
 
     const onDown = (e: PointerEvent) => {
+      scheduleFrame();
       // user batch: bubble view swallows gestures — child move/resize,
       // balloon corner resize; nothing else does anything here
       const sB = surface();
@@ -845,6 +867,7 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline, onT
     }
 
     const onMove = (e: PointerEvent) => {
+      scheduleFrame();
       const dM = bEditDrag.current;
       const sM0 = surface();
       const bEM = dM && sM0.kind === "page"
@@ -1085,6 +1108,7 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline, onT
     }
 
     const onUp = (e: PointerEvent) => {
+      scheduleFrame();
       if (bEditDrag.current) {
         const dU = bEditDrag.current;
         bEditDrag.current = null;
@@ -1280,7 +1304,11 @@ export function CanvasView({ editor, requestRerender, notify, onCellOutline, onT
 
     return () => {
       running = false;
+      scheduleRef.current = null;
       cancelAnimationFrame(raf);
+      if (antsTimer !== null) { clearTimeout(antsTimer); antsTimer = null; }
+      unsubView();
+      unsubSurface();
       // BUG-16: flush a pending cell-view saveBook instead of dropping it
       if (cellSaveTimer) { clearTimeout(cellSaveTimer); void editor.saveBook(); }
       ro.disconnect();
