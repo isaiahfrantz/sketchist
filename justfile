@@ -30,3 +30,14 @@ default: test lint
 # BUG-FFI-01: build the host native lib for desktop dev runs
 ffi-lib:
 	cd rust && cargo build -p gpen-ffi --release
+
+# Quick Linux loop: incremental native lib + flutter run (hot reload).
+dev:
+	sh scripts/run-linux.sh run
+
+dev-test:
+	sh scripts/run-linux.sh test
+
+# ONE-TIME Linux desktop toolchain (clang + GTK3 dev libs).
+dev-setup:
+	sh scripts/run-linux.sh setup
