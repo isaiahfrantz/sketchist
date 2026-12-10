@@ -25,9 +25,9 @@ fi
 "$FL/bin/flutter" --version
 "$FL/bin/flutter" config --no-analytics
 
-if ! "$FL/bin/dart" pub global list 2>/dev/null | grep -q flutter_rust_bridge_cli; then
-  echo "== activating flutter_rust_bridge_cli"
-  "$FL/bin/dart" pub global activate flutter_rust_bridge_cli
+if ! command -v flutter_rust_bridge_codegen >/dev/null 2>&1; then
+  echo "== installing flutter_rust_bridge_codegen (cargo)"
+  cargo install flutter_rust_bridge_codegen
 fi
 
 echo "== bootstrap OK (add \$FL/bin and ~/.cargo/bin to PATH)"

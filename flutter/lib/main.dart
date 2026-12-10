@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'lab.dart';
 import 'viewport.dart';
 
 /// Sheet geometry (SPEC §2.1): 1600x2200 page space, 256px tiles.
@@ -10,21 +11,27 @@ const double tile = 256;
 void main() => runApp(const GutterPenApp());
 
 class GutterPenApp extends StatelessWidget {
-  const GutterPenApp({super.key});
+  const GutterPenApp({super.key, this.stats = const FfiStatsBackend()});
+
+  /// Injectable so widget tests run without the native library (M1c).
+  final StatsBackend stats;
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'GutterPen',
       theme: ThemeData(brightness: Brightness.dark, useMaterial3: true),
-      home: const Scaffold(body: CanvasPane()),
+      home: Scaffold(body: CanvasPane(stats: stats)),
     );
   }
 }
 
-/// M1 canvas: pan / pinch-zoom / rotate over the blank sheet.
+/// M1 canvas: pan / pinch-zoom / rotate over the blank sheet, with the
+/// Stylus-Lab readout (sample Hz + gap p50/p95) fed through Rust (M1c).
 class CanvasPane extends StatefulWidget {
-  const CanvasPane({super.key});
+  const CanvasPane({super.key, this.stats = const FfiStatsBackend()});
+
+  final StatsBackend stats;
 
   @override
   State<CanvasPane> createState() => _CanvasPaneState();
@@ -35,6 +42,20 @@ class _CanvasPaneState extends State<CanvasPane> {
   // scale/rotation arrive cumulative-since-gesture-start; keep per-event deltas
   double _lastScale = 1;
   double _lastRot = 0;
+  // lab clock: unambiguous ms source for the Rust RateCounter/Quantile
+  final Stopwatch _clock = Stopwatch();
+  double _lastMs = -1;
+  LabStats? _lab;
+
+  void _tickLab(PointerEvent e) {
+    if (!_clock.isRunning) _clock.start();
+    final double now = _clock.elapsedMilliseconds.toDouble();
+    final double? gap = _lastMs < 0 ? null : (now - _lastMs).toDouble();
+    _lastMs = now;
+    widget.stats.tick(now, gap).then((s) {
+      if (mounted) setState(() => _lab = s);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -44,16 +65,55 @@ class _CanvasPaneState extends State<CanvasPane> {
         if (vp.scale == 1 && vp.offsetX == 0 && vp.offsetY == 0) {
           vp.fit(pageW, pageH, constraints.maxWidth, constraints.maxHeight);
         }
-        return GestureDetector(
-          onScaleStart: (_) { _lastScale = 1; _lastRot = 0; },
-          onScaleUpdate: (s) => setState(() {
-            vp.panBy(s.focalPointDelta.dx, s.focalPointDelta.dy);
-            vp.zoomAt(s.scale / _lastScale, s.localFocalPoint.dx, s.localFocalPoint.dy);
-            vp.rotateBy(s.rotation - _lastRot);
-            _lastScale = s.scale;
-            _lastRot = s.rotation;
-          }),
-          child: CustomPaint(key: const ValueKey<String>("sheet"), painter: _SheetPainter(vp)),
+        return Stack(
+          // expand: a childless CustomPaint collapses under loose constraints,
+          // which would leave the Listener/CanvasPane with a zero-size box
+          fit: StackFit.expand,
+          children: [
+            Listener(
+              onPointerDown: _tickLab,
+              onPointerMove: _tickLab,
+              child: GestureDetector(
+                onScaleStart: (_) {
+                  _lastScale = 1;
+                  _lastRot = 0;
+                },
+                onScaleUpdate: (s) => setState(() {
+                  vp.panBy(s.focalPointDelta.dx, s.focalPointDelta.dy);
+                  vp.zoomAt(
+                      s.scale / _lastScale, s.localFocalPoint.dx, s.localFocalPoint.dy);
+                  vp.rotateBy(s.rotation - _lastRot);
+                  _lastScale = s.scale;
+                  _lastRot = s.rotation;
+                }),
+                child: CustomPaint(
+                  key: const ValueKey<String>('sheet'),
+                  painter: _SheetPainter(vp),
+                ),
+              ),
+            ),
+            if (_lab != null)
+              Positioned(
+                left: 8,
+                bottom: 8,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: const Color(0xCC14161A),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    child: Text(
+                      'lab hz ${_lab!.hz.toStringAsFixed(0)} · '
+                      'p50 ${_lab!.p50.toStringAsFixed(1)}ms · '
+                      'p95 ${_lab!.p95.toStringAsFixed(1)}ms · n ${_lab!.count}',
+                      key: const ValueKey<String>('lab-readout'),
+                      style: const TextStyle(color: Color(0xFF9AA4B2), fontSize: 12),
+                    ),
+                  ),
+                ),
+              ),
+          ],
         );
       },
     );

@@ -1,0 +1,3 @@
+rust_root: rust/gpen-ffi
+rust_input: crate
+dart_output: flutter/lib/bridge

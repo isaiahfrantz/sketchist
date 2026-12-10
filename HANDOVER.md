@@ -196,3 +196,4 @@ M4 leftovers: SFX stylized-text presets (style-registry generators); clipboard a
 - 2026-12-08 (review round 6 — PERF-02) — demand-driven rendering + lettering LRU memo; BUG-07 check rewritten around idle-frame deltas. Gates in the PERF-02 commit message.
 - 2026-12-08 (migration M1a) — Rust scaffold + input port: **8 cargo tests, clippy -D warnings clean**; TS gates unchanged (240 unit · 6/6 builds · 355/355 e2e). Next: M1b Flutter skeleton + flutter_rust_bridge codegen.
 - 2026-12-08 (migration M1b) — Flutter skeleton + canvas: **analyze 0 issues · 6/6 flutter tests**; toolchain: Flutter 3.50.2 stable at ~/flutter. Next: M1c codegen wiring, then M2 raster engine.
+- 2026-12-08 (migration M1c) — frb v2 end-to-end + lab readout: **cargo 10 tests · clippy clean · analyze 0 · flutter 7/7**. M1 complete except on-device stylus verification (M2). Next: M2 raster engine (TileGrid + dabs + flood fill, bit-identical goldens vs TS fixtures).
