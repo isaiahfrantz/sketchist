@@ -24,3 +24,6 @@ parity:
 	@echo "parity harness lands with M2 fixtures (fixtures/ round-trip)"
 
 default: test lint
+# BUG-FFI-01: build the host native lib for desktop dev runs
+ffi-lib:
+    cargo build -p gpen-ffi --release

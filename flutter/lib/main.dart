@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'bridge/frb_generated.dart';
 import 'lab.dart';
 import 'viewport.dart';
 
@@ -8,7 +9,15 @@ const double pageW = 1600;
 const double pageH = 2200;
 const double tile = 256;
 
-void main() => runApp(const GutterPenApp());
+Future<void> main() async {
+  // BUG-FFI-01: the native library must be initialized before the first
+  // pointer event reaches the Rust-backed lab/stroke paths. Bundling the
+  // compiled lib per platform (Cargokit/build hooks) is the remaining step;
+  // `just ffi-lib` builds the host lib for desktop dev runs.
+  WidgetsFlutterBinding.ensureInitialized();
+  await RustLib.init();
+  runApp(const GutterPenApp());
+}
 
 class GutterPenApp extends StatelessWidget {
   const GutterPenApp({super.key, this.stats = const FfiStatsBackend()});
