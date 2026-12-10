@@ -34,20 +34,8 @@ export function stampDab(
         a *= 0.6 + 0.4 * n;                // uneven deposit
       }
       if (a <= 0.001) continue;
-      const cur = grid.getPixel(px, py);
-      if (!cur) continue;
-      const da = cur[3] / 255; // stored bytes -> float
-      if (mode === "eraser") {
-        grid.setPixel(px, py, cur[0], cur[1], cur[2], Math.round(da * (1 - a) * 255));
-      } else {
-        const na = a + da * (1 - a);
-        const blend = (c: number, dc: number) => (dc * a + c * da * (1 - a)) / (na || 1);
-        grid.setPixel(px, py,
-          Math.round(blend(cur[0], color.r)),
-          Math.round(blend(cur[1], color.g)),
-          Math.round(blend(cur[2], color.b)),
-          Math.round(na * 255));
-      }
+      // PERF-04: single shared zero-allocation blend path (deposit/blendPixel)
+      deposit(grid, px, py, color.r, color.g, color.b, a, mode);
     }
   }
 }
@@ -146,20 +134,9 @@ export function deposit(
   r: number, g: number, b: number, a: number, mode: "paint" | "eraser",
 ): void {
   if (a <= 0.001) return;
-  const cur = grid.getPixel(px, py);
-  if (!cur) return;
-  const da = cur[3] / 255; // stored bytes -> float
-  if (mode === "eraser") {
-    grid.setPixel(px, py, cur[0], cur[1], cur[2], Math.round(da * (1 - a) * 255));
-  } else {
-    const na = a + da * (1 - a);
-    const blend = (c: number, dc: number) => (dc * a + c * da * (1 - a)) / (na || 1);
-    grid.setPixel(px, py,
-      Math.round(blend(cur[0], r)),
-      Math.round(blend(cur[1], g)),
-      Math.round(blend(cur[2], b)),
-      Math.round(na * 255));
-  }
+  // PERF-04: zero-allocation blend straight onto the tile (bit-identical to
+  // the old getPixel+setPixel math — locked by tileGrid.test.ts)
+  grid.blendPixel(px, py, r, g, b, a, mode === "eraser");
 }
 
 /** User stamp / texture mask: straight-alpha RGBA, row-major (M3 stamp maker). */
