@@ -258,7 +258,16 @@ impl TileGrid {
 
     /// Full bytes of one tile (zeros when unallocated) — the upload path.
     pub fn tile_bytes(&self, tx: usize, ty: usize) -> Vec<u8> {
-        self.tile_slice(tx, ty).map(|t| t.to_vec()).unwrap_or_default()
+        match self.tile_slice(tx, ty) {
+            Some(t) => t.to_vec(),
+            // in-page but unallocated: transparent zeros (never empty — the
+            // PNG encoder and stamp upload expect a full tile)
+            None if ty < self.rows && tx < self.cols => {
+                let n = self.tile_size as usize;
+                vec![0u8; n * n * 4]
+            }
+            None => Vec::new(),
+        }
     }
 
     /// Copy whole tiles into a dst buffer (stride = dst_width pixels).

@@ -424,6 +424,8 @@ dependencies = [
 name = "gpen-storage"
 version = "0.1.0"
 dependencies = [
+ "gpen-core",
+ "gpen-format",
  "serde",
  "serde_json",
 ]

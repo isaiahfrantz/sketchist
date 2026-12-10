@@ -50,7 +50,7 @@ pub fn read_json<T: serde::de::DeserializeOwned>(store: &dyn PageStore, path: &s
 
 pub fn write_json(store: &mut dyn PageStore, path: &str, value: &(impl Serialize + ?Sized)) -> Result<(), String> {
     let bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
-    store.write(path, &bytes);
+    store.write(path, &bytes)?;
     Ok(())
 }
 
@@ -68,7 +68,7 @@ pub fn cell_doc_id(book_id: &str, page_id: &str, cell_id: &str) -> String {
 /// behind the same surface). Sync by design: callers batch on their side.
 pub trait PageStore {
     fn read(&self, path: &str) -> Option<Vec<u8>>;
-    fn write(&mut self, path: &str, bytes: &[u8]);
+    fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), String>;
     fn remove(&mut self, path: &str);
     /// IMP-03 contract: empty prefix lists everything; a dir prefix lists its
     /// contents (trailing slash tolerated); siblings stay isolated.
@@ -92,8 +92,9 @@ impl PageStore for MemoryStore {
         self.files.get(path).cloned()
     }
 
-    fn write(&mut self, path: &str, bytes: &[u8]) {
+    fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
         self.files.insert(path.to_string(), bytes.to_vec());
+        Ok(())
     }
 
     fn remove(&mut self, path: &str) {
@@ -178,7 +179,7 @@ impl<'a> LibraryStore<'a> {
     pub fn save_book(&mut self, file: &mut BookFile) {
         file.meta.updated_at = now_ms().to_string();
         let bytes = serde_json::to_vec(&file).unwrap_or_default();
-        self.store.write(&book_path(&file.meta.id), &bytes);
+        let _ = self.store.write(&book_path(&file.meta.id), &bytes);
         let mut books = self.list_books();
         match books.iter().position(|b| b.id == file.meta.id) {
             Some(i) => books[i] = file.meta.clone(),
@@ -321,7 +322,7 @@ impl<'a> StampStore<'a> {
     }
 
     pub fn save(&mut self, meta: &StampMeta, png: &[u8]) {
-        self.store.write(&stamp_png_path(&meta.id), png);
+        let _ = self.store.write(&stamp_png_path(&meta.id), png);
         let _ = write_json(self.store, &format!("stamps/{}.json", meta.id), meta);
         let mut all = self.list();
         match all.iter().position(|x| x.id == meta.id) {
@@ -340,6 +341,118 @@ impl<'a> StampStore<'a> {
         self.store.remove(&format!("stamps/{id}.json"));
         let all: Vec<StampMeta> = self.list().into_iter().filter(|x| x.id != id).collect();
         let _ = write_json(self.store, STAMP_INDEX, &all);
+    }
+}
+
+/// Crash-safe tile persistence (port of `PagePersistence`): dirty tiles are
+/// encoded to PNG and written under `docs/{doc}/tiles/`; failed writes stay
+/// pending so the next saveNow retries them (BUG-06).
+pub mod persistence {
+    use gpen_core::raster::TileGrid;
+    use gpen_format::encode_tile_png;
+
+    use crate::PageStore;
+
+    pub struct PagePersistence {
+        doc_id: String,
+        pending: Vec<String>,
+    }
+
+    impl PagePersistence {
+        pub fn new(doc_id: &str) -> Self {
+            Self { doc_id: doc_id.to_string(), pending: Vec::new() }
+        }
+
+        pub fn mark_dirty(&mut self, keys: &[String]) {
+            for k in keys {
+                if !self.pending.contains(k) {
+                    self.pending.push(k.clone());
+                }
+            }
+        }
+
+        pub fn pending_keys(&self) -> &[String] {
+            &self.pending
+        }
+
+        /// Write every pending tile; returns true when everything landed.
+        /// Failed writes stay pending for the next attempt (BUG-06).
+        pub fn save_now(&mut self, grid: &TileGrid, store: &mut dyn PageStore) -> bool {
+            let mut ok = true;
+            let mut still: Vec<String> = Vec::new();
+            for key in std::mem::take(&mut self.pending) {
+                let (tx, ty) = TileGrid::tile_index(&key);
+                let bytes = encode_tile_png(&grid.tile_bytes(tx, ty), grid.tile_size);
+                let path = format!("docs/{}/tiles/{key}.png", self.doc_id);
+                if store.write(&path, &bytes).is_err() {
+                    ok = false;
+                    still.push(key);
+                }
+            }
+            self.pending = still;
+            ok
+        }
+    }
+}
+
+#[cfg(test)]
+mod persistence_tests {
+    use super::persistence::PagePersistence;
+    use super::{MemoryStore, PageStore};
+    use gpen_core::raster::{PageSize, TileGrid};
+
+    /// Store that fails the first tile write, then works (BUG-06 shape).
+    struct FlakyStore {
+        inner: MemoryStore,
+        fail: bool,
+    }
+
+    impl PageStore for FlakyStore {
+        fn read(&self, path: &str) -> Option<Vec<u8>> {
+            self.inner.read(path)
+        }
+        fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
+            if self.fail && path.contains("tiles/") {
+                self.fail = false;
+                return Err("io down".to_string());
+            }
+            self.inner.write(path, bytes)
+        }
+        fn remove(&mut self, path: &str) {
+            self.inner.remove(path)
+        }
+        fn list(&self, prefix: &str) -> Vec<String> {
+            self.inner.list(prefix)
+        }
+    }
+
+    #[test]
+    fn bug06_failed_write_stays_pending_and_retries() {
+        let mut grid = TileGrid::new(PageSize { width: 64, height: 64 }, 64);
+        grid.set_pixel(3, 3, 10, 10, 10, 255);
+        let mut store = FlakyStore { inner: MemoryStore::new(), fail: true };
+        let mut persist = PagePersistence::new("d1");
+        persist.mark_dirty(&[TileGrid::tile_key(0, 0)]);
+        assert!(!persist.save_now(&grid, &mut store), "first pass fails on the tile");
+        assert_eq!(persist.pending_keys(), ["0,0"], "failed write stays pending");
+        assert!(persist.save_now(&grid, &mut store), "retry writes it");
+        assert!(persist.pending_keys().is_empty());
+        let tiles = store.list("docs/d1/tiles");
+        assert_eq!(tiles.len(), 1);
+        let png = store.read(&tiles[0]).unwrap();
+        assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n", "tiles land as PNG");
+    }
+
+    #[test]
+    fn mark_dirty_dedupes_and_multiple_tiles_land() {
+        let mut grid = TileGrid::new(PageSize { width: 512, height: 512 }, 256);
+        grid.set_pixel(300, 300, 1, 2, 3, 255);
+        let mut store = MemoryStore::new();
+        let mut persist = PagePersistence::new("d2");
+        persist.mark_dirty(&[TileGrid::tile_key(0, 0), TileGrid::tile_key(0, 0), TileGrid::tile_key(1, 1)]);
+        assert_eq!(persist.pending_keys().len(), 2);
+        assert!(persist.save_now(&grid, &mut store));
+        assert_eq!(store.list("docs/d2/tiles").len(), 2);
     }
 }
 
@@ -384,9 +497,9 @@ mod tests {
     #[test]
     fn delete_book_purges_raster_docs_bug13() {
         let mut store = MemoryStore::new();
-        store.write("docs/bk--p1/tiles/0-0.png", &[1]);
-        store.write("docs/bk--p1/tiles/0-1.png", &[2]);
-        store.write("docs/other--p1/tiles/0-0.png", &[3]);
+        let _ = store.write("docs/bk--p1/tiles/0-0.png", &[1]);
+        let _ = store.write("docs/bk--p1/tiles/0-1.png", &[2]);
+        let _ = store.write("docs/other--p1/tiles/0-0.png", &[3]);
         let book_id;
         {
             let mut lib = LibraryStore::new(&mut store);
@@ -394,7 +507,7 @@ mod tests {
             book_id = book.meta.id.clone();
         }
         // give the created book its own docs so delete purges exactly those
-        store.write(&format!("docs/{book_id}--p1/t.png"), &[9]);
+        let _ = store.write(&format!("docs/{book_id}--p1/t.png"), &[9]);
         {
             let mut lib = LibraryStore::new(&mut store);
             lib.delete_book(&book_id);
@@ -468,11 +581,11 @@ mod tests {
     #[test]
     fn imp03_list_contract() {
         let mut s = MemoryStore::new();
-        s.write("docs/a.png", &[1]);
-        s.write("docs/b.png", &[1]);
-        s.write("docs2/c.png", &[1]);
-        s.write("docs-other/d.png", &[1]);
-        s.write("top.json", &[1]);
+        let _ = s.write("docs/a.png", &[1]);
+        let _ = s.write("docs/b.png", &[1]);
+        let _ = s.write("docs2/c.png", &[1]);
+        let _ = s.write("docs-other/d.png", &[1]);
+        let _ = s.write("top.json", &[1]);
         let mut all = s.list("");
         all.sort();
         assert_eq!(
