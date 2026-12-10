@@ -197,6 +197,7 @@ pub fn stroke_tile(surface: u32, tx: u32, ty: u32) -> Vec<u8> {
 pub fn stroke_tile_png(surface: u32, tx: u32, ty: u32) -> Vec<u8> {
     crate::surface::with_grid_ro(surface, |g| {
         gpen_format::encode_tile_png(&g.tile_bytes(tx as usize, ty as usize), g.tile_size)
+            .unwrap_or_default()
     })
     .unwrap_or_default()
 }

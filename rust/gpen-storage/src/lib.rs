@@ -75,6 +75,80 @@ pub trait PageStore {
     fn list(&self, prefix: &str) -> Vec<String>;
 }
 
+/// Filesystem store: atomic writes (sibling temp + rename) so a crash never
+/// leaves a half-written file; recursive `list` with the IMP-03 prefix rules.
+pub struct LocalFsStore {
+    root: std::path::PathBuf,
+}
+
+impl LocalFsStore {
+    pub fn new(root: impl Into<std::path::PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
+    }
+
+    fn path_for(&self, rel: &str) -> std::path::PathBuf {
+        self.root.join(rel)
+    }
+
+    fn walk(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                Self::walk(&p, root, out);
+            } else if let Ok(rel) = p.strip_prefix(root) {
+                out.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+}
+
+impl PageStore for LocalFsStore {
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.path_for(path)).ok()
+    }
+
+    fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        let dest = self.path_for(path);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        // atomic: sibling temp file, then rename over the destination
+        let tmp = {
+            let mut name = dest.file_name().unwrap_or_default().to_os_string();
+            name.push(".tmp");
+            dest.with_file_name(name)
+        };
+        std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn remove(&mut self, path: &str) {
+        let _ = std::fs::remove_file(self.path_for(path));
+    }
+
+    fn list(&self, prefix: &str) -> Vec<String> {
+        let mut all = Vec::new();
+        Self::walk(&self.root, &self.root, &mut all);
+        let norm = prefix.trim_end_matches('/');
+        if norm.is_empty() {
+            return all;
+        }
+        all.into_iter()
+            .filter(|p| {
+                p.strip_prefix(norm)
+                    .map(|rest| rest.starts_with('/') || rest.is_empty())
+                    .unwrap_or(false)
+            })
+            .collect()
+    }
+}
+
 /// In-memory store (tests + the web fallback path).
 #[derive(Default)]
 pub struct MemoryStore {
@@ -145,13 +219,13 @@ impl<'a> LibraryStore<'a> {
         read_json::<Vec<BookMeta>>(self.store, LIBRARY_INDEX).unwrap_or_default()
     }
 
-    fn write_index(&mut self, books: &[BookMeta]) {
-        let _ = write_json(self.store, LIBRARY_INDEX, books);
+    fn write_index(&mut self, books: &[BookMeta]) -> Result<(), String> {
+        write_json(self.store, LIBRARY_INDEX, books)
     }
 
     /// Collision-proof id: millis + counter (same-millisecond creates can't
     /// collide, IMP-02).
-    pub fn create_book(&mut self, title: &str) -> BookFile {
+    pub fn create_book(&mut self, title: &str) -> Result<BookFile, String> {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static SEQ: AtomicUsize = AtomicUsize::new(0);
         let id = format!("book-{}-{}", now_ms(), SEQ.fetch_add(1, Ordering::Relaxed));
@@ -167,25 +241,27 @@ impl<'a> LibraryStore<'a> {
             page_order: Vec::new(),
             pages: HashMap::new(),
         };
-        self.save_book(&mut file); // save_book maintains the index entry
+        self.save_book(&mut file)?; // save_book maintains the index entry
         let last = self.list_books().first().map(|b| b.id.clone()).unwrap_or_default();
-        self.load_book(&last).unwrap_or(file)
+        Ok(self.load_book(&last).unwrap_or(file))
     }
 
     pub fn load_book(&mut self, id: &str) -> Option<BookFile> {
         read_json::<BookFile>(self.store, &book_path(id))
     }
 
-    pub fn save_book(&mut self, file: &mut BookFile) {
+    pub fn save_book(&mut self, file: &mut BookFile) -> Result<(), String> {
         file.meta.updated_at = now_ms().to_string();
         let bytes = serde_json::to_vec(&file).unwrap_or_default();
-        let _ = self.store.write(&book_path(&file.meta.id), &bytes);
+        // BUG-STORAGE-01.4: a failed write must not touch the index
+        self.store.write(&book_path(&file.meta.id), &bytes)?;
         let mut books = self.list_books();
         match books.iter().position(|b| b.id == file.meta.id) {
             Some(i) => books[i] = file.meta.clone(),
             None => books.insert(0, file.meta.clone()),
         }
-        self.write_index(&books);
+        self.write_index(&books)?;
+        Ok(())
     }
 
     pub fn delete_book(&mut self, id: &str) {
@@ -199,7 +275,7 @@ impl<'a> LibraryStore<'a> {
             }
         }
         let books: Vec<BookMeta> = self.list_books().into_iter().filter(|b| b.id != id).collect();
-        self.write_index(&books);
+        let _ = self.write_index(&books);
     }
 }
 
@@ -230,14 +306,15 @@ impl<'a> TemplateStore<'a> {
         read_json::<Vec<UserTemplate>>(self.store, TEMPLATE_INDEX).unwrap_or_default()
     }
 
-    pub fn save(&mut self, t: &UserTemplate) {
-        let _ = write_json(self.store, &format!("templates/{}.json", t.id), t);
+    pub fn save(&mut self, t: &UserTemplate) -> Result<(), String> {
+        write_json(self.store, &format!("templates/{}.json", t.id), t)?;
         let mut all = self.list();
         match all.iter().position(|x| x.id == t.id) {
             Some(i) => all[i] = t.clone(),
             None => all.insert(0, t.clone()),
         }
-        let _ = write_json(self.store, TEMPLATE_INDEX, &all);
+        write_json(self.store, TEMPLATE_INDEX, &all)?;
+        Ok(())
     }
 
     pub fn remove(&mut self, id: &str) {
@@ -272,14 +349,15 @@ impl<'a> CellTemplateStore<'a> {
         read_json::<Vec<CellTemplate>>(self.store, CELL_TEMPLATE_INDEX).unwrap_or_default()
     }
 
-    pub fn save(&mut self, t: &CellTemplate) {
-        let _ = write_json(self.store, &format!("cell-templates/{}.json", t.id), t);
+    pub fn save(&mut self, t: &CellTemplate) -> Result<(), String> {
+        write_json(self.store, &format!("cell-templates/{}.json", t.id), t)?;
         let mut all = self.list();
         match all.iter().position(|x| x.id == t.id) {
             Some(i) => all[i] = t.clone(),
             None => all.insert(0, t.clone()),
         }
-        let _ = write_json(self.store, CELL_TEMPLATE_INDEX, &all);
+        write_json(self.store, CELL_TEMPLATE_INDEX, &all)?;
+        Ok(())
     }
 
     pub fn remove(&mut self, id: &str) {
@@ -321,15 +399,16 @@ impl<'a> StampStore<'a> {
         read_json::<Vec<StampMeta>>(self.store, STAMP_INDEX).unwrap_or_default()
     }
 
-    pub fn save(&mut self, meta: &StampMeta, png: &[u8]) {
-        let _ = self.store.write(&stamp_png_path(&meta.id), png);
-        let _ = write_json(self.store, &format!("stamps/{}.json", meta.id), meta);
+    pub fn save(&mut self, meta: &StampMeta, png: &[u8]) -> Result<(), String> {
+        self.store.write(&stamp_png_path(&meta.id), png)?;
+        write_json(self.store, &format!("stamps/{}.json", meta.id), meta)?;
         let mut all = self.list();
         match all.iter().position(|x| x.id == meta.id) {
             Some(i) => all[i] = meta.clone(),
             None => all.insert(0, meta.clone()),
         }
-        let _ = write_json(self.store, STAMP_INDEX, &all);
+        write_json(self.store, STAMP_INDEX, &all)?;
+        Ok(())
     }
 
     pub fn read_png(&mut self, id: &str) -> Option<Vec<u8>> {
@@ -349,13 +428,19 @@ impl<'a> StampStore<'a> {
 /// pending so the next saveNow retries them (BUG-06).
 pub mod persistence {
     use gpen_core::raster::TileGrid;
-    use gpen_format::encode_tile_png;
+    use gpen_format::{decode_tile_png, encode_tile_png, MAX_DIM};
 
     use crate::PageStore;
 
+    /// Crash-safe tile persistence (port of `PagePersistence`): dirty tiles
+    /// are snapshotted AT QUEUE TIME so debounced background saves stay
+    /// race-free while the artist keeps drawing, encoded to PNG under
+    /// `docs/{doc}/tiles/{key}.png`, and failed writes stay pending so the
+    /// next saveNow retries them (BUG-06). `load` restores a doc from disk.
     pub struct PagePersistence {
         doc_id: String,
-        pending: Vec<String>,
+        /// (tile key, tile size, straight-alpha RGBA snapshot)
+        pending: Vec<(String, u32, Vec<u8>)>,
     }
 
     impl PagePersistence {
@@ -363,34 +448,66 @@ pub mod persistence {
             Self { doc_id: doc_id.to_string(), pending: Vec::new() }
         }
 
-        pub fn mark_dirty(&mut self, keys: &[String]) {
+        /// Queue tiles with their bytes AS THEY ARE NOW (queue-time snapshot).
+        pub fn mark_dirty(&mut self, grid: &TileGrid, keys: &[String]) {
             for k in keys {
-                if !self.pending.contains(k) {
-                    self.pending.push(k.clone());
+                if self.pending.iter().any(|(pk, _, _)| pk == k) {
+                    continue;
                 }
+                let (tx, ty) = TileGrid::tile_index(k);
+                self.pending
+                    .push((k.clone(), grid.tile_size, grid.tile_bytes(tx, ty)));
             }
         }
 
-        pub fn pending_keys(&self) -> &[String] {
-            &self.pending
+        pub fn pending_keys(&self) -> Vec<String> {
+            self.pending.iter().map(|(k, _, _)| k.clone()).collect()
         }
 
         /// Write every pending tile; returns true when everything landed.
         /// Failed writes stay pending for the next attempt (BUG-06).
-        pub fn save_now(&mut self, grid: &TileGrid, store: &mut dyn PageStore) -> bool {
+        pub fn save_now(&mut self, store: &mut dyn PageStore) -> bool {
             let mut ok = true;
-            let mut still: Vec<String> = Vec::new();
-            for key in std::mem::take(&mut self.pending) {
-                let (tx, ty) = TileGrid::tile_index(&key);
-                let bytes = encode_tile_png(&grid.tile_bytes(tx, ty), grid.tile_size);
+            let mut still: Vec<(String, u32, Vec<u8>)> = Vec::new();
+            for (key, size, bytes) in std::mem::take(&mut self.pending) {
+                let png = match encode_tile_png(&bytes, size) {
+                    Ok(p) => p,
+                    Err(_) => {
+                        ok = false;
+                        still.push((key, size, bytes));
+                        continue;
+                    }
+                };
                 let path = format!("docs/{}/tiles/{key}.png", self.doc_id);
-                if store.write(&path, &bytes).is_err() {
+                if store.write(&path, &png).is_err() {
                     ok = false;
-                    still.push(key);
+                    still.push((key, size, bytes));
                 }
             }
             self.pending = still;
             ok
+        }
+
+        /// Restore every stored tile of `doc_id` into `grid`; returns the
+        /// tile count. Corrupt/oversized PNGs are skipped, never fatal.
+        pub fn load(grid: &mut TileGrid, store: &dyn PageStore, doc_id: &str) -> usize {
+            let prefix = format!("docs/{doc_id}/tiles/");
+            let mut n = 0;
+            for path in store.list(&prefix) {
+                if !path.ends_with(".png") {
+                    continue;
+                }
+                let Some(raw) = store.read(&path) else { continue };
+                let (rgba, _w, _h) = match decode_tile_png(&raw, MAX_DIM) {
+                    Ok(v) => v,
+                    Err(_) => continue,
+                };
+                let key = &path[prefix.len()..path.len() - 4];
+                let (tx, ty) = TileGrid::tile_index(key);
+                grid.set_tile(tx, ty, &rgba);
+                n += 1;
+            }
+            n
         }
     }
 }
@@ -432,10 +549,10 @@ mod persistence_tests {
         grid.set_pixel(3, 3, 10, 10, 10, 255);
         let mut store = FlakyStore { inner: MemoryStore::new(), fail: true };
         let mut persist = PagePersistence::new("d1");
-        persist.mark_dirty(&[TileGrid::tile_key(0, 0)]);
-        assert!(!persist.save_now(&grid, &mut store), "first pass fails on the tile");
-        assert_eq!(persist.pending_keys(), ["0,0"], "failed write stays pending");
-        assert!(persist.save_now(&grid, &mut store), "retry writes it");
+        persist.mark_dirty(&grid, &[TileGrid::tile_key(0, 0)]);
+        assert!(!persist.save_now(&mut store), "first pass fails on the tile");
+        assert_eq!(persist.pending_keys(), vec!["0,0".to_string()]);
+        assert!(persist.save_now(&mut store), "retry writes it");
         assert!(persist.pending_keys().is_empty());
         let tiles = store.list("docs/d1/tiles");
         assert_eq!(tiles.len(), 1);
@@ -444,15 +561,38 @@ mod persistence_tests {
     }
 
     #[test]
-    fn mark_dirty_dedupes_and_multiple_tiles_land() {
+    fn mark_dirty_snapshots_at_queue_time() {
+        // BUG-STORAGE-01.2: bytes captured at mark_dirty, not at save time
+        let mut grid = TileGrid::new(PageSize { width: 64, height: 64 }, 64);
+        grid.set_pixel(3, 3, 10, 10, 10, 255);
+        let mut persist = PagePersistence::new("d2");
+        persist.mark_dirty(&grid, &[TileGrid::tile_key(0, 0)]);
+        // artist keeps drawing on the same tile before the save runs
+        grid.set_pixel(5, 5, 0, 255, 0, 255);
+        let mut store = MemoryStore::new();
+        assert!(persist.save_now(&mut store));
+        let tiles = store.list("docs/d2/tiles");
+        let png = store.read(&tiles[0]).unwrap();
+        let (rgba, _, _) = gpen_format::decode_tile_png(&png, 64).unwrap();
+        let o = (3 * 64 + 3) * 4;
+        assert_eq!(&rgba[o..o + 4], &[10, 10, 10, 255]);
+        let o2 = (5 * 64 + 5) * 4;
+        assert_eq!(&rgba[o2..o2 + 4], &[0, 0, 0, 0], "snapshot predates the later draw");
+    }
+
+    #[test]
+    fn load_restores_tiles_into_a_fresh_grid() {
         let mut grid = TileGrid::new(PageSize { width: 512, height: 512 }, 256);
         grid.set_pixel(300, 300, 1, 2, 3, 255);
         let mut store = MemoryStore::new();
-        let mut persist = PagePersistence::new("d2");
-        persist.mark_dirty(&[TileGrid::tile_key(0, 0), TileGrid::tile_key(0, 0), TileGrid::tile_key(1, 1)]);
-        assert_eq!(persist.pending_keys().len(), 2);
-        assert!(persist.save_now(&grid, &mut store));
-        assert_eq!(store.list("docs/d2/tiles").len(), 2);
+        let mut persist = PagePersistence::new("d3");
+        persist.mark_dirty(&grid, &[TileGrid::tile_key(1, 1)]);
+        assert!(persist.save_now(&mut store));
+        let mut restored = TileGrid::new(PageSize { width: 512, height: 512 }, 256);
+        assert_eq!(PagePersistence::load(&mut restored, &store, "d3"), 1);
+        assert_eq!(restored.get_pixel(300, 300), Some([1, 2, 3, 255]));
+        // unknown doc loads nothing
+        assert_eq!(PagePersistence::load(&mut restored, &store, "nope"), 0);
     }
 }
 
@@ -474,7 +614,7 @@ mod tests {
         let mut store = MemoryStore::new();
         let mut lib = LibraryStore::new(&mut store);
         assert!(lib.list_books().is_empty());
-        let book = lib.create_book("Test Comics");
+        let book = lib.create_book("Test Comics").unwrap();
         let titles: Vec<String> = lib.list_books().iter().map(|b| b.title.clone()).collect();
         assert_eq!(titles, vec!["Test Comics"]);
         let id = book.meta.id.clone();
@@ -482,7 +622,7 @@ mod tests {
         file.page_order = vec!["p1".to_string()];
         file.pages.insert("p1".to_string(), page_vector("p1"));
         file.meta.cover_page_id = Some("p1".to_string());
-        lib.save_book(&mut file);
+        lib.save_book(&mut file).unwrap();
         let loaded = lib.load_book(&id).unwrap();
         assert_eq!(
             loaded.pages["p1"].background,
@@ -503,7 +643,7 @@ mod tests {
         let book_id;
         {
             let mut lib = LibraryStore::new(&mut store);
-            let book = lib.create_book("x");
+            let book = lib.create_book("x").unwrap();
             book_id = book.meta.id.clone();
         }
         // give the created book its own docs so delete purges exactly those
@@ -546,11 +686,11 @@ mod tests {
             cells: Vec::new(),
             created_at: "now".to_string(),
         };
-        t.save(&tpl);
+        t.save(&tpl).unwrap();
         let names: Vec<String> = t.list().iter().map(|x| x.name.clone()).collect();
         assert_eq!(names, vec!["My layout"]);
         let renamed = UserTemplate { name: "Renamed".to_string(), ..tpl.clone() };
-        t.save(&renamed);
+        t.save(&renamed).unwrap();
         let all = t.list();
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].name, "Renamed");
@@ -570,7 +710,7 @@ mod tests {
             tileable: true,
             created_at: "now".to_string(),
         };
-        s.save(&meta, &[0x89, b'P', b'N', b'G']);
+        s.save(&meta, &[0x89, b'P', b'N', b'G']).unwrap();
         assert_eq!(s.read_png("s1"), Some(vec![0x89, b'P', b'N', b'G']));
         assert_eq!(s.list().len(), 1);
         s.remove("s1");
@@ -606,5 +746,25 @@ mod tests {
         assert_eq!(docs_slash, vec!["docs/a.png", "docs/b.png"]);
         assert_eq!(s.list("docs2"), vec!["docs2/c.png"]);
         assert!(s.list("nonexistent").is_empty());
+    }
+
+    #[test]
+    fn local_fs_store_round_trips_and_lists_recursively() {
+        let root = std::env::temp_dir().join(format!("gpen-fs-{}", now_ms()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut store = LocalFsStore::new(&root);
+        store.write("docs/a.png", &[1, 2]).unwrap();
+        store.write("docs/nested/b.png", &[3]).unwrap();
+        store.write("top.json", b"{}").unwrap();
+        assert_eq!(store.read("docs/a.png"), Some(vec![1, 2]));
+        let mut all = store.list("");
+        all.sort();
+        assert_eq!(all, vec!["docs/a.png", "docs/nested/b.png", "top.json"]);
+        assert_eq!(store.list("docs").len(), 2);
+        // atomic write leaves no temp sibling behind
+        assert!(!root.join("docs/a.png.tmp").exists());
+        store.remove("docs/a.png");
+        assert_eq!(store.read("docs/a.png"), None);
+        std::fs::remove_dir_all(&root).ok();
     }
 }

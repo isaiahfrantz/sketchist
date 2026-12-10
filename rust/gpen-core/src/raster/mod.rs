@@ -261,6 +261,22 @@ impl TileGrid {
         keys
     }
 
+    /// Replace one tile's pixels (persistence load path); allocates if the
+    /// tile was unallocated. Wrong-sized buffers are ignored, never panic.
+    pub fn set_tile(&mut self, tx: usize, ty: usize, rgba: &[u8]) {
+        if ty >= self.rows || tx >= self.cols {
+            return;
+        }
+        let want = (self.tile_size as usize) * (self.tile_size as usize) * 4;
+        if rgba.len() != want {
+            return;
+        }
+        let i = self.idx(tx, ty);
+        let t = self.get_tile_mut(tx, ty);
+        t.copy_from_slice(rgba);
+        self.mark_dirty(i);
+    }
+
     /// Full bytes of one tile (zeros when unallocated) — the upload path.
     pub fn tile_bytes(&self, tx: usize, ty: usize) -> Vec<u8> {
         match self.tile_slice(tx, ty) {
