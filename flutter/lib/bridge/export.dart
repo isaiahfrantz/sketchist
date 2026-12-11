@@ -7,7 +7,7 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `encode_page`, `ext_of`
+// These functions are ignored because they are not marked as `pub`: `cell_polylines`, `encode_page`, `ext_of`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `eq`, `fmt`
 
 /// Encode `book/page` as `format` ("png" | "svg" | "pdf"); `quality` (10..100)
@@ -17,11 +17,15 @@ Future<ExportFileDto> exportPage({
   required String pageId,
   required String format,
   required int quality,
+  bool? paper,
+  bool? bleed,
 }) => RustLib.instance.api.crateExportExportPage(
   bookId: bookId,
   pageId: pageId,
   format: format,
   quality: quality,
+  paper: paper,
+  bleed: bleed,
 );
 
 /// Encode + store the export inside the library at `rel_path` (destination
@@ -32,12 +36,16 @@ Future<String> exportSave({
   required String format,
   required int quality,
   required String relPath,
+  bool? paper,
+  bool? bleed,
 }) => RustLib.instance.api.crateExportExportSave(
   bookId: bookId,
   pageId: pageId,
   format: format,
   quality: quality,
   relPath: relPath,
+  paper: paper,
+  bleed: bleed,
 );
 
 /// BUG-R3-05 / DESIGN §5.3: whole-book PDF — one PDF page per book page in

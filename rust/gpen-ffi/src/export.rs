@@ -6,8 +6,10 @@
 
 use flutter_rust_bridge::frb;
 
+use gpen_core::cells::linestyles::border_polylines;
+use gpen_core::cells::types::{default_border, CellShape, CellShapeKind, Pt};
 use gpen_core::raster::{PageSize, TileGrid};
-use gpen_export::{compose_page, encode_pdf, encode_png, encode_svg};
+use gpen_export::{compose_composite, compose_page, encode_pdf, encode_png, encode_svg};
 use gpen_storage::{page_doc_id, persistence::PagePersistence, PageStore};
 
 use crate::library::with_local_store;
@@ -36,12 +38,66 @@ fn ext_of(format: &str) -> Result<&'static str, String> {
     }
 }
 
+/// Cell border polylines (flat [x,y,...] per closed stroke) for a page's
+/// cells, using the same default border/seed the editor overlay uses.
+fn cell_polylines(store: &mut dyn PageStore, book_id: &str, page_id: &str) -> Vec<Vec<f64>> {
+    let mut out = Vec::new();
+    let Some(file) = gpen_storage::LibraryStore::new(store).load_book(book_id) else {
+        return out;
+    };
+    let Some(page) = file.pages.get(page_id) else {
+        return out;
+    };
+    for cell in &page.cells {
+        let Some(shape) = cell.get("shape") else { continue };
+        let kind = match shape.get("kind").and_then(|v| v.as_str()).unwrap_or("rect") {
+            "ellipse" => CellShapeKind::Ellipse,
+            "polygon" => CellShapeKind::Polygon,
+            "freehand" => CellShapeKind::Freehand,
+            _ => CellShapeKind::Rect,
+        };
+        let pts: Vec<Pt> = if let Some(flat) = shape.get("points").and_then(|v| v.as_array()) {
+            let nums: Vec<f64> = flat.iter().filter_map(|v| v.as_f64()).collect();
+            nums.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|p| Pt { x: p[0], y: p[1] })
+                .collect()
+        } else if let (Some(x), Some(y), Some(w), Some(h)) = (
+            shape.get("x").and_then(|v| v.as_f64()),
+            shape.get("y").and_then(|v| v.as_f64()),
+            shape.get("w").and_then(|v| v.as_f64()),
+            shape.get("h").and_then(|v| v.as_f64()),
+        ) {
+            // legacy {x,y,w,h} rect -> two diagonal corners
+            vec![Pt { x, y }, Pt { x: x + w, y: y + h }]
+        } else {
+            continue;
+        };
+        if pts.len() < 2 {
+            continue;
+        }
+        let shape_t = CellShape { kind, points: pts };
+        for pl in border_polylines(&shape_t, &default_border(), 7) {
+            let mut flat = Vec::with_capacity(pl.len() * 2);
+            for p in pl {
+                flat.push(p.x);
+                flat.push(p.y);
+            }
+            out.push(flat);
+        }
+    }
+    out
+}
+
 /// Encode `book/page` into (bytes, mime) for `format` / `quality`.
 fn encode_page(
     book_id: &str,
     page_id: &str,
     format: &str,
     quality: i32,
+    paper: bool,
+    bleed: bool,
 ) -> Result<(Vec<u8>, String), String> {
     ext_of(format)?;
     let page = PageSize {
@@ -53,14 +109,34 @@ fn encode_page(
         let mut grid = TileGrid::new(page, EXPORT_TILE);
         PagePersistence::load(&mut grid, store, &doc_id);
         let rgba = compose_page(&grid, &page);
+        // Export compositor v1: paper background, print bleed margin and cell
+        // borders (gutter/trim conventions from the layout research).
+        let borders = cell_polylines(store, book_id, page_id);
+        let (final_rgba, ow, oh) = if paper || bleed || !borders.is_empty() {
+            let b = if bleed { gpen_export::BLEED_PX } else { 0 };
+            (
+                compose_composite(
+                    &rgba,
+                    page.width,
+                    page.height,
+                    &borders,
+                    [0x10, 0x10, 0x14],
+                    paper,
+                    bleed,
+                ),
+                page.width + 2 * b,
+                page.height + 2 * b,
+            )
+        } else {
+            (rgba, page.width, page.height)
+        };
         match format {
-            "png" => encode_png(&rgba, page.width, page.height)
-                .map(|b| (b, "image/png".to_string())),
-            "svg" => encode_svg(&rgba, page.width, page.height)
+            "png" => encode_png(&final_rgba, ow, oh).map(|b| (b, "image/png".to_string())),
+            "svg" => encode_svg(&final_rgba, ow, oh)
                 .map(|b| (b, "image/svg+xml".to_string())),
             _ => {
                 let scale = (quality.clamp(10, 100) as f32) / 100.0;
-                encode_pdf(&rgba, page.width, page.height, scale)
+                encode_pdf(&final_rgba, ow, oh, scale)
                     .map(|b| (b, "application/pdf".to_string()))
             }
         }
@@ -75,13 +151,22 @@ pub fn export_page(
     page_id: String,
     format: String,
     quality: i32,
+    paper: Option<bool>,
+    bleed: Option<bool>,
 ) -> Result<ExportFileDto, String> {
     // SEC-R3-02: ids feed doc ids and the export filename; reject anything
     // that is not a plain safe component.
     if !gpen_storage::valid_id(&book_id) || !gpen_storage::valid_id(&page_id) {
         return Err(format!("invalid ids: {book_id:?}/{page_id:?}"));
     }
-    let (bytes, mime) = encode_page(&book_id, &page_id, &format, quality)?;
+    let (bytes, mime) = encode_page(
+        &book_id,
+        &page_id,
+        &format,
+        quality,
+        paper.unwrap_or(false),
+        bleed.unwrap_or(false),
+    )?;
     Ok(ExportFileDto {
         filename: format!("{book_id}-{page_id}.{}", ext_of(&format)?),
         mime,
@@ -98,12 +183,21 @@ pub fn export_save(
     format: String,
     quality: i32,
     rel_path: String,
+    paper: Option<bool>,
+    bleed: Option<bool>,
 ) -> Result<String, String> {
     ext_of(&format)?;
     if !gpen_storage::valid_id(&book_id) || !gpen_storage::valid_id(&page_id) {
         return Err(format!("invalid ids: {book_id:?}/{page_id:?}"));
     }
-    let (bytes, _mime) = encode_page(&book_id, &page_id, &format, quality)?;
+    let (bytes, _mime) = encode_page(
+        &book_id,
+        &page_id,
+        &format,
+        quality,
+        paper.unwrap_or(false),
+        bleed.unwrap_or(false),
+    )?;
     with_local_store(|store| store.write(&rel_path, &bytes))?;
     Ok(rel_path)
 }
@@ -180,15 +274,15 @@ mod tests {
     #[test]
     fn exports_all_three_formats_for_an_empty_page() {
         let (root, _g) = setup();
-        let png = export_page("b1".into(), "p1".into(), "png".into(), 92).unwrap();
+        let png = export_page("b1".into(), "p1".into(), "png".into(), 92, None, None).unwrap();
         assert_eq!(&png.bytes[0..8], b"\x89PNG\r\n\x1a\n");
         assert_eq!(png.mime, "image/png");
         assert!(png.filename.ends_with(".png"));
-        let svg = export_page("b1".into(), "p1".into(), "svg".into(), 92).unwrap();
+        let svg = export_page("b1".into(), "p1".into(), "svg".into(), 92, None, None).unwrap();
         let svg_s = String::from_utf8(svg.bytes).unwrap();
         assert!(svg_s.contains("data:image/png;base64,"));
         assert_eq!(svg.mime, "image/svg+xml");
-        let pdf = export_page("b1".into(), "p1".into(), "pdf".into(), 50).unwrap();
+        let pdf = export_page("b1".into(), "p1".into(), "pdf".into(), 50, None, None).unwrap();
         let pdf_s = String::from_utf8_lossy(&pdf.bytes);
         assert!(pdf.bytes.starts_with(b"%PDF-1.4"));
         assert!(pdf_s.contains("/Subtype /Image"));
@@ -201,7 +295,7 @@ mod tests {
     #[test]
     fn unknown_format_is_rejected() {
         let (root, _g) = setup();
-        assert!(export_page("b1".into(), "p1".into(), "tiff".into(), 92).is_err());
+        assert!(export_page("b1".into(), "p1".into(), "tiff".into(), 92, None, None).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -214,19 +308,42 @@ mod tests {
             "png".into(),
             92,
             "exports/b1-p1.png".into(),
+            None,
+            None,
         )
         .unwrap();
         assert_eq!(rel, "exports/b1-p1.png");
         assert!(root.join("exports/b1-p1.png").is_file());
-        assert!(export_save("b1".into(), "p1".into(), "tiff".into(), 92, "x".into()).is_err());
+        assert!(export_save("b1".into(), "p1".into(), "tiff".into(), 92, "x".into(), None, None).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn export_bleed_grows_the_raster_by_the_margin() {
+        let (root, _g) = setup();
+        let book = crate::library::library_create_book("Bleed".to_string()).unwrap();
+        let page = crate::library::library_add_page(book.id.clone()).unwrap();
+        // a cell on the page also exercises the compositor border path
+        crate::library::library_add_cell(book.id.clone(), page.id.clone()).unwrap();
+        let plain =
+            export_page(book.id.clone(), page.id.clone(), "png".into(), 92, None, None).unwrap();
+        let bleed =
+            export_page(book.id.clone(), page.id.clone(), "png".into(), 92, None, Some(true))
+                .unwrap();
+        // PNG IHDR width lives at bytes 16..20, big endian
+        let width = |b: &Vec<u8>| u32::from_be_bytes([b[16], b[17], b[18], b[19]]);
+        assert_eq!(
+            width(&bleed.bytes),
+            width(&plain.bytes) + 2 * gpen_export::BLEED_PX
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn invalid_ids_are_rejected_at_the_entry() {
         let (root, _g) = setup();
-        assert!(export_page("../evil".into(), "p1".into(), "png".into(), 92).is_err());
-        assert!(export_save("b1".into(), "../p".into(), "png".into(), 92, "exports/x.png".into()).is_err());
+        assert!(export_page("../evil".into(), "p1".into(), "png".into(), 92, None, None).is_err());
+        assert!(export_save("b1".into(), "../p".into(), "png".into(), 92, "exports/x.png".into(), None, None).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 

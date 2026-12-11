@@ -234,11 +234,21 @@ class FakeLibraryBackend implements LibraryBackend {
 class FakeExportBackend implements ExportBackend {
   final List<String> calls = [];
   final List<String> saved = [];
+  bool lastPaper = false;
+  bool lastBleed = false;
 
   @override
   Future<ExportFile> export(
-      String bookId, String pageId, String format, int quality) async {
+    String bookId,
+    String pageId,
+    String format,
+    int quality, {
+    bool paper = false,
+    bool bleed = false,
+  }) async {
     calls.add('$format@$quality');
+    lastPaper = paper;
+    lastBleed = bleed;
     return ExportFile(
       filename: '$bookId-$pageId.$format',
       mime: 'application/octet-stream',
@@ -252,9 +262,13 @@ class FakeExportBackend implements ExportBackend {
     String pageId,
     String format,
     int quality,
-    String relPath,
-  ) async {
+    String relPath, {
+    bool paper = false,
+    bool bleed = false,
+  }) async {
     saved.add(relPath);
+    lastPaper = paper;
+    lastBleed = bleed;
     return relPath;
   }
 }
@@ -534,6 +548,11 @@ void main() {
     await tester.tap(find.text('Export'));
     await tester.pumpAndSettle();
     expect(find.text('Export page'), findsOneWidget);
+    // print-composition options (bleed/trim conventions from layout research)
+    expect(find.text('Paper background'), findsOneWidget);
+    expect(find.text('Bleed margin (3 mm print)'), findsOneWidget);
+    await tester.tap(find.text('Bleed margin (3 mm print)'));
+    await tester.pumpAndSettle();
     expect(
       lib.savedSurfaces,
       greaterThan(0),
@@ -551,6 +570,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('Saved to library:'), findsOneWidget);
     expect(exp.saved, ['exports/b1-p1.pdf']);
+    expect(exp.lastBleed, isTrue, reason: 'bleed toggle reaches the backend');
     await tester.runAsync(() async {
       await tester.tap(find.text('Email'));
       // condition-based wait: the share chain includes real temp-file IO, and

@@ -170,6 +170,8 @@ abstract class RustLibApi extends BaseApi {
     required String pageId,
     required String format,
     required int quality,
+    bool? paper,
+    bool? bleed,
   });
 
   Future<String> crateExportExportSave({
@@ -178,6 +180,8 @@ abstract class RustLibApi extends BaseApi {
     required String format,
     required int quality,
     required String relPath,
+    bool? paper,
+    bool? bleed,
   });
 
   Future<bool> crateSurfaceHas({required int id});
@@ -920,6 +924,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String pageId,
     required String format,
     required int quality,
+    bool? paper,
+    bool? bleed,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -929,6 +935,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(pageId, serializer);
           sse_encode_String(format, serializer);
           sse_encode_i_32(quality, serializer);
+          sse_encode_opt_box_autoadd_bool(paper, serializer);
+          sse_encode_opt_box_autoadd_bool(bleed, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -941,7 +949,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateExportExportPageConstMeta,
-        argValues: [bookId, pageId, format, quality],
+        argValues: [bookId, pageId, format, quality, paper, bleed],
         apiImpl: this,
       ),
     );
@@ -949,7 +957,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateExportExportPageConstMeta => const TaskConstMeta(
     debugName: "export_page",
-    argNames: ["bookId", "pageId", "format", "quality"],
+    argNames: ["bookId", "pageId", "format", "quality", "paper", "bleed"],
   );
 
   @override
@@ -959,6 +967,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String format,
     required int quality,
     required String relPath,
+    bool? paper,
+    bool? bleed,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -969,6 +979,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(format, serializer);
           sse_encode_i_32(quality, serializer);
           sse_encode_String(relPath, serializer);
+          sse_encode_opt_box_autoadd_bool(paper, serializer);
+          sse_encode_opt_box_autoadd_bool(bleed, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -981,7 +993,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateExportExportSaveConstMeta,
-        argValues: [bookId, pageId, format, quality, relPath],
+        argValues: [bookId, pageId, format, quality, relPath, paper, bleed],
         apiImpl: this,
       ),
     );
@@ -989,7 +1001,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateExportExportSaveConstMeta => const TaskConstMeta(
     debugName: "export_save",
-    argNames: ["bookId", "pageId", "format", "quality", "relPath"],
+    argNames: [
+      "bookId",
+      "pageId",
+      "format",
+      "quality",
+      "relPath",
+      "paper",
+      "bleed",
+    ],
   );
 
   @override

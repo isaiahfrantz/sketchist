@@ -629,6 +629,8 @@ fn wire__crate__export__export_page_impl(
             let api_page_id = <String>::sse_decode(&mut deserializer);
             let api_format = <String>::sse_decode(&mut deserializer);
             let api_quality = <i32>::sse_decode(&mut deserializer);
+            let api_paper = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_bleed = <Option<bool>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
@@ -637,6 +639,8 @@ fn wire__crate__export__export_page_impl(
                         api_page_id,
                         api_format,
                         api_quality,
+                        api_paper,
+                        api_bleed,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())
@@ -671,6 +675,8 @@ fn wire__crate__export__export_save_impl(
             let api_format = <String>::sse_decode(&mut deserializer);
             let api_quality = <i32>::sse_decode(&mut deserializer);
             let api_rel_path = <String>::sse_decode(&mut deserializer);
+            let api_paper = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_bleed = <Option<bool>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
@@ -680,6 +686,8 @@ fn wire__crate__export__export_save_impl(
                         api_format,
                         api_quality,
                         api_rel_path,
+                        api_paper,
+                        api_bleed,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())

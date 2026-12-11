@@ -20,11 +20,13 @@ class ExportFile {
 /// Injectable export surface (Ffi in prod, fake in widget tests).
 abstract class ExportBackend {
   Future<ExportFile> export(
-      String bookId, String pageId, String format, int quality);
+      String bookId, String pageId, String format, int quality,
+      {bool paper = false, bool bleed = false});
 
   /// Encode + store the export inside the library at `relPath`.
   Future<String> save(
-      String bookId, String pageId, String format, int quality, String relPath);
+      String bookId, String pageId, String format, int quality, String relPath,
+      {bool paper = false, bool bleed = false});
 }
 
 class FfiExportBackend implements ExportBackend {
@@ -35,13 +37,17 @@ class FfiExportBackend implements ExportBackend {
     String bookId,
     String pageId,
     String format,
-    int quality,
-  ) async {
+    int quality, {
+    bool paper = false,
+    bool bleed = false,
+  }) async {
     final r = await ffi.exportPage(
       bookId: bookId,
       pageId: pageId,
       format: format,
       quality: quality,
+      paper: paper,
+      bleed: bleed,
     );
     return ExportFile(filename: r.filename, mime: r.mime, bytes: r.bytes);
   }
@@ -52,14 +58,18 @@ class FfiExportBackend implements ExportBackend {
     String pageId,
     String format,
     int quality,
-    String relPath,
-  ) =>
+    String relPath, {
+    bool paper = false,
+    bool bleed = false,
+  }) =>
       ffi.exportSave(
         bookId: bookId,
         pageId: pageId,
         format: format,
         quality: quality,
         relPath: relPath,
+        paper: paper,
+        bleed: bleed,
       );
 }
 

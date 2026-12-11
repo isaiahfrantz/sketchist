@@ -1841,6 +1841,8 @@ class _ExportDialog extends StatefulWidget {
 
 class _ExportDialogState extends State<_ExportDialog> {
   String _format = 'png';
+  bool _paper = true;
+  bool _bleed = false;
   double _quality = 92;
   String _dest = 'local';
   List<ProviderRow> _rows = const [];
@@ -1865,7 +1867,8 @@ class _ExportDialogState extends State<_ExportDialog> {
       // additionally sync that provider and surface its errors.
       final rel = 'exports/${widget.book.id}-${widget.pageId}.$_ext';
       await widget.exportBackend.save(
-          widget.book.id, widget.pageId, _format, _quality.round(), rel);
+          widget.book.id, widget.pageId, _format, _quality.round(), rel,
+          paper: _paper, bleed: _bleed);
       if (_dest == 'local') {
         if (!mounted) return;
         setState(() => _report = 'Saved to library: $rel');
@@ -1887,7 +1890,8 @@ class _ExportDialogState extends State<_ExportDialog> {
     setState(() => _busy = true);
     try {
       final f = await widget.exportBackend.export(
-          widget.book.id, widget.pageId, _format, _quality.round());
+          widget.book.id, widget.pageId, _format, _quality.round(),
+          paper: _paper, bleed: _bleed);
       final path = await writeTempExport(f);
       await widget.shareBackend.share(
           path, f.mime, 'GutterPen export: ${widget.book.title}');
@@ -1907,10 +1911,11 @@ class _ExportDialogState extends State<_ExportDialog> {
       title: const Text('Export page'),
       content: SizedBox(
         width: 380,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
             for (final f in const ['png', 'svg', 'pdf'])
               RadioListTile<String>(
                 value: f,
@@ -1919,6 +1924,18 @@ class _ExportDialogState extends State<_ExportDialog> {
                 dense: true,
                 onChanged: (v) => setState(() => _format = v ?? _format),
               ),
+            CheckboxListTile(
+              value: _paper,
+              dense: true,
+              title: const Text('Paper background'),
+              onChanged: (v) => setState(() => _paper = v ?? _paper),
+            ),
+            CheckboxListTile(
+              value: _bleed,
+              dense: true,
+              title: const Text('Bleed margin (3 mm print)'),
+              onChanged: (v) => setState(() => _bleed = v ?? _bleed),
+            ),
             Row(
               children: [
                 const Text('Quality'),
@@ -1973,7 +1990,8 @@ class _ExportDialogState extends State<_ExportDialog> {
                 padding: const EdgeInsets.only(top: 8),
                 child: Text(_report),
               ),
-          ],
+            ],
+          ),
         ),
       ),
       actions: [

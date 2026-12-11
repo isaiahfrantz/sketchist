@@ -378,3 +378,161 @@ mod tests {
         assert!(min < 128, "thin line must survive box filtering, min={min}");
     }
 }
+/// Bleed margin in px at ~300 DPI print = 3 mm (Wikipedia "Bleed (printing)":
+/// standard bleed 1/8 in, metric range 2-5 mm).
+pub const BLEED_PX: u32 = 36;
+
+/// Paper tone for the background layer (comic paper white, not pure #FFF).
+pub const PAPER_RGB: [u8; 3] = [250, 248, 242];
+
+/// Straight-alpha over: `src` on top of `dst` (both RGBA, dst opaque or clear).
+fn blend_px(dst: &mut [u8], src: &[u8]) {
+    let a = src[3] as f64 / 255.0;
+    if a <= 0.0 {
+        return;
+    }
+    if a >= 1.0 {
+        dst[..3].copy_from_slice(&src[..3]);
+        dst[3] = 255;
+        return;
+    }
+    for i in 0..3 {
+        dst[i] = (src[i] as f64 * a + dst[i] as f64 * (1.0 - a)).round() as u8;
+    }
+    let da = dst[3] as f64 / 255.0;
+    dst[3] = ((a + da * (1.0 - a)) * 255.0).round().min(255.0) as u8;
+}
+
+/// Stamp a 2px-wide closed or open polyline (flat [x,y,...], page space).
+fn stamp_polyline(
+    out: &mut [u8],
+    ow: u32,
+    oh: u32,
+    pts: &[f64],
+    rgb: [u8; 3],
+    closed: bool,
+) {
+    let verts: Vec<(f64, f64)> = pts
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|p| (p[0], p[1]))
+        .collect();
+    if verts.len() < 2 {
+        return;
+    }
+    let segs = verts.len();
+    let last = if closed { segs } else { segs - 1 };
+    for s in 0..last {
+        let a = verts[s];
+        let b = verts[(s + 1) % segs];
+        let dx = b.0 - a.0;
+        let dy = b.1 - a.1;
+        let len = (dx * dx + dy * dy).sqrt();
+        let steps = (len * 2.0).ceil().max(1.0) as usize;
+        for i in 0..=steps {
+            let t = i as f64 / steps as f64;
+            let x = (a.0 + dx * t).round() as i64;
+            let y = (a.1 + dy * t).round() as i64;
+            for ox in -1..=0 {
+                for oy in -1..=0 {
+                    let px = x + ox;
+                    let py = y + oy;
+                    if px < 0 || py < 0 || px >= ow as i64 || py >= oh as i64 {
+                        continue;
+                    }
+                    let d = (((py as u32) * ow + (px as u32)) * 4) as usize;
+                    out[d] = rgb[0];
+                    out[d + 1] = rgb[1];
+                    out[d + 2] = rgb[2];
+                    out[d + 3] = 255;
+                }
+            }
+        }
+    }
+}
+
+/// Print-ready composite: optional bleed margin + paper background + page
+/// raster + cell-border polylines (flat [x,y,...] per closed stroke).
+/// Returns straight-alpha RGBA of `(w + 2b) x (h + 2b)`, `b = BLEED_PX` when
+/// `bleed`. This is the export compositor v1 (cell-canvas rasters come later).
+pub fn compose_composite(
+    page: &[u8],
+    w: u32,
+    h: u32,
+    polylines: &[Vec<f64>],
+    border_rgb: [u8; 3],
+    paper: bool,
+    bleed: bool,
+) -> Vec<u8> {
+    let b = if bleed { BLEED_PX } else { 0 };
+    let ow = w + 2 * b;
+    let oh = h + 2 * b;
+    let mut out = vec![0u8; (ow as usize) * (oh as usize) * 4];
+    if paper {
+        for px in out.as_chunks_mut::<4>().0 {
+            px[0] = PAPER_RGB[0];
+            px[1] = PAPER_RGB[1];
+            px[2] = PAPER_RGB[2];
+            px[3] = 255;
+        }
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let s = ((y * w + x) * 4) as usize;
+            let d = (((y + b) * ow + (x + b)) * 4) as usize;
+            blend_px(&mut out[d..d + 4], &page[s..s + 4]);
+        }
+    }
+    for pl in polylines {
+        stamp_polyline(&mut out, ow, oh, pl, border_rgb, true);
+    }
+    out
+}
+
+#[cfg(test)]
+mod composite_tests {
+    use super::*;
+
+    #[test]
+    fn composite_bleed_grows_canvas_and_fills_margin() {
+        let w = 64u32;
+        let h = 32u32;
+        let page = vec![0u8; (w * h * 4) as usize]; // fully transparent raster
+        let out = compose_composite(&page, w, h, &[], [0, 0, 0], true, true);
+        assert_eq!(out.len() as u32, (w + 2 * BLEED_PX) * (h + 2 * BLEED_PX) * 4);
+        // margin pixel is paper, opaque
+        assert_eq!(&out[0..4], &[PAPER_RGB[0], PAPER_RGB[1], PAPER_RGB[2], 255]);
+    }
+
+    #[test]
+    fn composite_without_bleed_keeps_page_size() {
+        let w = 8u32;
+        let h = 8u32;
+        let page = vec![0u8; (w * h * 4) as usize];
+        let out = compose_composite(&page, w, h, &[], [0, 0, 0], false, false);
+        assert_eq!(out.len(), (w * h * 4) as usize);
+        assert!(out.as_chunks::<4>().0.iter().all(|p| p[3] == 0), "clear stays clear");
+    }
+
+    #[test]
+    fn composite_blits_raster_and_stamps_borders() {
+        let w = 16u32;
+        let h = 16u32;
+        let mut page = vec![0u8; (w * h * 4) as usize];
+        // opaque red pixel at (4, 4)
+        let s = ((4 * w + 4) * 4) as usize;
+        page[s] = 255;
+        page[s + 3] = 255;
+        let border = vec![0.0, 0.0, 15.0, 0.0, 15.0, 15.0, 0.0, 15.0];
+        let out = compose_composite(&page, w, h, &[border], [16, 16, 20], false, false);
+        let at = |x: u32, y: u32| {
+            let d = ((y * w + x) * 4) as usize;
+            (out[d], out[d + 1], out[d + 2], out[d + 3])
+        };
+        assert_eq!(at(4, 4), (255, 0, 0, 255), "raster blits through");
+        assert_eq!(at(0, 0), (16, 16, 20, 255), "border corner stamped");
+        assert_eq!(at(8, 0), (16, 16, 20, 255), "border edge stamped");
+        assert_eq!(at(8, 8), (0, 0, 0, 0), "interior untouched");
+    }
+}
