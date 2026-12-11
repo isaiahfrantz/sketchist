@@ -498,12 +498,6 @@ class _PageEditorState extends State<PageEditor> {
   static const double pageW = 1600;
   static const double pageH = 2200;
   static const int tileSize = 256;
-  static const List<Color> _inkColors = <Color>[
-    Color(0xFF101014),
-    Color(0xFFD32F2F),
-    Color(0xFF1976D2),
-    Color(0xFFFFFFFF),
-  ];
 
   @override
   void initState() {
@@ -756,6 +750,16 @@ class _PageEditorState extends State<PageEditor> {
     final dirty = await widget.backend.redo(s);
     if (dirty.isNotEmpty) await tiles.uploadDirty(dirty, tileSize);
     await _refreshHistory();
+  }
+
+  /// Full ink palette (slice G): swatch grid + HSV custom picker, GIMP
+  /// Colors-dialog / Inkscape fill-dialog convention.
+  Future<void> _openInkPalette() async {
+    final c = await showDialog<Color>(
+      context: context,
+      builder: (context) => _InkPaletteDialog(initial: _color),
+    );
+    if (c != null && mounted) setState(() => _color = c);
   }
 
   Future<void> _boot() async {
@@ -1534,36 +1538,32 @@ class _PageEditorState extends State<PageEditor> {
                 ),
               ),
             ),
-            for (final c in _inkColors)
-              Semantics(
-                button: true,
-                selected: _color == c,
-                label: 'Ink color ${colorName(c)}',
-                // UX-R3-02: >= 44dp hit box per DESIGN §6.26
-                child: InkWell(
-                  onTap: () => setState(() => _color = c),
-                  child: SizedBox(
-                    width: 44,
-                    height: 44,
-                    child: Center(
-                      child: Container(
-                        width: 22,
-                        height: 22,
-                        decoration: BoxDecoration(
-                          color: c,
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: _color == c
-                                ? Theme.of(context).colorScheme.primary
-                                : Colors.white24,
-                            width: 2,
-                          ),
+            // Current ink chip: opens the full palette dialog (GIMP/Inkscape
+            // convention: swatch grid + HSV custom picker).
+            Tooltip(
+              message: 'Ink: ${colorName(_color)}',
+              child: InkWell(
+                onTap: _openInkPalette,
+                child: SizedBox(
+                  width: 44,
+                  height: 44,
+                  child: Center(
+                    child: Container(
+                      width: 26,
+                      height: 26,
+                      decoration: BoxDecoration(
+                        color: _color,
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: Theme.of(context).colorScheme.primary,
+                          width: 2,
                         ),
                       ),
                     ),
                   ),
                 ),
               ),
+            ),
             SizedBox(
               width: 110,
               child: Slider(
@@ -2523,6 +2523,165 @@ String formatUpdatedAt(String raw) {
 }
 
 /// UX-R3-02: screen-reader-friendly ink names for the swatch Semantics.
+/// Ink palette dialog: named swatch grid + HSV custom picker (GIMP Colors /
+/// Inkscape fill-dialog convention). Pops the chosen [Color] or null.
+class _InkPaletteDialog extends StatefulWidget {
+  const _InkPaletteDialog({required this.initial});
+
+  final Color initial;
+
+  @override
+  State<_InkPaletteDialog> createState() => _InkPaletteDialogState();
+}
+
+class _InkPaletteDialogState extends State<_InkPaletteDialog> {
+  late HSVColor _hsv = HSVColor.fromColor(widget.initial);
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Ink palette'),
+      content: SizedBox(
+        width: 380,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final (name, c) in kInkSwatches)
+                    Tooltip(
+                      message: 'Swatch: $name',
+                      child: InkWell(
+                        onTap: () => Navigator.pop(context, c),
+                        child: SizedBox(
+                          width: 44,
+                          height: 44,
+                          child: Center(
+                            child: Container(
+                              width: 30,
+                              height: 30,
+                              decoration: BoxDecoration(
+                                color: c,
+                                shape: BoxShape.circle,
+                                border: Border.all(color: Colors.black26),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const Divider(height: 24),
+              Text(
+                'Custom (HSV)',
+                style: Theme.of(context).textTheme.labelLarge,
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Container(
+                    width: 32,
+                    height: 32,
+                    decoration: BoxDecoration(
+                      color: _hsv.toColor(),
+                      shape: BoxShape.circle,
+                      border: Border.all(color: Colors.black26),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Slider(
+                      min: 0,
+                      max: 360,
+                      value: _hsv.hue,
+                      label: 'H',
+                      onChanged: (v) =>
+                          setState(() => _hsv = _hsv.withHue(v)),
+                    ),
+                  ),
+                ],
+              ),
+              Row(
+                children: [
+                  const SizedBox(width: 44, child: Text('Sat')),
+                  Expanded(
+                    child: Slider(
+                      min: 0,
+                      max: 1,
+                      value: _hsv.saturation,
+                      label: 'S',
+                      onChanged: (v) => setState(
+                          () => _hsv = _hsv.withSaturation(v)),
+                    ),
+                  ),
+                ],
+              ),
+              Row(
+                children: [
+                  const SizedBox(width: 44, child: Text('Val')),
+                  Expanded(
+                    child: Slider(
+                      min: 0,
+                      max: 1,
+                      value: _hsv.value,
+                      label: 'V',
+                      onChanged: (v) =>
+                          setState(() => _hsv = _hsv.withValue(v)),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _hsv.toColor()),
+          child: const Text('Use color'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Named comic-ink swatches for the palette dialog (slice G).
+const List<(String, Color)> kInkSwatches = <(String, Color)>[
+  ('black', Color(0xFF101014)),
+  ('white', Color(0xFFFFFFFF)),
+  ('red', Color(0xFFD32F2F)),
+  ('orange', Color(0xFFF57C00)),
+  ('yellow', Color(0xFFFBC02D)),
+  ('green', Color(0xFF388E3C)),
+  ('teal', Color(0xFF00796B)),
+  ('cyan', Color(0xFF00ACC1)),
+  ('blue', Color(0xFF1976D2)),
+  ('indigo', Color(0xFF303F9F)),
+  ('purple', Color(0xFF7B1FA2)),
+  ('magenta', Color(0xFFC2185B)),
+  ('pink', Color(0xFFF06292)),
+  ('brown', Color(0xFF6D4C41)),
+  ('sepia', Color(0xFF8D6E63)),
+  ('olive', Color(0xFF827717)),
+  ('navy', Color(0xFF0D47A1)),
+  ('maroon', Color(0xFF880E4F)),
+  ('slate', Color(0xFF607D8B)),
+  ('gray dark', Color(0xFF424242)),
+  ('gray mid', Color(0xFF757575)),
+  ('gray light', Color(0xFFBDBDBD)),
+  ('paper gray', Color(0xFFE0E0E0)),
+  ('skin', Color(0xFFE8B88A)),
+];
+
 String colorName(Color c) {
   int hex(Color x) =>
       ((x.r * 255).round() << 16) |

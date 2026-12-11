@@ -554,6 +554,33 @@ void main() {
     expect(backend.begunTools, ['core.eraser']);
   });
 
+  testWidgets('ink palette dialog sets the ink', (tester) async {
+    final lib = FakeLibraryBackend(isConfigured: true);
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Ink: black'));
+    await tester.pumpAndSettle();
+    expect(find.text('Ink palette'), findsOneWidget);
+    await tester.tap(find.byTooltip('Swatch: red'));
+    await tester.pumpAndSettle();
+    expect(find.text('Ink palette'), findsNothing);
+    expect(find.byTooltip('Ink: red'), findsOneWidget);
+  });
+
   testWidgets('fill tool floods through the raster backend', (tester) async {
     final backend = FakeRasterBackend();
     final lib = FakeLibraryBackend(isConfigured: true);
