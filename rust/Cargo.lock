@@ -500,6 +500,12 @@ version = "0.1.0"
 [[package]]
 name = "gpen-export"
 version = "0.1.0"
+dependencies = [
+ "flate2",
+ "gpen-core",
+ "gpen-format",
+ "png",
+]
 
 [[package]]
 name = "gpen-ffi"
@@ -507,6 +513,7 @@ version = "0.1.0"
 dependencies = [
  "flutter_rust_bridge",
  "gpen-core",
+ "gpen-export",
  "gpen-format",
  "gpen-storage",
  "serde_json",

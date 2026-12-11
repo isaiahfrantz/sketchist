@@ -2,6 +2,7 @@ import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gutterpen/bridge/library.dart';
+import 'package:gutterpen/export.dart';
 import 'package:gutterpen/home.dart';
 import 'package:gutterpen/library.dart';
 import 'package:gutterpen/providers.dart';
@@ -183,6 +184,43 @@ class FakeLibraryBackend implements LibraryBackend {
   }
 }
 
+
+class FakeExportBackend implements ExportBackend {
+  final List<String> calls = [];
+  final List<String> saved = [];
+
+  @override
+  Future<ExportFile> export(
+      String bookId, String pageId, String format, int quality) async {
+    calls.add('$format@$quality');
+    return ExportFile(
+      filename: '$bookId-$pageId.$format',
+      mime: 'application/octet-stream',
+      bytes: const [1, 2, 3],
+    );
+  }
+
+  @override
+  Future<String> save(
+    String bookId,
+    String pageId,
+    String format,
+    int quality,
+    String relPath,
+  ) async {
+    saved.add(relPath);
+    return relPath;
+  }
+}
+
+class FakeShareBackend implements ShareBackend {
+  final List<String> shared = [];
+
+  @override
+  Future<void> share(String path, String mime, String subject) async =>
+      shared.add(path);
+}
+
 void main() {
   testWidgets('first run asks to configure storage, then shows the shelf',
       (tester) async {
@@ -322,5 +360,87 @@ void main() {
     await tester.tap(find.text('Save & activate'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Saved and activated: webdav'), findsWidgets);
+  });
+
+  testWidgets('export dialog saves locally and emails via share sheet',
+      (tester) async {
+    final lib = FakeLibraryBackend(isConfigured: true);
+    final exp = FakeExportBackend();
+    final share = FakeShareBackend();
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          exportBackend: exp,
+          shareBackend: share,
+          providers: FakeProvidersBackend(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Export'));
+    await tester.pumpAndSettle();
+    expect(find.text('Export page'), findsOneWidget);
+    await tester.tap(find.text('PDF'));
+    await tester.pumpAndSettle();
+    // temp-file writes are real IO: they need runAsync under fake async
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Save export'));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Saved to'), findsOneWidget);
+    expect(exp.calls, ['pdf@92']);
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Email'));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    await tester.pumpAndSettle();
+    expect(share.shared, isNotEmpty);
+  });
+
+  testWidgets('export dialog stores into library when destination is remote',
+      (tester) async {
+    final lib = FakeLibraryBackend(isConfigured: true);
+    final exp = FakeExportBackend();
+    final prov = FakeProvidersBackend();
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          exportBackend: exp,
+          shareBackend: FakeShareBackend(),
+          providers: prov,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Export'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(DropdownButtonFormField<String>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('WebDAV').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save export'));
+    await tester.pumpAndSettle();
+    expect(exp.saved, ['exports/b1-p1.png']);
+    expect(prov.syncCalls, 1);
+    expect(find.textContaining('synced to webdav'), findsOneWidget);
   });
 }

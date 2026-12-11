@@ -11,6 +11,7 @@ import 'cells.dart';
 import 'dart:async';
 import 'dart:convert';
 
+import 'export.dart';
 import 'frb_generated.dart';
 import 'lib.dart';
 import 'library.dart';
@@ -104,6 +105,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   DirtyTile dco_decode_dirty_tile(dynamic raw);
+
+  @protected
+  ExportFileDto dco_decode_export_file_dto(dynamic raw);
 
   @protected
   double dco_decode_f_64(dynamic raw);
@@ -344,6 +348,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   DirtyTile sse_decode_dirty_tile(SseDeserializer deserializer);
+
+  @protected
+  ExportFileDto sse_decode_export_file_dto(SseDeserializer deserializer);
 
   @protected
   double sse_decode_f_64(SseDeserializer deserializer);
@@ -618,6 +625,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_dirty_tile(DirtyTile self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_export_file_dto(ExportFileDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_f_64(double self, SseSerializer serializer);

@@ -8,6 +8,7 @@ import 'bridge/library.dart';
 import 'bridge/stroke.dart';
 import 'library.dart';
 import 'providers.dart';
+import 'export.dart';
 import 'raster.dart';
 import 'raster_pane.dart';
 import 'viewport.dart';
@@ -260,7 +261,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
             tooltip: 'Storage providers',
             onPressed: () => showDialog<void>(
               context: context,
-              builder: (_) => _StorageDialog(providers: widget.providers),
+              builder: (_) => StorageDialog(providers: widget.providers),
             ),
           ),
         ],
@@ -316,12 +317,18 @@ class EditorShell extends StatelessWidget {
     this.initialPage,
     this.backend = const FfiRasterBackend(),
     this.library = const FfiLibraryBackend(),
+    this.exportBackend = const FfiExportBackend(),
+    this.shareBackend = const PlatformShareBackend(),
+    this.providers = const FfiProvidersBackend(),
   });
 
   final BookMetaDto book;
   final String? initialPage;
   final RasterBackend backend;
   final LibraryBackend library;
+  final ExportBackend exportBackend;
+  final ShareBackend shareBackend;
+  final ProvidersBackend providers;
 
   @override
   Widget build(BuildContext context) {
@@ -332,6 +339,9 @@ class EditorShell extends StatelessWidget {
         initialPage: initialPage,
         backend: backend,
         library: library,
+        exportBackend: exportBackend,
+        shareBackend: shareBackend,
+        providers: providers,
       ),
     );
   }
@@ -348,12 +358,18 @@ class PageEditor extends StatefulWidget {
     this.initialPage,
     this.backend = const FfiRasterBackend(),
     this.library = const FfiLibraryBackend(),
+    this.exportBackend = const FfiExportBackend(),
+    this.shareBackend = const PlatformShareBackend(),
+    this.providers = const FfiProvidersBackend(),
   });
 
   final BookMetaDto book;
   final String? initialPage;
   final RasterBackend backend;
   final LibraryBackend library;
+  final ExportBackend exportBackend;
+  final ShareBackend shareBackend;
+  final ProvidersBackend providers;
 
   @override
   State<PageEditor> createState() => _PageEditorState();
@@ -727,6 +743,22 @@ class _PageEditorState extends State<PageEditor> {
               label: const Text('Add cell'),
               onPressed: _pageId == null ? null : _addCell,
             ),
+            FilledButton.tonalIcon(
+              icon: const Icon(Icons.file_download_outlined),
+              label: const Text('Export'),
+              onPressed: _pageId == null
+                  ? null
+                  : () => showDialog<void>(
+                        context: context,
+                        builder: (_) => _ExportDialog(
+                          book: widget.book,
+                          pageId: _pageId!,
+                          exportBackend: widget.exportBackend,
+                          shareBackend: widget.shareBackend,
+                          providers: widget.providers,
+                        ),
+                      ),
+            ),
           ],
         ),
       ),
@@ -818,16 +850,16 @@ class _CellOverlayPainter extends CustomPainter {
 /// Storage provider picker: kind dropdown, per-kind fields, save+activate and
 /// sync-now with a plain-text report. iCloud shows its capability probe state
 /// instead of fields (native-shell only, AGENTS.md rule 5).
-class _StorageDialog extends StatefulWidget {
-  const _StorageDialog({required this.providers});
+class StorageDialog extends StatefulWidget {
+  const StorageDialog({super.key, required this.providers});
 
   final ProvidersBackend providers;
 
   @override
-  State<_StorageDialog> createState() => _StorageDialogState();
+  State<StorageDialog> createState() => _StorageDialogState();
 }
 
-class _StorageDialogState extends State<_StorageDialog> {
+class _StorageDialogState extends State<StorageDialog> {
   List<ProviderRow> _rows = const [];
   String _active = 'local';
   String _kind = 'local';
@@ -985,6 +1017,180 @@ class _StorageDialogState extends State<_StorageDialog> {
         FilledButton(
           onPressed: _busy ? null : _save,
           child: const Text('Save & activate'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Export dialog: PNG/SVG/PDF radios, quality slider, destination dropdown
+/// (local temp file or a storage provider, synced after storing) and email
+/// via the OS share sheet. Gear opens the provider settings dialog.
+class _ExportDialog extends StatefulWidget {
+  const _ExportDialog({
+    required this.book,
+    required this.pageId,
+    required this.exportBackend,
+    required this.shareBackend,
+    required this.providers,
+  });
+
+  final BookMetaDto book;
+  final String pageId;
+  final ExportBackend exportBackend;
+  final ShareBackend shareBackend;
+  final ProvidersBackend providers;
+
+  @override
+  State<_ExportDialog> createState() => _ExportDialogState();
+}
+
+class _ExportDialogState extends State<_ExportDialog> {
+  String _format = 'png';
+  double _quality = 92;
+  String _dest = 'local';
+  List<ProviderRow> _rows = const [];
+  String _report = '';
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.providers.list().then((rows) {
+      if (mounted) setState(() => _rows = rows);
+    });
+  }
+
+  String get _ext => _format;
+
+  Future<void> _save() async {
+    setState(() => _busy = true);
+    try {
+      if (_dest == 'local') {
+        final f = await widget.exportBackend.export(
+            widget.book.id, widget.pageId, _format, _quality.round());
+        final path = await writeTempExport(f);
+        if (!mounted) return;
+        setState(() => _report = 'Saved to $path');
+      } else {
+        final rel = 'exports/${widget.book.id}-${widget.pageId}.$_ext';
+        await widget.exportBackend.save(
+            widget.book.id, widget.pageId, _format, _quality.round(), rel);
+        await widget.providers.sync();
+        if (!mounted) return;
+        setState(() => _report = 'Stored in library and synced to $_dest');
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _report = 'Export failed: $e');
+    }
+    if (mounted) setState(() => _busy = false);
+  }
+
+  Future<void> _email() async {
+    setState(() => _busy = true);
+    try {
+      final f = await widget.exportBackend.export(
+          widget.book.id, widget.pageId, _format, _quality.round());
+      final path = await writeTempExport(f);
+      await widget.shareBackend.share(
+          path, f.mime, 'GutterPen export: ${widget.book.title}');
+      if (!mounted) return;
+      setState(() => _report = 'Handed to share sheet: $path');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _report = 'Email failed: $e');
+    }
+    if (mounted) setState(() => _busy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Export page'),
+      content: SizedBox(
+        width: 380,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final f in const ['png', 'svg', 'pdf'])
+              RadioListTile<String>(
+                value: f,
+                groupValue: _format,
+                title: Text(f.toUpperCase()),
+                dense: true,
+                onChanged: (v) => setState(() => _format = v ?? _format),
+              ),
+            Row(
+              children: [
+                const Text('Quality'),
+                Expanded(
+                  child: Slider(
+                    value: _quality,
+                    min: 10,
+                    max: 100,
+                    label: _quality.round().toString(),
+                    onChanged: (v) => setState(() => _quality = v),
+                  ),
+                ),
+                Text('${_quality.round()}%'),
+              ],
+            ),
+            Row(
+              children: [
+                Expanded(
+                  child: DropdownButtonFormField<String>(
+                    value: _rows.any((r) => r.kind == _dest) || _dest == 'local'
+                        ? _dest
+                        : 'local',
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Destination'),
+                    items: [
+                      const DropdownMenuItem(
+                          value: 'local', child: Text('Local file')),
+                      for (final r in _rows)
+                        if (r.kind != 'local')
+                          DropdownMenuItem(
+                            value: r.kind,
+                            child: Text(
+                              '${r.label}${r.available ? '' : ' [unavailable]'}',
+                            ),
+                          ),
+                    ],
+                    onChanged: (v) => setState(() => _dest = v ?? 'local'),
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.settings),
+                  tooltip: 'Storage providers',
+                  onPressed: () => showDialog<void>(
+                    context: context,
+                    builder: (_) => StorageDialog(providers: widget.providers),
+                  ),
+                ),
+              ],
+            ),
+            if (_report.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(_report),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.of(context).pop(),
+          child: const Text('Close'),
+        ),
+        OutlinedButton(
+          onPressed: _busy ? null : _email,
+          child: const Text('Email'),
+        ),
+        FilledButton(
+          onPressed: _busy ? null : _save,
+          child: const Text('Save export'),
         ),
       ],
     );
