@@ -7,7 +7,7 @@
 use flutter_rust_bridge::frb;
 
 use gpen_core::cells::linestyles::border_polylines;
-use gpen_core::cells::types::{default_border, CellShape, CellShapeKind, Pt};
+use gpen_core::cells::types::default_border;
 use gpen_core::raster::{PageSize, TileGrid};
 use gpen_export::{compose_composite, compose_page, encode_pdf, encode_png, encode_svg};
 use gpen_storage::{page_doc_id, persistence::PagePersistence, PageStore};
@@ -50,34 +50,9 @@ fn cell_polylines(store: &mut dyn PageStore, book_id: &str, page_id: &str) -> Ve
     };
     for cell in &page.cells {
         let Some(shape) = cell.get("shape") else { continue };
-        let kind = match shape.get("kind").and_then(|v| v.as_str()).unwrap_or("rect") {
-            "ellipse" => CellShapeKind::Ellipse,
-            "polygon" => CellShapeKind::Polygon,
-            "freehand" => CellShapeKind::Freehand,
-            _ => CellShapeKind::Rect,
-        };
-        let pts: Vec<Pt> = if let Some(flat) = shape.get("points").and_then(|v| v.as_array()) {
-            let nums: Vec<f64> = flat.iter().filter_map(|v| v.as_f64()).collect();
-            nums.as_chunks::<2>()
-                .0
-                .iter()
-                .map(|p| Pt { x: p[0], y: p[1] })
-                .collect()
-        } else if let (Some(x), Some(y), Some(w), Some(h)) = (
-            shape.get("x").and_then(|v| v.as_f64()),
-            shape.get("y").and_then(|v| v.as_f64()),
-            shape.get("w").and_then(|v| v.as_f64()),
-            shape.get("h").and_then(|v| v.as_f64()),
-        ) {
-            // legacy {x,y,w,h} rect -> two diagonal corners
-            vec![Pt { x, y }, Pt { x: x + w, y: y + h }]
-        } else {
+        let Some(shape_t) = crate::cells::parse_cell_shape(shape) else {
             continue;
         };
-        if pts.len() < 2 {
-            continue;
-        }
-        let shape_t = CellShape { kind, points: pts };
         for pl in border_polylines(&shape_t, &default_border(), 7) {
             let mut flat = Vec::with_capacity(pl.len() * 2);
             for p in pl {

@@ -483,6 +483,16 @@ fn dirty_from(images: &[(String, Vec<u8>)]) -> Vec<DirtyTile> {
         .collect()
 }
 
+/// `TileImages` (HashMap) → stable-ordered `DirtyTile` list for upload.
+pub(crate) fn dirty_from_images(images: &gpen_core::raster::TileImages) -> Vec<DirtyTile> {
+    let mut v: Vec<(String, Vec<u8>)> = images
+        .iter()
+        .map(|(k, d)| (k.clone(), d.clone()))
+        .collect();
+    v.sort_by(|a, b| a.0.cmp(&b.0));
+    dirty_from(&v)
+}
+
 fn apply_step(surface: u32, images: &[(String, Vec<u8>)]) -> Vec<DirtyTile> {
     let owned: gpen_core::raster::TileImages = images.iter().cloned().collect();
     crate::surface::with_grid(surface, |grid| {

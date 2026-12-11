@@ -414,6 +414,62 @@ impl TileGrid {
         out
     }
 
+    /// Clear RGBA where `allow` (row-major, `aw` wide) is 0 inside `bounds`
+    /// (x, y, w, h in page px) — the gutter clip (slice I): ink may live in
+    /// cells (and outside the content box) but never in the gaps between
+    /// cells. Returns the changed tile keys ("tx,ty").
+    pub fn clip_inside(
+        &mut self,
+        allow: &[u8],
+        aw: usize,
+        bounds: (i32, i32, i32, i32),
+    ) -> Vec<String> {
+        let (bx, by, bw, bh) = bounds;
+        let ts = self.tile_size as i32;
+        let tsu = self.tile_size as usize;
+        let pw = self.size.width as i32;
+        let ph = self.size.height as i32;
+        let mut keys = Vec::new();
+        for ty in 0..self.rows {
+            let y0 = ty as i32 * ts;
+            let y1 = (y0 + ts).min(ph);
+            if y1 <= by || y0 >= by + bh {
+                continue;
+            }
+            for tx in 0..self.cols {
+                let x0 = tx as i32 * ts;
+                let x1 = (x0 + ts).min(pw);
+                if x1 <= bx || x0 >= bx + bw {
+                    continue;
+                }
+                let tile = self.get_tile_mut(tx, ty);
+                let mut changed = false;
+                for y in y0.max(by)..y1.min(by + bh) {
+                    for x in x0.max(bx)..x1.min(bx + bw) {
+                        let ai = ((y - by) as usize) * aw + ((x - bx) as usize);
+                        if ai < allow.len() && allow[ai] == 0 {
+                            let d = (((y - y0) as usize) * tsu + (x - x0) as usize) * 4;
+                            if d + 3 < tile.len() {
+                                tile[d] = 0;
+                                tile[d + 1] = 0;
+                                tile[d + 2] = 0;
+                                tile[d + 3] = 0;
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+                if changed {
+                    let i = self.idx(tx, ty);
+                    self.mark_dirty(i);
+                    self.save_pending.insert(i);
+                    keys.push(format!("{tx},{ty}"));
+                }
+            }
+        }
+        keys
+    }
+
     pub fn restore_tiles(&mut self, snap: &TileImages) -> Vec<String> {
         let mut keys = Vec::new();
         for (k, data) in snap {

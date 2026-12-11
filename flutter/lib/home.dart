@@ -752,6 +752,21 @@ class _PageEditorState extends State<PageEditor> {
     await _refreshHistory();
   }
 
+  /// Gutter clip (slice I): ink inside the content box but outside every
+  /// cell is cleared in the surface; run after strokes and cell changes.
+  Future<void> _clipGutters() async {
+    final s = _surface;
+    final pid = _pageId;
+    if (s == null || pid == null) return;
+    try {
+      final dirty =
+          await cellsClipPage(bookId: widget.book.id, pageId: pid, surface: s);
+      if (dirty.isNotEmpty) await tiles.uploadDirty(dirty, tileSize);
+    } catch (_) {
+      // native lib absent (widget tests): clipping is a no-op there
+    }
+  }
+
   Future<void> _redo() async {
     final s = _surface;
     if (s == null) return;
@@ -914,6 +929,7 @@ class _PageEditorState extends State<PageEditor> {
       _cellBorders = borders;
     });
     await _refreshHistory();
+    await _clipGutters();
   }
 
   /// Cell JSON -> border polylines over FFI. Shape schema (unified with
@@ -1062,6 +1078,7 @@ class _PageEditorState extends State<PageEditor> {
       _cellJson = cellJson;
       _cellBorders = borders;
     });
+    await _clipGutters();
   }
 
   Future<void> _addCell() async {
@@ -1355,8 +1372,12 @@ class _PageEditorState extends State<PageEditor> {
                               _drawing = false;
                               final c = _ctrl;
                               if (c != null) {
-                                // undo depth refreshes once the stroke closed
-                                c.end().then((_) => _refreshHistory());
+                                // undo depth refreshes once the stroke closed,
+                                // then the gutter clip trims stray ink
+                                c.end().then((_) async {
+                                  await _refreshHistory();
+                                  await _clipGutters();
+                                });
                               }
                             }
                           },

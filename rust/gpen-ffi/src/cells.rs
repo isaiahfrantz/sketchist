@@ -277,6 +277,96 @@ fn shape_kind_of(name: &str) -> Option<CellShapeKind> {
     }
 }
 
+/// Gutter clip (slice I): clear ink inside the content box that falls
+/// outside every cell shape on the page ("the gaps between cells clip the
+/// art"); returns the changed tiles for upload.
+#[frb]
+pub fn cells_clip_page(
+    book_id: String,
+    page_id: String,
+    surface: u32,
+) -> Vec<crate::stroke::DirtyTile> {
+    if !gpen_storage::valid_id(&book_id) || !gpen_storage::valid_id(&page_id) {
+        return Vec::new();
+    }
+    let shapes: Vec<CellShape> = crate::library::library(|l| {
+        let Some(file) = l.load_book(&book_id) else {
+            return Vec::new();
+        };
+        let Some(page) = file.pages.get(&page_id) else {
+            return Vec::new();
+        };
+        page.cells
+            .iter()
+            .filter_map(|c| c.get("shape").and_then(parse_cell_shape))
+            .collect()
+    });
+    if shapes.is_empty() {
+        return Vec::new();
+    }
+    let w = CELL_PAGE_W as usize;
+    let h = CELL_PAGE_H as usize;
+    // Union mask of all cell shapes (alpha accumulates; edge_tol 0 = solid).
+    let mut rgba = vec![0u8; w * h * 4];
+    for shape in &shapes {
+        cg::rasterize_shape_to_buffer(shape, &mut rgba, w, h, None, 0.0);
+    }
+    let content = cg::page_content_bounds(CELL_PAGE_W, CELL_PAGE_H, 0.04);
+    let bx = content.x.floor() as i32;
+    let by = content.y.floor() as i32;
+    let bw = content.w.ceil() as i32;
+    let bh = content.h.ceil() as i32;
+    // keep = everything outside the box; inside the box only where a cell is.
+    let mut allow = vec![1u8; (bw as usize) * (bh as usize)];
+    for y in 0..bh {
+        for x in 0..bw {
+            let px = (bx + x) as usize;
+            let py = (by + y) as usize;
+            if px >= w || py >= h {
+                continue;
+            }
+            if rgba[(py * w + px) * 4 + 3] == 0 {
+                allow[(y * bw + x) as usize] = 0;
+            }
+        }
+    }
+    crate::surface::with_grid(surface, |grid| {
+        let keys = grid.clip_inside(&allow, bw as usize, (bx, by, bw, bh));
+        let imgs = grid.snapshot_tiles(&keys);
+        crate::stroke::dirty_from_images(&imgs)
+    })
+    .unwrap_or_default()
+}
+
+/// Parse a stored cell `shape` JSON value into a core `CellShape`.
+/// Accepts the unified `{kind, points: [flat x,y,...]}` form and the legacy
+/// `{kind: "rect", x, y, w, h}` form (two diagonal corners).
+pub(crate) fn parse_cell_shape(v: &serde_json::Value) -> Option<CellShape> {
+    let kind = match v.get("kind").and_then(|k| k.as_str()).unwrap_or("rect") {
+        "ellipse" => CellShapeKind::Ellipse,
+        "polygon" => CellShapeKind::Polygon,
+        "freehand" => CellShapeKind::Freehand,
+        _ => CellShapeKind::Rect,
+    };
+    let pts: Vec<Pt> = if let Some(flat) = v.get("points").and_then(|p| p.as_array()) {
+        let nums: Vec<f64> = flat.iter().map(|n| n.as_f64().unwrap_or(0.0)).collect();
+        nums.as_chunks::<2>().0.iter().map(|p| Pt { x: p[0], y: p[1] }).collect()
+    } else if let (Some(x), Some(y), Some(w), Some(h)) = (
+        v.get("x").and_then(|n| n.as_f64()),
+        v.get("y").and_then(|n| n.as_f64()),
+        v.get("w").and_then(|n| n.as_f64()),
+        v.get("h").and_then(|n| n.as_f64()),
+    ) {
+        vec![Pt { x, y }, Pt { x: x + w, y: y + h }]
+    } else {
+        return None;
+    };
+    if pts.len() < 2 {
+        return None;
+    }
+    Some(CellShape { kind, points: pts })
+}
+
 /// Apply a stock panel template (grid layouts) to a page; returns the new
 /// cell ids. Geometry comes from `gpen-core::cells::templates` (DESIGN §6.13).
 #[frb]
@@ -643,5 +733,42 @@ mod tests {
         assert_eq!(pts[0], serde_json::json!(10.0)); // untouched vertex
         // out-of-range vertex index is refused
         assert!(!cells_move_vertex(book, page, id, 9, 1.0, 1.0));
+    }
+
+    #[test]
+    fn gutter_clip_clears_only_the_gaps() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (book, page) = setup("clip");
+        cells_add_shape(
+            book.clone(),
+            page.clone(),
+            "rect".to_string(),
+            vec![100.0, 100.0, 300.0, 300.0],
+        )
+        .unwrap();
+        let surf = crate::surface::surface_open(CELL_PAGE_W as u32, CELL_PAGE_H as u32);
+        // ink inside the cell, in the gutter (content box, no cell), margin
+        crate::selection::page_stamp(surf, 200, 200, 0, 0, 0);
+        crate::selection::page_stamp(surf, 200, 500, 0, 0, 0);
+        crate::selection::page_stamp(surf, 10, 10, 0, 0, 0);
+        let dirty = cells_clip_page(book.clone(), page.clone(), surf);
+        assert!(!dirty.is_empty(), "gutter ink must be clipped");
+        assert!(
+            crate::selection::page_pixel(surf, 200, 200).unwrap()[3] > 0,
+            "cell ink stays"
+        );
+        assert_eq!(
+            crate::selection::page_pixel(surf, 200, 500).unwrap()[3],
+            0,
+            "gutter ink is clipped"
+        );
+        assert!(
+            crate::selection::page_pixel(surf, 10, 10).unwrap()[3] > 0,
+            "margin outside the content box stays"
+        );
+        // no cells on the page -> no-op
+        let (b2, p2) = setup("noclip");
+        assert!(cells_clip_page(b2, p2, surf).is_empty());
+        crate::surface::surface_close(surf);
     }
 }

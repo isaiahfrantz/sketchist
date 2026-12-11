@@ -8,7 +8,7 @@
 
 ## Migration gates (Rust + Flutter)
 ```bash
-cd ~/dev/gutterpen/rust && cargo test --workspace   # expect: core 110 + export 10 + ffi 45 (1 ignored) + storage 32 + format 4 ok
+cd ~/dev/gutterpen/rust && cargo test --workspace   # expect: core 110 + export 10 + ffi 46 (1 ignored) + storage 32 + format 4 ok
 cargo clippy --workspace --all-targets -- -D warnings
  cd ~/dev/gutterpen/flutter && flutter analyze      # expect: No issues
 flutter test                                        # expect: 54 passed

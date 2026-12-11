@@ -7,7 +7,9 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `border_of`, `flat`, `kind_of`, `repeat_kind_of`, `shape_kind_of`, `shape_of`, `shape_to_json`, `style_of`
+import 'stroke.dart';
+
+// These functions are ignored because they are not marked as `pub`: `border_of`, `flat`, `kind_of`, `parse_cell_shape`, `repeat_kind_of`, `shape_kind_of`, `shape_of`, `shape_to_json`, `style_of`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Flattened closed polygon of a shape ([x0,y0,x1,y1,...]).
@@ -62,6 +64,19 @@ Future<List<CellShapeDto>> cellTemplateShapes({
   required double w,
   required double h,
 }) => RustLib.instance.api.crateCellsCellTemplateShapes(id: id, w: w, h: h);
+
+/// Gutter clip (slice I): clear ink inside the content box that falls
+/// outside every cell shape on the page ("the gaps between cells clip the
+/// art"); returns the changed tiles for upload.
+Future<List<DirtyTile>> cellsClipPage({
+  required String bookId,
+  required String pageId,
+  required int surface,
+}) => RustLib.instance.api.crateCellsCellsClipPage(
+  bookId: bookId,
+  pageId: pageId,
+  surface: surface,
+);
 
 /// Apply a stock panel template (grid layouts) to a page; returns the new
 /// cell ids. Geometry comes from `gpen-core::cells::templates` (DESIGN §6.13).
