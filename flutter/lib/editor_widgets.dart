@@ -1,0 +1,1026 @@
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+
+import 'bridge/selection.dart';
+import 'raster.dart';
+import 'viewport.dart';
+
+/// Crisp GIMP-inspired tool icon widget: renders custom vector glyphs for the
+/// mouse-pointer Select tool and block Eraser, and non-duplicate Material icons
+/// for all other tools so every tool is unmistakable on the toolbar and cursor.
+class ToolGlyph extends StatelessWidget {
+  const ToolGlyph(
+    this.toolKey, {
+    super.key,
+    this.size = 20,
+    this.color,
+  });
+
+  final String toolKey;
+  final double size;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = color ?? IconTheme.of(context).color ?? const Color(0xFF101014);
+    if (toolKey == 'select') {
+      return CustomPaint(
+        size: Size.square(size),
+        painter: _PointerArrowPainter(c),
+      );
+    }
+    if (toolKey == 'core.eraser') {
+      return CustomPaint(
+        size: Size.square(size),
+        painter: _EraserGlyphPainter(c),
+      );
+    }
+    return Icon(gimpToolIcon(toolKey), size: size, color: c);
+  }
+}
+
+/// GIMP-aligned icon mapping for CORE_PACK + mode tools (zero duplicates).
+IconData gimpToolIcon(String id) => switch (id) {
+      'core.pen' => Icons.history_edu, // GIMP Ink nib
+      'core.pencil' => Icons.edit, // GIMP Pencil
+      'core.brush' => Icons.brush, // GIMP Paintbrush
+      'core.flatbrush' => Icons.format_paint, // Flat / chisel brush
+      'core.airbrush' => Icons.air, // GIMP Airbrush
+      'core.pastel' => Icons.gesture, // Soft pastel
+      'core.chalk' => Icons.texture, // Grainy chalk
+      'core.smudge' => Icons.touch_app, // GIMP Smudge finger
+      'core.stamp' => Icons.approval, // GIMP Clone / Stamp
+      'fill' => Icons.format_color_fill, // GIMP Bucket Fill
+      'eyedropper' => Icons.colorize, // GIMP Color Picker
+      'magic' => Icons.auto_fix_high, // GIMP Fuzzy / Magic Select
+      _ => Icons.create,
+    };
+
+/// Classic mouse-pointer arrow whose sharp tip sits at the top-center/top-left
+/// active point.
+class _PointerArrowPainter extends CustomPainter {
+  const _PointerArrowPainter(this.color);
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    // Tip sits at top-center (w * 0.5, 0) so the active point is always the
+    // top point of the icon picture (hover cursor + toolbar match).
+    final path = Path()
+      ..moveTo(w * 0.50, h * 0.02)
+      ..lineTo(w * 0.16, h * 0.78)
+      ..lineTo(w * 0.43, h * 0.65)
+      ..lineTo(w * 0.54, h * 0.96)
+      ..lineTo(w * 0.67, h * 0.90)
+      ..lineTo(w * 0.56, h * 0.61)
+      ..lineTo(w * 0.85, h * 0.61)
+      ..close();
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.0
+        ..strokeJoin = StrokeJoin.round,
+    );
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.fill,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_PointerArrowPainter old) => old.color != color;
+}
+
+/// GIMP-style tilted two-tone block eraser glyph.
+class _EraserGlyphPainter extends CustomPainter {
+  const _EraserGlyphPainter(this.color);
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final body = Path()
+      ..moveTo(w * 0.50, h * 0.08)
+      ..lineTo(w * 0.90, h * 0.44)
+      ..lineTo(w * 0.46, h * 0.88)
+      ..lineTo(w * 0.10, h * 0.52)
+      ..close();
+    final sleeve = Path()
+      ..moveTo(w * 0.50, h * 0.08)
+      ..lineTo(w * 0.90, h * 0.44)
+      ..lineTo(w * 0.68, h * 0.66)
+      ..lineTo(w * 0.28, h * 0.30)
+      ..close();
+    canvas.drawPath(
+      body,
+      Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.fill,
+    );
+    canvas.drawPath(
+      sleeve,
+      Paint()
+        ..color = color.withValues(alpha: 0.75)
+        ..style = PaintingStyle.fill,
+    );
+    canvas.drawPath(
+      body,
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6
+        ..strokeJoin = StrokeJoin.round,
+    );
+    canvas.drawLine(
+      Offset(w * 0.14, h * 0.90),
+      Offset(w * 0.86, h * 0.90),
+      Paint()
+        ..color = color
+        ..strokeWidth = 1.6
+        ..strokeCap = StrokeCap.round,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_EraserGlyphPainter old) => old.color != color;
+}
+
+/// Floating hover cursor painted inside the canvas Stack: renders the active
+/// tool's icon with its **top point** aligned directly to [position] and a
+/// light halo so it remains visible over both white paper and pitch-black ink.
+class ToolHoverCursor extends StatelessWidget {
+  const ToolHoverCursor({
+    super.key,
+    required this.toolKey,
+    required this.position,
+    this.size = 24,
+  });
+
+  final String toolKey;
+  final Offset position;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned(
+      left: position.dx - size / 2,
+      top: position.dy,
+      child: IgnorePointer(
+        child: SizedBox(
+          width: size,
+          height: size,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              // Subtle white halo behind Material icons so dark glyphs stay
+              // crisp over black comic ink.
+              if (toolKey != 'select' && toolKey != 'core.eraser')
+                for (final d in const [
+                  Offset(-1, 0),
+                  Offset(1, 0),
+                  Offset(0, -1),
+                  Offset(0, 1),
+                ])
+                  Positioned(
+                    left: d.dx,
+                    top: d.dy,
+                    child: ToolGlyph(toolKey, size: size, color: Colors.white),
+                  ),
+              ToolGlyph(toolKey, size: size, color: const Color(0xFF101014)),
+              // Exact top-point hotspot indicator
+              Positioned(
+                left: size / 2 - 1.5,
+                top: -1.5,
+                child: Container(
+                  width: 3,
+                  height: 3,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF101014),
+                    shape: BoxShape.circle,
+                    border: Border.all(color: Colors.white, width: 0.7),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Top-right black quarter-circle handle (with a thin white outline so it stays
+/// visible over dark or full-black pages) that reveals the autohidden toolbar.
+class AutoHideCornerHandle extends StatelessWidget {
+  const AutoHideCornerHandle({
+    super.key,
+    required this.onTap,
+  });
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned(
+      top: 0,
+      right: 0,
+      child: Semantics(
+        button: true,
+        label: 'Show toolbar',
+        child: Tooltip(
+          message: 'Show toolbar',
+          child: GestureDetector(
+            key: const Key('toolbar-autohide-handle'),
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            child: const SizedBox(
+              width: 44,
+              height: 44,
+              child: CustomPaint(
+                painter: _QuarterCircleHandlePainter(),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _QuarterCircleHandlePainter extends CustomPainter {
+  const _QuarterCircleHandlePainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const r = 30.0;
+    final center = Offset(size.width, 0);
+    final rect = Rect.fromCircle(center: center, radius: r);
+    final fillPath = Path()
+      ..moveTo(center.dx, center.dy)
+      ..lineTo(center.dx - r, center.dy)
+      ..arcTo(rect, math.pi, -math.pi / 2, false)
+      ..close();
+    canvas.drawPath(
+      fillPath,
+      Paint()
+        ..color = Colors.black
+        ..style = PaintingStyle.fill,
+    );
+    // Very thin white outline along the visible arc so it stands out on
+    // full-black / dark comic pages.
+    canvas.drawArc(
+      rect,
+      math.pi / 2,
+      math.pi / 2,
+      false,
+      Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_QuarterCircleHandlePainter old) => false;
+}
+
+/// Narrow vertical divider rail between the left page-thumbnail panel and the
+/// drawing area, carrying a small left/right triangle button to collapse or
+/// expand the thumbnail sidebar.
+class SidebarCollapseRail extends StatelessWidget {
+  const SidebarCollapseRail({
+    super.key,
+    required this.expanded,
+    required this.onToggle,
+  });
+
+  final bool expanded;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Semantics(
+      button: true,
+      label: expanded ? 'Collapse pages panel' : 'Expand pages panel',
+      child: Tooltip(
+        message: expanded ? 'Hide pages panel' : 'Show pages panel',
+        child: GestureDetector(
+          key: const Key('sidebar-collapse-rail'),
+          behavior: HitTestBehavior.opaque,
+          onTap: onToggle,
+          child: SizedBox(
+            width: 16,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                // Narrow vertical line spanning full height.
+                Positioned.fill(
+                  child: Center(
+                    child: Container(
+                      width: 1,
+                      color: cs.outlineVariant,
+                    ),
+                  ),
+                ),
+                // Small triangle/play toggle button: points left when shown,
+                // points right when collapsed against the left edge.
+                Container(
+                  width: 16,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: cs.surfaceContainerHighest,
+                    border: Border.all(color: cs.outlineVariant, width: 1),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Center(
+                    child: Transform.flip(
+                      flipX: expanded,
+                      child: Icon(
+                        Icons.play_arrow,
+                        key: ValueKey<String>(
+                            expanded ? 'sidebar-tri-left' : 'sidebar-tri-right'),
+                        size: 13,
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Page thumbnail item for the left sidebar: paints a miniature live/cached
+/// preview of the page (paper sheet + raster tiles + cell borders) with a
+/// collapsible list of that page's cells directly underneath.
+class PageThumbnailCard extends StatelessWidget {
+  const PageThumbnailCard({
+    super.key,
+    required this.pageId,
+    required this.selected,
+    required this.canDelete,
+    required this.pageW,
+    required this.pageH,
+    required this.tileSize,
+    required this.borders,
+    required this.cellIds,
+    required this.cellsExpanded,
+    required this.selectedCellId,
+    required this.vertexEdit,
+    this.liveTiles,
+    this.cachedThumb,
+    required this.onSelectPage,
+    required this.onDeletePage,
+    required this.onToggleCells,
+    required this.onSelectCell,
+    required this.onToggleVertexEdit,
+    required this.onDeleteCell,
+  });
+
+  final String pageId;
+  final bool selected;
+  final bool canDelete;
+  final double pageW;
+  final double pageH;
+  final int tileSize;
+  final List<List<Offset>> borders;
+  final List<String> cellIds;
+  final bool cellsExpanded;
+  final String? selectedCellId;
+  final bool vertexEdit;
+  final TileImages? liveTiles;
+  final ui.Image? cachedThumb;
+  final VoidCallback onSelectPage;
+  final VoidCallback onDeletePage;
+  final VoidCallback onToggleCells;
+  final ValueChanged<String> onSelectCell;
+  final VoidCallback onToggleVertexEdit;
+  final ValueChanged<String> onDeleteCell;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            key: ValueKey<String>('page-thumb-$pageId'),
+            borderRadius: BorderRadius.circular(6),
+            onTap: selected ? null : onSelectPage,
+            child: Container(
+              padding: const EdgeInsets.all(5),
+              decoration: BoxDecoration(
+                color: selected
+                    ? cs.primaryContainer.withValues(alpha: 0.35)
+                    : cs.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: selected ? cs.primary : cs.outlineVariant,
+                  width: selected ? 2 : 1,
+                ),
+              ),
+              child: Column(
+                children: [
+                  AspectRatio(
+                    aspectRatio: pageW / pageH,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(3),
+                      child: CustomPaint(
+                        painter: _PageThumbPainter(
+                          pageW: pageW,
+                          pageH: pageH,
+                          tileSize: tileSize,
+                          liveTiles: liveTiles,
+                          cachedThumb: cachedThumb,
+                          borders: borders,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          pageId,
+                          style: Theme.of(context).textTheme.labelSmall,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (canDelete)
+                        IconButton(
+                          tooltip: 'Delete $pageId',
+                          icon: const Icon(Icons.close, size: 15),
+                          padding: EdgeInsets.zero,
+                          visualDensity: VisualDensity.compact,
+                          constraints: const BoxConstraints(
+                            minWidth: 28,
+                            minHeight: 28,
+                          ),
+                          onPressed: onDeletePage,
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (cellIds.isNotEmpty) ...[
+            InkWell(
+              key: ValueKey<String>('cells-toggle-$pageId'),
+              onTap: onToggleCells,
+              borderRadius: BorderRadius.circular(4),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                child: Row(
+                  children: [
+                    Icon(
+                      cellsExpanded ? Icons.expand_more : Icons.chevron_right,
+                      size: 16,
+                      color: cs.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 2),
+                    Expanded(
+                      child: Text(
+                        'Cells (${cellIds.length})',
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                              color: cs.onSurfaceVariant,
+                            ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (cellsExpanded)
+              Padding(
+                padding: const EdgeInsets.only(left: 10),
+                child: Column(
+                  children: [
+                    for (final cid in cellIds)
+                      _CellSidebarRow(
+                        cellId: cid,
+                        selected: selected && selectedCellId == cid,
+                        vertexEdit:
+                            selected && selectedCellId == cid && vertexEdit,
+                        onTap: () => onSelectCell(cid),
+                        onToggleVertexEdit: onToggleVertexEdit,
+                        onDelete: () => onDeleteCell(cid),
+                      ),
+                  ],
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _CellSidebarRow extends StatelessWidget {
+  const _CellSidebarRow({
+    required this.cellId,
+    required this.selected,
+    required this.vertexEdit,
+    required this.onTap,
+    required this.onToggleVertexEdit,
+    required this.onDelete,
+  });
+
+  final String cellId;
+  final bool selected;
+  final bool vertexEdit;
+  final VoidCallback onTap;
+  final VoidCallback onToggleVertexEdit;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Material(
+      color: selected
+          ? cs.secondaryContainer.withValues(alpha: 0.7)
+          : Colors.transparent,
+      borderRadius: BorderRadius.circular(4),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(4),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+          child: Row(
+            children: [
+              Icon(
+                Icons.crop_square,
+                size: 13,
+                color: selected ? cs.primary : cs.onSurfaceVariant,
+              ),
+              const SizedBox(width: 4),
+              Expanded(
+                child: Text(
+                  cellId,
+                  style: Theme.of(context).textTheme.bodySmall,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (selected)
+                IconButton(
+                  tooltip: vertexEdit
+                      ? 'Done editing vertices'
+                      : 'Edit vertices of $cellId',
+                  icon: Icon(
+                    vertexEdit ? Icons.check : Icons.edit_attributes,
+                    size: 15,
+                  ),
+                  padding: EdgeInsets.zero,
+                  visualDensity: VisualDensity.compact,
+                  constraints:
+                      const BoxConstraints(minWidth: 26, minHeight: 26),
+                  onPressed: onToggleVertexEdit,
+                ),
+              IconButton(
+                tooltip: 'Delete $cellId',
+                icon: const Icon(Icons.delete_outline, size: 15),
+                padding: EdgeInsets.zero,
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                onPressed: onDelete,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PageThumbPainter extends CustomPainter {
+  _PageThumbPainter({
+    required this.pageW,
+    required this.pageH,
+    required this.tileSize,
+    required this.liveTiles,
+    required this.cachedThumb,
+    required this.borders,
+  }) : super(repaint: liveTiles?.notifier);
+
+  final double pageW;
+  final double pageH;
+  final int tileSize;
+  final TileImages? liveTiles;
+  final ui.Image? cachedThumb;
+  final List<List<Offset>> borders;
+
+  static final Paint _imgPaint = Paint()..filterQuality = FilterQuality.low;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+    // Paper sheet background
+    canvas.drawRect(
+      Offset.zero & size,
+      Paint()..color = const Color(0xFFF4F1EA),
+    );
+    final sx = size.width / pageW;
+    final sy = size.height / pageH;
+    final cached = cachedThumb;
+    if (liveTiles != null) {
+      canvas.save();
+      canvas.scale(sx, sy);
+      final step = tileSize.toDouble();
+      liveTiles!.loaded.forEach((key, img) {
+        final tx = key & 0xffff;
+        final ty = (key >> 16) & 0xffff;
+        canvas.drawImage(img, Offset(tx * step, ty * step), _imgPaint);
+      });
+      canvas.restore();
+    } else if (cached != null) {
+      canvas.drawImageRect(
+        cached,
+        Rect.fromLTWH(0, 0, cached.width.toDouble(), cached.height.toDouble()),
+        Offset.zero & size,
+        _imgPaint,
+      );
+    }
+    if (borders.isNotEmpty) {
+      canvas.save();
+      canvas.scale(sx, sy);
+      final bp = Paint()
+        ..color = const Color(0xFF101014)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.0 / math.max(sx, 0.001);
+      for (final poly in borders) {
+        if (poly.length < 2) continue;
+        canvas.drawPath(Path()..addPolygon(poly, true), bp);
+      }
+      canvas.restore();
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_PageThumbPainter old) =>
+      old.liveTiles != liveTiles ||
+      old.cachedThumb != cachedThumb ||
+      old.borders != borders;
+}
+
+/// Snapshot the active page's raster tiles into a small thumbnail [ui.Image]
+/// when switching pages so non-active pages retain their visual preview.
+Future<ui.Image?> capturePageThumbnail({
+  required TileImages tiles,
+  required double pageW,
+  required double pageH,
+  required int tileSize,
+  int thumbW = 120,
+}) async {
+  if (tiles.loaded.isEmpty) return null;
+  final thumbH = (thumbW * (pageH / pageW)).round().clamp(1, 320);
+  final rec = ui.PictureRecorder();
+  final canvas = Canvas(rec);
+  final sx = thumbW / pageW;
+  final sy = thumbH / pageH;
+  canvas.scale(sx, sy);
+  final step = tileSize.toDouble();
+  final paint = Paint()..filterQuality = FilterQuality.low;
+  tiles.loaded.forEach((key, img) {
+    final tx = key & 0xffff;
+    final ty = (key >> 16) & 0xffff;
+    canvas.drawImage(img, Offset(tx * step, ty * step), paint);
+  });
+  final pic = rec.endRecording();
+  try {
+    return await pic.toImage(thumbW, thumbH);
+  } finally {
+    pic.dispose();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Floating pasted object with interactive move / resize / rotate handles
+// ---------------------------------------------------------------------------
+
+enum FloatingPasteHandle {
+  move,
+  topLeft,
+  topRight,
+  bottomLeft,
+  bottomRight,
+  top,
+  bottom,
+  left,
+  right,
+  rotate,
+}
+
+class FloatingPaste {
+  FloatingPaste({
+    required this.clip,
+    required this.rect,
+    this.image,
+    this.rotation = 0,
+    this.flipH = false,
+    this.flipV = false,
+  });
+
+  final ClipDto clip;
+  ui.Image? image;
+  Rect rect;
+  double rotation;
+  bool flipH;
+  bool flipV;
+
+  void dispose() {
+    image?.dispose();
+    image = null;
+  }
+}
+
+/// Decode a straight-alpha [ClipDto] into a premultiplied RGBA8888 [ui.Image]
+/// for smooth 60 fps live transform previews.
+Future<ui.Image?> decodeClipImage(ClipDto clip) async {
+  final w = clip.width;
+  final h = clip.height;
+  if (w <= 0 || h <= 0 || clip.data.length != w * h * 4) return null;
+  final premul = Uint8List(clip.data.length);
+  for (var i = 0; i < clip.data.length; i += 4) {
+    final a = clip.data[i + 3];
+    premul[i] = (clip.data[i] * a + 127) ~/ 255;
+    premul[i + 1] = (clip.data[i + 1] * a + 127) ~/ 255;
+    premul[i + 2] = (clip.data[i + 2] * a + 127) ~/ 255;
+    premul[i + 3] = a;
+  }
+  final c = Completer<ui.Image>();
+  ui.decodeImageFromPixels(
+    premul,
+    w,
+    h,
+    ui.PixelFormat.rgba8888,
+    c.complete,
+  );
+  return c.future;
+}
+
+/// Transform a page-space point into [fp]'s unrotated local space (centered at
+/// [fp.rect.center]).
+Offset floatingToLocal(FloatingPaste fp, Offset pagePt) {
+  final d = pagePt - fp.rect.center;
+  final cos = math.cos(-fp.rotation);
+  final sin = math.sin(-fp.rotation);
+  return Offset(d.dx * cos - d.dy * sin, d.dx * sin + d.dy * cos);
+}
+
+/// Transform a point from [fp]'s unrotated local space back to page space.
+Offset floatingToPage(FloatingPaste fp, Offset localPt) {
+  final cos = math.cos(fp.rotation);
+  final sin = math.sin(fp.rotation);
+  return fp.rect.center +
+      Offset(
+        localPt.dx * cos - localPt.dy * sin,
+        localPt.dx * sin + localPt.dy * cos,
+      );
+}
+
+/// Hit-test [fp]'s rotation knob, 4 corners, 4 edge midpoints, and interior
+/// move region in screen coordinates (handles keep constant ~14 px hit radius).
+FloatingPasteHandle? hitTestFloatingPaste(
+  FloatingPaste fp,
+  CanvasViewport vp,
+  Offset localScreenPos,
+) {
+  final s = vp.scale <= 0 ? 1.0 : vp.scale;
+  final pagePt = vp.screenToPage(localScreenPos);
+  final local = floatingToLocal(fp, pagePt);
+  final hw = fp.rect.width / 2;
+  final hh = fp.rect.height / 2;
+  final hitR = 16.0 / s;
+  final knobY = -hh - 26.0 / s;
+  if ((local - Offset(0, knobY)).distance <= hitR) {
+    return FloatingPasteHandle.rotate;
+  }
+  // On very small pasted objects, grabbing the dead center should move the
+  // object rather than accidentally catching a corner resize handle.
+  final smallBox = hw < hitR || hh < hitR;
+  if (smallBox && local.dx.abs() <= math.max(hw * 0.5, 4.0 / s) &&
+      local.dy.abs() <= math.max(hh * 0.5, 4.0 / s)) {
+    return FloatingPasteHandle.move;
+  }
+  final corners = <(FloatingPasteHandle, Offset)>[
+    (FloatingPasteHandle.topLeft, Offset(-hw, -hh)),
+    (FloatingPasteHandle.topRight, Offset(hw, -hh)),
+    (FloatingPasteHandle.bottomLeft, Offset(-hw, hh)),
+    (FloatingPasteHandle.bottomRight, Offset(hw, hh)),
+  ];
+  for (final (h, p) in corners) {
+    if ((local - p).distance <= hitR) return h;
+  }
+  final edges = <(FloatingPasteHandle, Offset)>[
+    (FloatingPasteHandle.top, Offset(0, -hh)),
+    (FloatingPasteHandle.bottom, Offset(0, hh)),
+    (FloatingPasteHandle.left, Offset(-hw, 0)),
+    (FloatingPasteHandle.right, Offset(hw, 0)),
+  ];
+  for (final (h, p) in edges) {
+    if ((local - p).distance <= hitR) return h;
+  }
+  if (local.dx.abs() <= hw && local.dy.abs() <= hh) {
+    return FloatingPasteHandle.move;
+  }
+  return null;
+}
+
+/// Paints a live [FloatingPaste] under [vp] with bounding box, 4 corner resize
+/// squares, 4 edge stretch handles, and a top-center rotation knob.
+class FloatingPastePainter extends CustomPainter {
+  FloatingPastePainter(this.vp, this.paste) : super(repaint: vp);
+
+  final CanvasViewport vp;
+  final FloatingPaste paste;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final s = vp.scale <= 0 ? 1.0 : vp.scale;
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+    canvas.translate(vp.offsetX, vp.offsetY);
+    if (vp.rotation != 0) canvas.rotate(vp.rotation);
+    canvas.scale(s);
+
+    final c = paste.rect.center;
+    final hw = paste.rect.width / 2;
+    final hh = paste.rect.height / 2;
+
+    canvas.save();
+    canvas.translate(c.dx, c.dy);
+    if (paste.rotation != 0) canvas.rotate(paste.rotation);
+
+    // Draw pasted artwork preview (with live scale + flip)
+    final img = paste.image;
+    if (img != null) {
+      canvas.save();
+      canvas.scale(paste.flipH ? -1.0 : 1.0, paste.flipV ? -1.0 : 1.0);
+      canvas.drawImageRect(
+        img,
+        Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble()),
+        Rect.fromLTRB(-hw, -hh, hw, hh),
+        Paint()..filterQuality = FilterQuality.medium,
+      );
+      canvas.restore();
+    }
+
+    // Bounding frame (white halo + blue outline)
+    final box = Rect.fromLTRB(-hw, -hh, hw, hh);
+    canvas.drawRect(
+      box,
+      Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3.0 / s,
+    );
+    canvas.drawRect(
+      box,
+      Paint()
+        ..color = const Color(0xFF2563EB)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5 / s,
+    );
+
+    // Rotation stem + circular knob above top-center
+    final knobY = -hh - 26.0 / s;
+    canvas.drawLine(
+      Offset(0, -hh),
+      Offset(0, knobY),
+      Paint()
+        ..color = const Color(0xFF2563EB)
+        ..strokeWidth = 1.5 / s,
+    );
+    final knobR = 6.0 / s;
+    canvas.drawCircle(
+      Offset(0, knobY),
+      knobR,
+      Paint()..color = const Color(0xFF2563EB),
+    );
+    canvas.drawCircle(
+      Offset(0, knobY),
+      knobR,
+      Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5 / s,
+    );
+
+    // 4 corner + 4 edge midpoint square handles
+    final hr = 5.0 / s;
+    final handleFill = Paint()..color = Colors.white;
+    final handleStroke = Paint()
+      ..color = const Color(0xFF2563EB)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5 / s;
+    final pts = <Offset>[
+      Offset(-hw, -hh),
+      Offset(hw, -hh),
+      Offset(-hw, hh),
+      Offset(hw, hh),
+      Offset(0, -hh),
+      Offset(0, hh),
+      Offset(-hw, 0),
+      Offset(hw, 0),
+    ];
+    for (final p in pts) {
+      final r = Rect.fromCenter(center: p, width: hr * 2, height: hr * 2);
+      canvas.drawRect(r, handleFill);
+      canvas.drawRect(r, handleStroke);
+    }
+
+    canvas.restore();
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(FloatingPastePainter old) => true;
+}
+
+/// Resample [fp]'s original straight-alpha [ClipDto] into a page-aligned
+/// [ClipDto] reflecting its final position, scale, rotation, and flip flags,
+/// ready to commit through `selectionBackend.paste(surface, clip, 0, 0)`.
+ClipDto resampleFloatingPaste(FloatingPaste fp) {
+  final srcW = fp.clip.width;
+  final srcH = fp.clip.height;
+  final srcData = fp.clip.data;
+  final hw = fp.rect.width / 2;
+  final hh = fp.rect.height / 2;
+  // Compute page-space AABB of the 4 rotated corners
+  final corners = <Offset>[
+    floatingToPage(fp, Offset(-hw, -hh)),
+    floatingToPage(fp, Offset(hw, -hh)),
+    floatingToPage(fp, Offset(-hw, hh)),
+    floatingToPage(fp, Offset(hw, hh)),
+  ];
+  var minX = corners.first.dx;
+  var maxX = corners.first.dx;
+  var minY = corners.first.dy;
+  var maxY = corners.first.dy;
+  for (final c in corners.skip(1)) {
+    if (c.dx < minX) minX = c.dx;
+    if (c.dx > maxX) maxX = c.dx;
+    if (c.dy < minY) minY = c.dy;
+    if (c.dy > maxY) maxY = c.dy;
+  }
+  final ox = minX.floor();
+  final oy = minY.floor();
+  final dstW = (maxX.ceil() - ox).clamp(1, 8192);
+  final dstH = (maxY.ceil() - oy).clamp(1, 8192);
+  final out = Uint8List(dstW * dstH * 4);
+  if (srcW <= 0 || srcH <= 0 || srcData.length != srcW * srcH * 4) {
+    return ClipDto(data: out, width: dstW, height: dstH, ox: ox, oy: oy);
+  }
+  final rectW = fp.rect.width <= 0 ? 1.0 : fp.rect.width;
+  final rectH = fp.rect.height <= 0 ? 1.0 : fp.rect.height;
+  final cx = fp.rect.center.dx;
+  final cy = fp.rect.center.dy;
+  final cos = math.cos(-fp.rotation);
+  final sin = math.sin(-fp.rotation);
+
+  for (var y = 0; y < dstH; y++) {
+    final py = oy + y + 0.5 - cy;
+    for (var x = 0; x < dstW; x++) {
+      final px = ox + x + 0.5 - cx;
+      final lx = px * cos - py * sin;
+      final ly = px * sin + py * cos;
+      var u = (lx + hw) / rectW;
+      var v = (ly + hh) / rectH;
+      if (u < 0 || u >= 1 || v < 0 || v >= 1) continue;
+      if (fp.flipH) u = 1.0 - u;
+      if (fp.flipV) v = 1.0 - v;
+      final sx = (u * srcW).floor().clamp(0, srcW - 1);
+      final sy = (v * srcH).floor().clamp(0, srcH - 1);
+      final si = (sy * srcW + sx) * 4;
+      final di = (y * dstW + x) * 4;
+      out[di] = srcData[si];
+      out[di + 1] = srcData[si + 1];
+      out[di + 2] = srcData[si + 2];
+      out[di + 3] = srcData[si + 3];
+    }
+  }
+  return ClipDto(data: out, width: dstW, height: dstH, ox: ox, oy: oy);
+}

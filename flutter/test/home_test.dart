@@ -270,6 +270,7 @@ class FakeSelectionBackend implements SelectionBackend {
   final floodCalls = <int>[];
   final extractCalls = <int>[];
   final pasteCalls = <List<int>>[];
+  final pastedClips = <ClipDto>[];
   final flipCalls = <bool>[];
 
   SelMaskDto nextMask = SelMaskDto(
@@ -320,8 +321,15 @@ class FakeSelectionBackend implements SelectionBackend {
   @override
   Future<ClipDto?> extract(int page, SelMaskDto mask) async {
     extractCalls.add(page);
+    final w = mask.w > 0 ? mask.w : 1;
+    final h = mask.h > 0 ? mask.h : 1;
     return ClipDto(
-        data: Uint8List(4), width: 1, height: 1, ox: 0, oy: 0);
+      data: Uint8List(w * h * 4),
+      width: w,
+      height: h,
+      ox: mask.ox,
+      oy: mask.oy,
+    );
   }
 
   @override
@@ -351,6 +359,7 @@ class FakeSelectionBackend implements SelectionBackend {
   @override
   Future<List<DirtyTile>> paste(int page, ClipDto clip, int dx, int dy) async {
     pasteCalls.add([dx, dy]);
+    pastedClips.add(clip);
     return const [];
   }
 
@@ -472,10 +481,19 @@ void main() {
     );
     await tester.pumpWidget(
       MaterialApp(
-        home: EditorShell(book: book, backend: backend, library: lib),
+        home: EditorShell(
+          book: book,
+          backend: backend,
+          library: lib,
+          selectionBackend: FakeSelectionBackend(),
+        ),
       ),
     );
     await tester.pumpAndSettle();
+    // Select is the initial tool; switch to Pen (B) to draw a stroke.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyB);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyB);
+    await tester.pump();
     // Canvas-relative: toolbar wrapping shifts the drawing area, so fixed
     // screen coordinates would silently miss the Listener.
     final canvas = tester.getRect(find.byType(RasterPane));
@@ -1120,11 +1138,250 @@ void main() {
     expect(sel.extractCalls, hasLength(1));
     await tester.tap(find.byTooltip('Paste selection'));
     await tester.pump();
-    expect(sel.pasteCalls, [
-      [12, 12],
-    ]);
-    // deselect cancels the ants timer so the test can settle
-    await tester.tap(find.byTooltip('Deselect'));
+    await tester.pump();
+    // Paste creates an interactive floating paste with transform handles.
+    expect(find.byKey(const Key('floating-paste-overlay')), findsOneWidget);
+    await tester.tap(find.byTooltip('Apply paste'));
+    await tester.pump();
+    expect(sel.pasteCalls, hasLength(1));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets(
+      'left sidebar shows page thumbnails, collapsible cells under thumbnail, '
+      'and collapses to left edge', (tester) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final lib = FakeLibraryBackend(isConfigured: true);
+    const book = BookMetaDto(id: 'b1', title: 'T', rtl: false, updatedAt: 'n');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          selectionBackend: FakeSelectionBackend(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('page-thumbnail-sidebar')), findsOneWidget);
+    expect(find.byKey(const Key('page-thumb-p1')), findsOneWidget);
+    // Add a cell: it appears in a collapsible list under the p1 thumbnail,
+    // not as an InputChip strip in the drawing area.
+    await tester.tap(find.text('Add cell'));
+    await tester.pumpAndSettle();
+    expect(find.byType(InputChip), findsNothing);
+    expect(find.text('cell-1'), findsOneWidget);
+    // Collapse the cells list under p1 thumbnail
+    await tester.tap(find.byKey(const Key('cells-toggle-p1')));
+    await tester.pump();
+    expect(find.text('cell-1'), findsNothing);
+    // Re-expand it
+    await tester.tap(find.byKey(const Key('cells-toggle-p1')));
+    await tester.pump();
+    expect(find.text('cell-1'), findsOneWidget);
+    // Sidebar divider rail starts with left-pointing triangle; clicking hides
+    // thumbnails, moves rail to x=0, and flips triangle to point right.
+    expect(find.byKey(const Key('sidebar-tri-left')), findsOneWidget);
+    final railBefore =
+        tester.getRect(find.byKey(const Key('sidebar-collapse-rail')));
+    expect(railBefore.left, greaterThan(100));
+    await tester.tap(find.byKey(const Key('sidebar-collapse-rail')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('page-thumbnail-sidebar')), findsNothing);
+    expect(find.byKey(const Key('sidebar-tri-right')), findsOneWidget);
+    final railCollapsed =
+        tester.getRect(find.byKey(const Key('sidebar-collapse-rail')));
+    expect(railCollapsed.left, closeTo(0, 0.5));
+    // Clicking again restores the thumbnail sidebar.
+    await tester.tap(find.byKey(const Key('sidebar-collapse-rail')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('page-thumbnail-sidebar')), findsOneWidget);
+    expect(find.byKey(const Key('sidebar-tri-left')), findsOneWidget);
+  });
+
+  testWidgets(
+      'toolbar autohide uses top-right corner handle, dismisses on first '
+      'canvas touch without marking, and shrinks drawing area when unpinned',
+      (tester) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final backend = FakeRasterBackend();
+    const book = BookMetaDto(id: 'b1', title: 'T', rtl: false, updatedAt: 'n');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: backend,
+          library: FakeLibraryBackend(isConfigured: true),
+          selectionBackend: FakeSelectionBackend(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final dockedHeight = tester.getRect(find.byType(RasterPane)).height;
+    // Enable autohide: toolbar hides, canvas grows, top-right handle appears.
+    await tester.tap(find.byKey(const Key('toolbar-autohide-toggle')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('toolbar-autohide-handle')), findsOneWidget);
+    expect(find.byKey(const Key('toolbar-autohide-toggle')), findsNothing);
+    final expandedHeight = tester.getRect(find.byType(RasterPane)).height;
+    expect(expandedHeight, greaterThan(dockedHeight));
+    // Tap top-right handle: toolbar expands as overlay.
+    await tester.tap(find.byKey(const Key('toolbar-autohide-handle')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('toolbar-autohide-toggle')), findsOneWidget);
+    // Switch to Pen, then touch/drag the drawing area: that initial touch must
+    // ONLY hide the toolbar and must NOT draw any mark.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyB);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyB);
+    await tester.pump();
+    final canvas = tester.getRect(find.byType(RasterPane));
+    final touch = await tester.startGesture(
+      canvas.center,
+      kind: PointerDeviceKind.mouse,
+    );
+    await touch.moveBy(const Offset(50, 30));
+    await touch.up();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('toolbar-autohide-handle')), findsOneWidget);
+    expect(backend.pushes, isEmpty,
+        reason: 'initial touch hiding autohide toolbar must not draw');
+    // Re-expand toolbar and deselect autohide while visible: toolbar stays
+    // visible and the drawing area shrinks back to docked height.
+    await tester.tap(find.byKey(const Key('toolbar-autohide-handle')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('toolbar-autohide-toggle')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('toolbar-autohide-toggle')), findsOneWidget);
+    expect(find.byKey(const Key('toolbar-autohide-handle')), findsNothing);
+    expect(tester.getRect(find.byType(RasterPane)).height,
+        closeTo(dockedHeight, 1.0));
+  });
+
+  testWidgets(
+      'select is initial tool with no marks, hover cursor tracks tool tip, '
+      'and smart paste places at cursor or scales to a new selection',
+      (tester) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final backend = FakeRasterBackend();
+    final sel = FakeSelectionBackend();
+    final vp = CanvasViewport();
+    const book = BookMetaDto(id: 'b1', title: 'T', rtl: false, updatedAt: 'n');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: backend,
+          library: FakeLibraryBackend(isConfigured: true),
+          selectionBackend: sel,
+          viewport: vp,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final canvas = tester.getRect(find.byType(RasterPane));
+    // Hover over canvas: tool hover cursor renders with top point at pointer.
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: canvas.center);
+    await tester.pump();
+    final hoverPt = Offset(canvas.left + 200, canvas.top + 180);
+    await mouse.moveTo(hoverPt);
+    await tester.pump();
+    final cursorFinder = find.byKey(const Key('tool-hover-cursor'));
+    expect(cursorFinder, findsOneWidget);
+    final cursorRect = tester.getRect(cursorFinder);
+    expect(cursorRect.top, closeTo(hoverPt.dy, 1.0));
+    expect(cursorRect.center.dx, closeTo(hoverPt.dx, 1.0));
+    // Drag immediately on open (initial tool = Select): selects, NEVER draws.
+    sel.nextMask = SelMaskDto(
+      ox: 100,
+      oy: 100,
+      w: 20,
+      h: 20,
+      data: Uint8List(400),
+      edge: Uint32List.fromList([0]),
+    );
+    final drag1 = await tester.startGesture(
+      Offset(canvas.left + 80, canvas.top + 80),
+      kind: PointerDeviceKind.mouse,
+    );
+    await drag1.moveTo(Offset(canvas.left + 160, canvas.top + 140));
+    await drag1.up();
+    await tester.pump();
+    await tester.pump();
+    expect(backend.begunTools, isEmpty, reason: 'select must never draw');
+    expect(sel.shapeCalls, hasLength(1));
+    // Copy, then hover at a target cursor position and Paste -> pastes centered
+    // at cursor, then move by dragging the floating object and Apply.
+    await tester.tap(find.byTooltip('Copy selection'));
+    await tester.pump();
+    final pasteCursor = Offset(canvas.left + 320, canvas.top + 240);
+    await mouse.moveTo(pasteCursor);
+    await tester.pump();
+    await tester.tap(find.byTooltip('Paste selection'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.byKey(const Key('floating-paste-overlay')), findsOneWidget);
+    // Drag the floating pasted object by (+60, +40) screen px to verify handles move it.
+    final movePaste = await tester.startGesture(
+      pasteCursor,
+      kind: PointerDeviceKind.mouse,
+    );
+    await movePaste.moveBy(const Offset(60, 40));
+    await movePaste.up();
+    await tester.pump();
+    await tester.tap(find.byTooltip('Apply paste'));
+    await tester.pump();
+    expect(sel.pastedClips, hasLength(1));
+    final expectedPage =
+        vp.screenToPage((pasteCursor + const Offset(60, 40)) - canvas.topLeft);
+    // Clip is 20x20 centered on cursor -> ox = center.dx - 10.
+    expect(sel.pastedClips.first.ox.toDouble(),
+        closeTo(expectedPage.dx - 10.0, 2.0),
+        reason: 'cursor paste + handle drag places the copy where moved');
+    // Draw a NEW 80x60 selection area after copying, then Paste + Apply ->
+    // scales the copied object to the newly drawn selection size!
+    sel.nextMask = SelMaskDto(
+      ox: 200,
+      oy: 250,
+      w: 80,
+      h: 60,
+      data: Uint8List(80 * 60),
+      edge: Uint32List.fromList([0]),
+    );
+    final drag2 = await tester.startGesture(
+      Offset(canvas.left + 100, canvas.top + 100),
+      kind: PointerDeviceKind.mouse,
+    );
+    await drag2.moveTo(Offset(canvas.left + 220, canvas.top + 180));
+    await drag2.up();
+    await tester.pump();
+    await tester.pump();
+    await tester.tap(find.byTooltip('Paste selection'));
+    await tester.pump();
+    await tester.pump();
+    await tester.tap(find.byTooltip('Apply paste'));
+    await tester.pump();
+    expect(sel.pastedClips, hasLength(2));
+    expect(sel.pastedClips.last.width, 80,
+        reason: 'paste after new selection scales width to new selection');
+    expect(sel.pastedClips.last.height, 60,
+        reason: 'paste after new selection scales height to new selection');
+    // Long-press Select button opens shape + Magic select popup.
+    await tester.longPress(find.byTooltip('Select — long-press for shapes'));
+    await tester.pumpAndSettle();
+    expect(find.text('Rectangle'), findsOneWidget);
+    expect(find.text('Magic select'), findsOneWidget);
+    await tester.tap(find.text('Magic select'));
     await tester.pumpAndSettle();
   });
 

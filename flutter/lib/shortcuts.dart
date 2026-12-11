@@ -38,6 +38,8 @@ final List<ShortcutDef> kShortcuts = <ShortcutDef>[
       ShortcutBinding(LogicalKeyboardKey.keyF.keyId, 'F', false, false)),
   ShortcutDef('select', 'Select tool',
       ShortcutBinding(LogicalKeyboardKey.keyS.keyId, 'S', false, false)),
+  ShortcutDef('eyedropper', 'Color picker',
+      ShortcutBinding(LogicalKeyboardKey.keyI.keyId, 'I', false, false)),
   ShortcutDef('copy', 'Copy selection',
       ShortcutBinding(LogicalKeyboardKey.keyC.keyId, 'C', true, false)),
   ShortcutDef('paste', 'Paste selection',

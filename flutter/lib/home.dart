@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart'
     show
@@ -16,6 +17,7 @@ import 'bridge/cells.dart';
 import 'bridge/library.dart';
 import 'bridge/selection.dart';
 import 'bridge/stroke.dart';
+import 'editor_widgets.dart';
 import 'library.dart';
 import 'providers.dart';
 import 'export.dart';
@@ -472,7 +474,22 @@ class _PageEditorState extends State<PageEditor> {
   List<String> _cellJson = const [];
   List<List<Offset>> _cellBorders = const [];
 
-  // Cell authoring state: chip selection + vertex drag-edit, and the
+  // Sidebar thumbnails, per-page cell lists, and collapsible chrome state.
+  bool _sidebarExpanded = true;
+  bool _toolbarAutoHide = false;
+  bool _toolbarOverlayOpen = false;
+  bool _swallowGestureAfterAutoHide = false;
+  final Map<String, ui.Image> _pageThumbs = <String, ui.Image>{};
+  final Map<String, List<String>> _cellsByPage = <String, List<String>>{};
+  final Map<String, List<List<Offset>>> _bordersByPage =
+      <String, List<List<Offset>>>{};
+  final Set<String> _expandedCellPages = <String>{};
+
+  // Hover cursor + last cursor page location (drives tool cursor & paste).
+  final ValueNotifier<Offset?> _hoverPos = ValueNotifier<Offset?>(null);
+  Offset? _lastCursorPage;
+
+  // Cell authoring state: sidebar selection + vertex drag-edit, and the
   // polygon-placement mode (tap corners on the page, Finish commits).
   String? _selectedCellId;
   bool _vertexEdit = false;
@@ -485,15 +502,20 @@ class _PageEditorState extends State<PageEditor> {
   List<ToolDto> _tools = const [];
   String _toolId = 'core.pen';
 
-  // Slice E: tool modes beyond stroke drawing — fill tap and selection
-  // (shape drag / magic flood), plus the marching-ants phase clock.
-  String _mode = 'draw'; // draw | fill | select
+  // Select is the initial tool (mouse pointer; never draws marks).
+  String _mode = 'select'; // select | draw | fill | eyedropper
   String _selShapeTool = 'rect'; // rect | square | ellipse | circle | magic
   SelMaskDto? _selMask;
   ClipDto? _clip;
+  bool _hasNewSelSinceCopy = false;
+  FloatingPaste? _floatingPaste;
+  FloatingPasteHandle? _floatingHandle;
+  Offset? _floatingDragStartPage;
+  Rect? _floatingStartRect;
+  double _floatingStartRot = 0;
+  double _floatingStartAngle = 0;
   Offset? _selDragStart;
   Offset? _selDragNow;
-  int _pasteN = 0;
   int _antsPhase = 0;
   Timer? _antsTimer;
   final GlobalKey _selectKey = GlobalKey();
@@ -582,13 +604,53 @@ class _PageEditorState extends State<PageEditor> {
     await _refreshHistory();
   }
 
+  /// GIMP Color Picker (Eyedropper): sample pixel under pointer into ink color.
+  Future<void> _pickColorAt(Offset page) async {
+    final s = _surface;
+    if (s == null) return;
+    final px = await widget.selectionBackend
+        .pixel(s, page.dx.round(), page.dy.round());
+    if (!mounted) return;
+    if (px != null && px.length >= 4 && px[3] > 0) {
+      setState(() => _color = Color.fromARGB(255, px[0], px[1], px[2]));
+    } else {
+      setState(() => _color = const Color(0xFFF4F1EA));
+    }
+  }
+
+  /// Magic select: selects the perimeter of the object under the tap; if the
+  /// tap lands on empty paper near an object, snaps outward in expanding rings
+  /// to the closest inked pixel and floods that object.
   Future<void> _magicSelect(Offset page) async {
     final s = _surface;
     if (s == null) return;
-    final m = await widget.selectionBackend
-        .flood(s, page.dx.round(), page.dy.round(), 32, 2);
+    final sx = page.dx.round();
+    final sy = page.dy.round();
+    var m = await widget.selectionBackend.flood(s, sx, sy, 48, 6);
+    if (m == null) {
+      // Snap to the closest inked object within 36 px when clicking near an edge.
+      const radii = <int>[4, 8, 14, 24, 36];
+      const dirs = 12;
+      outer:
+      for (final r in radii) {
+        for (var i = 0; i < dirs; i++) {
+          final ang = (2 * math.pi * i) / dirs;
+          final px = sx + (math.cos(ang) * r).round();
+          final py = sy + (math.sin(ang) * r).round();
+          if (px < 0 || py < 0 || px >= pageW || py >= pageH) continue;
+          final sample = await widget.selectionBackend.pixel(s, px, py);
+          if (sample != null && sample.length >= 4 && sample[3] > 20) {
+            m = await widget.selectionBackend.flood(s, px, py, 48, 6);
+            if (m != null) break outer;
+          }
+        }
+      }
+    }
     if (!mounted) return;
-    setState(() => _selMask = m);
+    setState(() {
+      _selMask = m;
+      if (m != null && _clip != null) _hasNewSelSinceCopy = true;
+    });
     if (m != null) _startAnts();
   }
 
@@ -602,6 +664,12 @@ class _PageEditorState extends State<PageEditor> {
       _selDragNow = null;
     });
     if (a == null || b == null) return;
+    // A zero-travel click in shape-select mode clears the current selection
+    // instead of creating a degenerate 1x1 mask (standard GIMP convention).
+    if ((a - b).distance < 3.0) {
+      _selClear();
+      return;
+    }
     final s = _surface;
     if (s == null) return;
     var x0 = a.dx.floor();
@@ -629,7 +697,10 @@ class _PageEditorState extends State<PageEditor> {
     }
     final m = await widget.selectionBackend.shape(s, kind, x0, y0, x1, y1);
     if (!mounted) return;
-    setState(() => _selMask = m);
+    setState(() {
+      _selMask = m;
+      if (m != null && _clip != null) _hasNewSelSinceCopy = true;
+    });
     if (m != null) _startAnts();
   }
 
@@ -652,7 +723,19 @@ class _PageEditorState extends State<PageEditor> {
     }
     if (r.dirty.isNotEmpty) await tiles.uploadDirty(r.dirty, tileSize);
   }
+
   Future<void> _selFlip(bool horizontal) async {
+    final fp = _floatingPaste;
+    if (fp != null) {
+      setState(() {
+        if (horizontal) {
+          fp.flipH = !fp.flipH;
+        } else {
+          fp.flipV = !fp.flipV;
+        }
+      });
+      return;
+    }
     final s = _surface;
     final m = _selMask;
     if (s == null || m == null) return;
@@ -660,6 +743,11 @@ class _PageEditorState extends State<PageEditor> {
   }
 
   Future<void> _selRotate() async {
+    final fp = _floatingPaste;
+    if (fp != null) {
+      setState(() => fp.rotation += math.pi / 2);
+      return;
+    }
     final s = _surface;
     final m = _selMask;
     if (s == null || m == null) return;
@@ -683,6 +771,10 @@ class _PageEditorState extends State<PageEditor> {
   }
 
   Future<void> _selErase() async {
+    if (_floatingPaste != null) {
+      _discardFloatingPaste();
+      return;
+    }
     final s = _surface;
     final m = _selMask;
     if (s == null || m == null) return;
@@ -712,44 +804,246 @@ class _PageEditorState extends State<PageEditor> {
   }
 
   Future<void> _selCopy() async {
+    final fp = _floatingPaste;
+    if (fp != null) {
+      _clip = resampleFloatingPaste(fp);
+      _hasNewSelSinceCopy = false;
+      return;
+    }
     final s = _surface;
     final m = _selMask;
     if (s == null || m == null) return;
     _clip = await widget.selectionBackend.extract(s, m);
+    _hasNewSelSinceCopy = false;
   }
 
-  /// Paste the clipboard selection repeatedly; each paste steps the offset so
-  /// consecutive pastes tile instead of stacking exactly.
+  /// Smart paste:
+  /// - If the user drew a new selection area after copying, scales the copy to
+  ///   fit that new selection's bounding box.
+  /// - Otherwise pastes at the cursor location (centered on `_lastCursorPage`),
+  ///   keeping the copied object's original size.
+  /// Pasted artwork enters an interactive floating state with move / resize /
+  /// rotate handles until committed (Enter, Apply, tap outside, or tool switch).
   Future<void> _selPaste() async {
     final s = _surface;
     final c = _clip;
     if (s == null || c == null) return;
-    _pasteN++;
-    final step = 12 * (_pasteN % 8);
-    final dirty = await widget.selectionBackend.paste(s, c, step, step);
-    if (dirty.isNotEmpty) await tiles.uploadDirty(dirty, tileSize);
+    if (_floatingPaste != null) {
+      await _commitFloatingPaste();
+    }
+    final Rect targetRect;
+    final m = _selMask;
+    if (_hasNewSelSinceCopy && m != null && m.w > 0 && m.h > 0) {
+      targetRect = Rect.fromLTWH(
+        m.ox.toDouble(),
+        m.oy.toDouble(),
+        m.w.toDouble(),
+        m.h.toDouble(),
+      );
+    } else {
+      final w = math.max(1.0, c.width.toDouble());
+      final h = math.max(1.0, c.height.toDouble());
+      final cursor = _lastCursorPage;
+      if (cursor != null) {
+        targetRect = Rect.fromCenter(center: cursor, width: w, height: h);
+      } else {
+        targetRect = Rect.fromLTWH(
+          (c.ox + 12).toDouble(),
+          (c.oy + 12).toDouble(),
+          w,
+          h,
+        );
+      }
+    }
+    final fp = FloatingPaste(
+      clip: c,
+      rect: targetRect,
+    );
+    setState(() {
+      _mode = 'select';
+      _selMask = null;
+      _antsTimer?.cancel();
+      _antsTimer = null;
+      _hasNewSelSinceCopy = false;
+      _floatingPaste?.dispose();
+      _floatingPaste = fp;
+    });
+    // Decode preview image asynchronously so handles appear immediately.
+    decodeClipImage(c).then((img) {
+      if (img == null) return;
+      if (!mounted || !identical(_floatingPaste, fp)) {
+        img.dispose();
+        return;
+      }
+      setState(() => fp.image = img);
+    });
   }
 
-  void _selClear() => setState(() {
-        _selMask = null;
-        _antsTimer?.cancel();
-        _antsTimer = null;
-      });
+  /// Bake the floating pasted object onto the raster surface at its current
+  /// position, scale, rotation, and flip state.
+  Future<void> _commitFloatingPaste() async {
+    final fp = _floatingPaste;
+    final s = _surface;
+    if (fp == null) return;
+    setState(() {
+      _floatingPaste = null;
+      _floatingHandle = null;
+    });
+    if (s != null) {
+      final transformed = resampleFloatingPaste(fp);
+      final dirty = await widget.selectionBackend.paste(s, transformed, 0, 0);
+      if (dirty.isNotEmpty) await tiles.uploadDirty(dirty, tileSize);
+      await _refreshHistory();
+      await _clipGutters();
+    }
+    fp.dispose();
+  }
 
-  /// Long-press popup on the Select button: shape presets + magic select.
+  void _discardFloatingPaste() {
+    final fp = _floatingPaste;
+    if (fp == null) return;
+    setState(() {
+      _floatingPaste = null;
+      _floatingHandle = null;
+    });
+    fp.dispose();
+  }
+
+  void _updateFloatingDrag(Offset pagePt) {
+    final fp = _floatingPaste;
+    final handle = _floatingHandle;
+    final startPt = _floatingDragStartPage;
+    final startRect = _floatingStartRect;
+    if (fp == null || handle == null || startPt == null || startRect == null) {
+      return;
+    }
+    if (handle == FloatingPasteHandle.move) {
+      final delta = pagePt - startPt;
+      setState(() => fp.rect = startRect.shift(delta));
+      return;
+    }
+    if (handle == FloatingPasteHandle.rotate) {
+      final c = startRect.center;
+      final angle = math.atan2(pagePt.dy - c.dy, pagePt.dx - c.dx);
+      setState(() => fp.rotation = _floatingStartRot + (angle - _floatingStartAngle));
+      return;
+    }
+    // Corner / edge resize in the start box's unrotated local frame so handles
+    // feel natural even after rotation, keeping the opposite anchor pinned.
+    final cos = math.cos(-_floatingStartRot);
+    final sin = math.sin(-_floatingStartRot);
+    final rel = pagePt - startRect.center;
+    final lx = rel.dx * cos - rel.dy * sin;
+    final ly = rel.dx * sin + rel.dy * cos;
+    var left = -startRect.width / 2;
+    var right = startRect.width / 2;
+    var top = -startRect.height / 2;
+    var bottom = startRect.height / 2;
+    const minSide = 8.0;
+    switch (handle) {
+      case FloatingPasteHandle.topLeft:
+        left = math.min(lx, right - minSide);
+        top = math.min(ly, bottom - minSide);
+      case FloatingPasteHandle.topRight:
+        right = math.max(lx, left + minSide);
+        top = math.min(ly, bottom - minSide);
+      case FloatingPasteHandle.bottomLeft:
+        left = math.min(lx, right - minSide);
+        bottom = math.max(ly, top + minSide);
+      case FloatingPasteHandle.bottomRight:
+        right = math.max(lx, left + minSide);
+        bottom = math.max(ly, top + minSide);
+      case FloatingPasteHandle.top:
+        top = math.min(ly, bottom - minSide);
+      case FloatingPasteHandle.bottom:
+        bottom = math.max(ly, top + minSide);
+      case FloatingPasteHandle.left:
+        left = math.min(lx, right - minSide);
+      case FloatingPasteHandle.right:
+        right = math.max(lx, left + minSide);
+      case FloatingPasteHandle.move:
+      case FloatingPasteHandle.rotate:
+        break;
+    }
+    final localCenterShift = Offset((left + right) / 2, (top + bottom) / 2);
+    final fcos = math.cos(_floatingStartRot);
+    final fsin = math.sin(_floatingStartRot);
+    final worldCenter = startRect.center +
+        Offset(
+          localCenterShift.dx * fcos - localCenterShift.dy * fsin,
+          localCenterShift.dx * fsin + localCenterShift.dy * fcos,
+        );
+    setState(() {
+      fp.rect = Rect.fromCenter(
+        center: worldCenter,
+        width: right - left,
+        height: bottom - top,
+      );
+    });
+  }
+
+  void _selClear() {
+    if (_floatingPaste != null) {
+      _discardFloatingPaste();
+      return;
+    }
+    setState(() {
+      _selMask = null;
+      _antsTimer?.cancel();
+      _antsTimer = null;
+    });
+  }
+
+  /// Long-press / right-click popup on the Select button: shape presets +
+  /// magic select (closest object perimeter).
   Future<void> _showSelMenu() async {
     final box = _selectKey.currentContext?.findRenderObject() as RenderBox?;
     final origin = box?.localToGlobal(Offset.zero) ?? Offset.zero;
     final tool = await showMenu<String>(
       context: context,
       position: RelativeRect.fromLTRB(
-          origin.dx, origin.dy + 48, origin.dx + 220, origin.dy),
+          origin.dx, origin.dy + 48, origin.dx + 240, origin.dy),
       items: const [
-        PopupMenuItem(value: 'rect', child: Text('Rectangle')),
-        PopupMenuItem(value: 'square', child: Text('Square')),
-        PopupMenuItem(value: 'ellipse', child: Text('Oval')),
-        PopupMenuItem(value: 'circle', child: Text('Circle')),
-        PopupMenuItem(value: 'magic', child: Text('Magic select')),
+        PopupMenuItem(
+          value: 'rect',
+          child: Row(children: [
+            Icon(Icons.crop_square, size: 18),
+            SizedBox(width: 8),
+            Text('Rectangle'),
+          ]),
+        ),
+        PopupMenuItem(
+          value: 'square',
+          child: Row(children: [
+            Icon(Icons.check_box_outline_blank, size: 18),
+            SizedBox(width: 8),
+            Text('Square'),
+          ]),
+        ),
+        PopupMenuItem(
+          value: 'ellipse',
+          child: Row(children: [
+            Icon(Icons.panorama_fish_eye, size: 18),
+            SizedBox(width: 8),
+            Text('Oval'),
+          ]),
+        ),
+        PopupMenuItem(
+          value: 'circle',
+          child: Row(children: [
+            Icon(Icons.circle_outlined, size: 18),
+            SizedBox(width: 8),
+            Text('Circle'),
+          ]),
+        ),
+        PopupMenuItem(
+          value: 'magic',
+          child: Row(children: [
+            Icon(Icons.auto_fix_high, size: 18),
+            SizedBox(width: 8),
+            Text('Magic select'),
+          ]),
+        ),
       ],
     );
     if (tool != null && mounted) {
@@ -758,6 +1052,15 @@ class _PageEditorState extends State<PageEditor> {
         _selShapeTool = tool;
       });
     }
+  }
+
+  String get _activeCursorToolKey {
+    if (_mode == 'select') {
+      return _selShapeTool == 'magic' ? 'magic' : 'select';
+    }
+    if (_mode == 'fill') return 'fill';
+    if (_mode == 'eyedropper') return 'eyedropper';
+    return _toolId;
   }
 
   Widget _selBtn(String label, IconData icon, VoidCallback onPressed) {
@@ -848,6 +1151,10 @@ class _PageEditorState extends State<PageEditor> {
     final ctrl = hw.isControlPressed || hw.isMetaPressed;
     final shift = hw.isShiftPressed;
     final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.enter && _floatingPaste != null) {
+      _commitFloatingPaste();
+      return;
+    }
     // Handle common keyboard aliases for Ctrl++ / numpad zoom chords even when
     // Shift is held to type '+' on US layouts.
     if (ctrl) {
@@ -898,19 +1205,25 @@ class _PageEditorState extends State<PageEditor> {
       case 'redo':
         _redo();
       case 'pen':
+        _commitFloatingPaste();
         setState(() {
           _mode = 'draw';
           _toolId = 'core.pen';
         });
       case 'eraser':
+        _commitFloatingPaste();
         setState(() {
           _mode = 'draw';
           _toolId = 'core.eraser';
         });
       case 'fill':
+        _commitFloatingPaste();
         setState(() => _mode = 'fill');
       case 'select':
         setState(() => _mode = 'select');
+      case 'eyedropper':
+        _commitFloatingPaste();
+        setState(() => _mode = 'eyedropper');
       case 'copy':
         _selCopy();
       case 'paste':
@@ -991,9 +1304,22 @@ class _PageEditorState extends State<PageEditor> {
         ? initial
         : (pages.isEmpty ? null : pages.first.id);
     if (first != null) await _openPage(first);
+    // Load cell metadata for any other pages so their thumbnails & collapsible
+    // cell lists render immediately in the left bar.
+    for (final p in pages) {
+      if (p.id == first) continue;
+      final cj = await widget.library.cells(widget.book.id, p.id);
+      final borders = await _bordersFor(cj);
+      if (!mounted) return;
+      setState(() {
+        _cellsByPage[p.id] = cj;
+        _bordersByPage[p.id] = borders;
+      });
+    }
   }
 
   Future<void> _openPage(String id) async {
+    await _commitFloatingPaste();
     await _saveAndCloseCurrent();
     final surface = await widget.library.pageOpen(widget.book.id, id);
     if (!mounted) return;
@@ -1024,6 +1350,11 @@ class _PageEditorState extends State<PageEditor> {
     setState(() {
       _cellJson = cellJson;
       _cellBorders = borders;
+      _cellsByPage[id] = cellJson;
+      _bordersByPage[id] = borders;
+      if (cellJson.isNotEmpty) _expandedCellPages.add(id);
+      _selectedCellId = null;
+      _vertexEdit = false;
     });
     await _refreshHistory();
     await _clipGutters();
@@ -1091,6 +1422,18 @@ class _PageEditorState extends State<PageEditor> {
   Future<void> _saveAndCloseCurrent() async {
     final s = _surface;
     final pid = _pageId;
+    if (pid != null && tiles.loaded.isNotEmpty) {
+      final thumb = await capturePageThumbnail(
+        tiles: tiles,
+        pageW: pageW,
+        pageH: pageH,
+        tileSize: tileSize,
+      );
+      if (thumb != null) {
+        _pageThumbs[pid]?.dispose();
+        _pageThumbs[pid] = thumb;
+      }
+    }
     _surface = null;
     _pageId = null;
     _ctrl = null;
@@ -1107,6 +1450,13 @@ class _PageEditorState extends State<PageEditor> {
     _antsTimer?.cancel();
     _antsTimer = null;
     _keyFocus.dispose();
+    _hoverPos.dispose();
+    _floatingPaste?.dispose();
+    _floatingPaste = null;
+    for (final img in _pageThumbs.values) {
+      img.dispose();
+    }
+    _pageThumbs.clear();
     final s = _surface;
     final pid = _pageId;
     final c = _ctrl;
@@ -1176,6 +1526,9 @@ class _PageEditorState extends State<PageEditor> {
     setState(() {
       _cellJson = cellJson;
       _cellBorders = borders;
+      _cellsByPage[pid] = cellJson;
+      _bordersByPage[pid] = borders;
+      if (cellJson.isNotEmpty) _expandedCellPages.add(pid);
     });
     await _clipGutters();
   }
@@ -1347,6 +1700,538 @@ class _PageEditorState extends State<PageEditor> {
         size: _size,
       );
 
+  Widget _workspaceRow(BuildContext context) {
+    return Row(
+      children: [
+        if (_sidebarExpanded) _pageList(),
+        SidebarCollapseRail(
+          expanded: _sidebarExpanded,
+          onToggle: () => setState(() => _sidebarExpanded = !_sidebarExpanded),
+        ),
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final vw = constraints.maxWidth;
+              final vh = constraints.maxHeight;
+              // Pan clamp bounds: the page can never be panned out of
+              // this pane.
+              vp.setBounds(vw, vh, pageW, pageH);
+              if (vw > 120 && vh > 120) {
+                if (!_fitted ||
+                    (!_userTransformed && (vw != _lastVw || vh != _lastVh))) {
+                  vp.fit(pageW, pageH, vw, vh, notify: false);
+                  _fitted = true;
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted) vp.notify();
+                  });
+                }
+                _lastVw = vw;
+                _lastVh = vh;
+              }
+              return ClipRect(
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.none,
+                  onHover: (e) {
+                    _hoverPos.value = e.localPosition;
+                    _lastCursorPage = vp.screenToPage(e.localPosition);
+                  },
+                  onExit: (_) => _hoverPos.value = null,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      // UX-R3-01: comic-paper sheet under the raster so
+                      // dark ink stays visible; repaints on vp transforms.
+                      CustomPaint(
+                        painter: _PaperPainter(vp, pageW, pageH),
+                      ),
+                      Listener(
+                        onPointerDown: (e) {
+                          _kind = e.kind;
+                          _lastCursorPage = vp.screenToPage(e.localPosition);
+                          // Autohide toolbar dismissal: initial touch on the
+                          // drawing area hides the overlay without marking.
+                          if (_toolbarAutoHide && _toolbarOverlayOpen) {
+                            setState(() => _toolbarOverlayOpen = false);
+                            _swallowGestureAfterAutoHide = true;
+                            return;
+                          }
+                          if (e.buttons == kMiddleMouseButton) {
+                            // Desktop parity: middle-drag pans in any mode,
+                            // never strokes.
+                            _userTransformed = true;
+                            _panDrag = true;
+                            _panLast = e.position;
+                            return;
+                          }
+                          if (_polyMode) {
+                            _polyPts.add(vp.screenToPage(e.localPosition));
+                            setState(() {});
+                            return;
+                          }
+                          if (_mode == 'eyedropper') {
+                            _pickColorAt(vp.screenToPage(e.localPosition));
+                            return;
+                          }
+                          if (_mode == 'fill') {
+                            _floodAt(vp.screenToPage(e.localPosition));
+                            return;
+                          }
+                          if (_mode == 'select') {
+                            final fp = _floatingPaste;
+                            if (fp != null) {
+                              final hit = hitTestFloatingPaste(
+                                  fp, vp, e.localPosition);
+                              if (hit != null) {
+                                final p = vp.screenToPage(e.localPosition);
+                                _floatingHandle = hit;
+                                _floatingDragStartPage = p;
+                                _floatingStartRect = fp.rect;
+                                _floatingStartRot = fp.rotation;
+                                _floatingStartAngle = math.atan2(
+                                  p.dy - fp.rect.center.dy,
+                                  p.dx - fp.rect.center.dx,
+                                );
+                                return;
+                              }
+                              // Clicking outside the pasted object commits it
+                              // to the canvas without drawing marks.
+                              _commitFloatingPaste();
+                              return;
+                            }
+                            final p = vp.screenToPage(e.localPosition);
+                            if (_selShapeTool == 'magic') {
+                              _magicSelect(p);
+                            } else if (_isDrawKind(e.kind)) {
+                              setState(() {
+                                _selDragStart = p;
+                                _selDragNow = p;
+                              });
+                            }
+                            return;
+                          }
+                          if (_vertexEdit && _isDrawKind(e.kind)) {
+                            final idx = _nearestVertex(e.localPosition);
+                            if (idx != null) {
+                              setState(() {
+                                _dragVertex = idx;
+                                _dragPos = vp.screenToPage(e.localPosition);
+                              });
+                              return;
+                            }
+                          }
+                          if (_isDrawKind(e.kind)) {
+                            _drawing = true;
+                            _clock
+                              ..reset()
+                              ..start();
+                            final tool =
+                                e.kind == PointerDeviceKind.invertedStylus
+                                    ? 'core.eraser'
+                                    : _toolId;
+                            final c = _ctrl;
+                            if (c != null) {
+                              // BUG-R3-04: queue begin + the down sample so
+                              // fast strokes never feed a null session and
+                              // taps place a dot.
+                              _feedQ = _feedQ.then(
+                                  (_) => c.begin(tool, config: _config()));
+                              _feedSample(e);
+                            }
+                          }
+                        },
+                        onPointerMove: (e) {
+                          _lastCursorPage = vp.screenToPage(e.localPosition);
+                          if (e.kind == PointerDeviceKind.mouse) {
+                            _hoverPos.value = e.localPosition;
+                          }
+                          if (_swallowGestureAfterAutoHide) return;
+                          if (_panDrag) {
+                            final last = _panLast;
+                            if (last != null) {
+                              vp.panBy(e.position.dx - last.dx,
+                                  e.position.dy - last.dy);
+                            }
+                            _panLast = e.position;
+                            return;
+                          }
+                          if (_floatingHandle != null) {
+                            _updateFloatingDrag(
+                                vp.screenToPage(e.localPosition));
+                            return;
+                          }
+                          if (_selDragStart != null) {
+                            setState(() => _selDragNow =
+                                vp.screenToPage(e.localPosition));
+                            return;
+                          }
+                          if (_dragVertex != null) {
+                            setState(() =>
+                                _dragPos = vp.screenToPage(e.localPosition));
+                            return;
+                          }
+                          if (_drawing) _feedSample(e);
+                        },
+                        onPointerUp: (_) {
+                          if (_swallowGestureAfterAutoHide) {
+                            _swallowGestureAfterAutoHide = false;
+                            return;
+                          }
+                          if (_panDrag) {
+                            _panDrag = false;
+                            _panLast = null;
+                            return;
+                          }
+                          if (_floatingHandle != null) {
+                            _floatingHandle = null;
+                            _floatingDragStartPage = null;
+                            _floatingStartRect = null;
+                            return;
+                          }
+                          if (_selDragStart != null) {
+                            _commitShapeDrag();
+                            return;
+                          }
+                          if (_dragVertex != null) {
+                            final idx = _dragVertex!;
+                            final pos = _dragPos;
+                            setState(() {
+                              _dragVertex = null;
+                              _dragPos = null;
+                            });
+                            if (pos != null) _commitVertex(idx, pos);
+                            return;
+                          }
+                          if (_drawing) {
+                            _drawing = false;
+                            final c = _ctrl;
+                            if (c != null) {
+                              // undo depth refreshes once the stroke closed,
+                              // then the gutter clip trims stray ink
+                              c.end().then((_) async {
+                                await _refreshHistory();
+                                await _clipGutters();
+                              });
+                            }
+                          }
+                        },
+                        onPointerCancel: (_) {
+                          _swallowGestureAfterAutoHide = false;
+                          _floatingHandle = null;
+                          _floatingDragStartPage = null;
+                          _floatingStartRect = null;
+                          // BUG-R3-04: palm rejection / system takeover must
+                          // not leave the stroke session open.
+                          _panDrag = false;
+                          _panLast = null;
+                          if (_drawing) {
+                            _drawing = false;
+                            final c = _ctrl;
+                            if (c != null) {
+                              _feedQ = _feedQ
+                                  .then((_) => c.end())
+                                  .then((_) => _refreshHistory());
+                            }
+                          }
+                        },
+                        onPointerPanZoomStart: (e) {
+                          // Native desktop (Linux/macOS/Windows) trackpads
+                          // deliver two-finger pan/pinch via PanZoom events
+                          // without firing onPointerDown — handle them here
+                          // so a prior mouse click never leaves _kind stuck
+                          // on mouse and drops trackpad pinch zoom.
+                          _kind = e.kind;
+                          _trackpadPanZoom = true;
+                          _lastTrackpadScale = 1.0;
+                          _lastTrackpadRot = 0.0;
+                        },
+                        onPointerPanZoomUpdate: (e) {
+                          _userTransformed = true;
+                          if (e.panDelta != Offset.zero) {
+                            vp.panBy(e.panDelta.dx, e.panDelta.dy);
+                          }
+                          if (e.scale.isFinite &&
+                              e.scale > 0 &&
+                              _lastTrackpadScale > 0 &&
+                              e.scale != _lastTrackpadScale) {
+                            vp.zoomAt(
+                              e.scale / _lastTrackpadScale,
+                              e.localPosition.dx,
+                              e.localPosition.dy,
+                            );
+                          }
+                          if (e.rotation.isFinite &&
+                              e.rotation != _lastTrackpadRot) {
+                            vp.rotateAt(
+                              e.rotation - _lastTrackpadRot,
+                              e.localPosition.dx,
+                              e.localPosition.dy,
+                            );
+                          }
+                          _lastTrackpadScale =
+                              e.scale.isFinite && e.scale > 0 ? e.scale : 1.0;
+                          _lastTrackpadRot =
+                              e.rotation.isFinite ? e.rotation : 0.0;
+                        },
+                        onPointerPanZoomEnd: (_) {
+                          _trackpadPanZoom = false;
+                          _lastTrackpadScale = 1.0;
+                          _lastTrackpadRot = 0.0;
+                        },
+                        onPointerSignal: (e) {
+                          _userTransformed = true;
+                          if (e is PointerScaleEvent) {
+                            if (e.scale.isFinite && e.scale > 0) {
+                              vp.zoomAt(
+                                e.scale,
+                                e.localPosition.dx,
+                                e.localPosition.dy,
+                              );
+                            }
+                            return;
+                          }
+                          if (e is! PointerScrollEvent) return;
+                          final hw = HardwareKeyboard.instance;
+                          if (hw.isControlPressed || hw.isMetaPressed) {
+                            if (e.scrollDelta.dy != 0) {
+                              final factor = math
+                                  .exp(-e.scrollDelta.dy * 0.002)
+                                  .clamp(0.5, 2.0);
+                              vp.zoomAt(
+                                factor,
+                                e.localPosition.dx,
+                                e.localPosition.dy,
+                              );
+                            }
+                          } else {
+                            vp.panBy(-e.scrollDelta.dx, -e.scrollDelta.dy);
+                          }
+                        },
+                        child: GestureDetector(
+                          onScaleStart: (_) {
+                            _lastScale = 1;
+                            _lastRot = 0;
+                          },
+                          onScaleUpdate: (s) {
+                            if (_swallowGestureAfterAutoHide) return;
+                            if (_trackpadPanZoom ||
+                                _kind == PointerDeviceKind.trackpad) {
+                              return;
+                            }
+                            if (_polyMode ||
+                                _selDragStart != null ||
+                                _floatingHandle != null ||
+                                _mode == 'eyedropper') {
+                              return;
+                            }
+                            final kind = _kind;
+                            if (kind != null && _isDrawKind(kind)) return;
+                            _userTransformed = true;
+                            vp.panBy(
+                                s.focalPointDelta.dx, s.focalPointDelta.dy);
+                            if (_lastScale > 0 && s.scale != _lastScale) {
+                              vp.zoomAt(s.scale / _lastScale,
+                                  s.localFocalPoint.dx, s.localFocalPoint.dy);
+                            }
+                            if (s.rotation != _lastRot) {
+                              vp.rotateAt(s.rotation - _lastRot,
+                                  s.localFocalPoint.dx, s.localFocalPoint.dy);
+                            }
+                            _lastScale = s.scale > 0 ? s.scale : 1;
+                            _lastRot = s.rotation;
+                          },
+                          child: RepaintBoundary(
+                            child: RasterPane(
+                              tiles: tiles,
+                              tileSize: tileSize,
+                              viewport: vp,
+                            ),
+                          ),
+                        ),
+                      ),
+                      IgnorePointer(
+                        child: CustomPaint(
+                          painter: _CellOverlayPainter(
+                            _cellBorders,
+                            vp,
+                            polyPts: _polyPts,
+                            handles: _vertexHandles(),
+                            selRect: _selDragStart != null &&
+                                    _selDragNow != null
+                                ? Rect.fromPoints(
+                                    _selDragStart!, _selDragNow!)
+                                : null,
+                          ),
+                        ),
+                      ),
+                      if (_floatingPaste != null)
+                        IgnorePointer(
+                          child: CustomPaint(
+                            key: const Key('floating-paste-overlay'),
+                            painter: FloatingPastePainter(vp, _floatingPaste!),
+                          ),
+                        ),
+                      if (_polyMode)
+                        Positioned(
+                          top: 8,
+                          left: 0,
+                          right: 0,
+                          child: Center(
+                            child: Material(
+                              color:
+                                  Theme.of(context).colorScheme.inverseSurface,
+                              borderRadius: BorderRadius.circular(8),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 12, vertical: 6),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      'Polygon cell: tap to add corners '
+                                      '(${_polyPts.length})',
+                                      style: TextStyle(
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .onInverseSurface,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    TextButton(
+                                      onPressed: _polyPts.length >= 3
+                                          ? _finishPolygon
+                                          : null,
+                                      child: const Text('Finish'),
+                                    ),
+                                    TextButton(
+                                      onPressed: _cancelPolygon,
+                                      child: const Text('Cancel'),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      if (_selMask != null ||
+                          (_selDragStart != null && _selDragNow != null))
+                        IgnorePointer(
+                          child: CustomPaint(
+                            painter: _AntsHostPainter(
+                              vp,
+                              AntsPainter(
+                                edges: _selMask == null
+                                    ? const []
+                                    : maskEdgeOffsets(_selMask!),
+                                phase: _antsPhase,
+                                scale: vp.scale,
+                              ),
+                            ),
+                          ),
+                        ),
+                      if (_floatingPaste != null)
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          bottom: 8,
+                          child: Center(
+                            child: Material(
+                              elevation: 4,
+                              borderRadius: BorderRadius.circular(10),
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .surfaceContainer,
+                              child: SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    _selBtn('Apply paste', Icons.check,
+                                        _commitFloatingPaste),
+                                    _selBtn('Copy selection', Icons.copy,
+                                        _selCopy),
+                                    _selBtn('Flip horizontal', Icons.flip,
+                                        () => _selFlip(true)),
+                                    _selBtn('Flip vertical', Icons.flip,
+                                        () => _selFlip(false)),
+                                    _selBtn('Rotate 90',
+                                        Icons.rotate_90_degrees_cw, _selRotate),
+                                    _selBtn('Discard paste', Icons.close,
+                                        _discardFloatingPaste),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        )
+                      else if (_selMask != null)
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          bottom: 8,
+                          child: Center(
+                            child: Material(
+                              elevation: 4,
+                              borderRadius: BorderRadius.circular(10),
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .surfaceContainer,
+                              child: SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    _selBtn('Copy selection', Icons.copy,
+                                        _selCopy),
+                                    _selBtn('Paste selection',
+                                        Icons.content_paste, _selPaste),
+                                    _selBtn('Flip horizontal', Icons.flip,
+                                        () => _selFlip(true)),
+                                    _selBtn('Flip vertical', Icons.flip,
+                                        () => _selFlip(false)),
+                                    _selBtn('Rotate 90',
+                                        Icons.rotate_90_degrees_cw, _selRotate),
+                                    _selBtn('Grow', Icons.add_circle_outline,
+                                        _selGrow),
+                                    _selBtn('Shrink',
+                                        Icons.remove_circle_outline, _selShrink),
+                                    _selBtn('Erase', Icons.delete_outline,
+                                        _selErase),
+                                    _selBtn('Invert', Icons.invert_colors,
+                                        _selInvert),
+                                    _selBtn('Recolor with ink', Icons.colorize,
+                                        _selRecolor),
+                                    _selBtn(
+                                        'Deselect', Icons.close, _selClear),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      // Tool hover cursor: active tool icon with its top point
+                      // aligned directly to the hovered pointer position.
+                      ValueListenableBuilder<Offset?>(
+                        valueListenable: _hoverPos,
+                        builder: (context, pos, _) {
+                          if (pos == null) return const SizedBox.shrink();
+                          return ToolHoverCursor(
+                            key: const Key('tool-hover-cursor'),
+                            toolKey: _activeCursorToolKey,
+                            position: pos,
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     // Slice H: the editor owns keyboard focus so shortcuts dispatch here.
@@ -1354,433 +2239,34 @@ class _PageEditorState extends State<PageEditor> {
       focusNode: _keyFocus,
       autofocus: true,
       onKeyEvent: _onKey,
-      child: Column(
-        children: [
-          _toolbar(context),
-        Expanded(
-          child: Row(
-            children: [
-              _pageList(),
-              const VerticalDivider(width: 1),
-              Expanded(
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    final vw = constraints.maxWidth;
-                    final vh = constraints.maxHeight;
-                    // Pan clamp bounds: the page can never be panned out of
-                    // this pane (user report: it slid toward the bars).
-                    vp.setBounds(vw, vh, pageW, pageH);
-                    if (vw > 120 && vh > 120) {
-                      if (!_fitted ||
-                          (!_userTransformed &&
-                              (vw != _lastVw || vh != _lastVh))) {
-                        vp.fit(pageW, pageH, vw, vh, notify: false);
-                        _fitted = true;
-                        WidgetsBinding.instance.addPostFrameCallback((_) {
-                          if (mounted) vp.notify();
-                        });
-                      }
-                      _lastVw = vw;
-                      _lastVh = vh;
-                    }
-                    return ClipRect(
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                        // UX-R3-01: comic-paper sheet under the raster so
-                        // dark ink stays visible; repaints on vp transforms.
-                        CustomPaint(
-                          painter: _PaperPainter(vp, pageW, pageH),
-                        ),
-                        Listener(
-                          onPointerDown: (e) {
-                            _kind = e.kind;
-                            if (e.buttons == kMiddleMouseButton) {
-                              // Desktop parity (old web app): middle-drag
-                              // pans the page in any mode, never strokes.
-                              _userTransformed = true;
-                              _panDrag = true;
-                              _panLast = e.position;
-                              return;
-                            }
-                            if (_polyMode) {
-                              // polygon placement: every tap is a corner
-                              _polyPts.add(vp.screenToPage(e.localPosition));
-                              setState(() {});
-                              return;
-                            }
-                            if (_mode == 'fill') {
-                              _floodAt(vp.screenToPage(e.localPosition));
-                              return;
-                            }
-                            if (_mode == 'select') {
-                              final p = vp.screenToPage(e.localPosition);
-                              if (_selShapeTool == 'magic') {
-                                _magicSelect(p);
-                              } else {
-                                setState(() {
-                                  _selDragStart = p;
-                                  _selDragNow = p;
-                                });
-                              }
-                              return;
-                            }
-                            if (_vertexEdit && _isDrawKind(e.kind)) {
-                              final idx = _nearestVertex(e.localPosition);
-                              if (idx != null) {
-                                setState(() {
-                                  _dragVertex = idx;
-                                  _dragPos = vp.screenToPage(e.localPosition);
-                                });
-                                return;
-                              }
-                            }
-                            if (_isDrawKind(e.kind)) {
-                              _drawing = true;
-                              _clock
-                                ..reset()
-                                ..start();
-                              final tool =
-                                  e.kind == PointerDeviceKind.invertedStylus
-                                      ? 'core.eraser'
-                                      : _toolId;
-                              final c = _ctrl;
-                              if (c != null) {
-                                // BUG-R3-04: queue begin + the down sample so
-                                // fast strokes never feed a null session and
-                                // taps place a dot.
-                                _feedQ = _feedQ
-                                    .then((_) => c.begin(tool, config: _config()));
-                                _feedSample(e);
-                              }
-                            }
-                          },
-                          onPointerMove: (e) {
-                            if (_panDrag) {
-                              final last = _panLast;
-                              if (last != null) {
-                                vp.panBy(e.position.dx - last.dx,
-                                    e.position.dy - last.dy);
-                              }
-                              _panLast = e.position;
-                              return;
-                            }
-                            if (_selDragStart != null) {
-                              setState(() => _selDragNow =
-                                  vp.screenToPage(e.localPosition));
-                              return;
-                            }
-                            if (_dragVertex != null) {
-                              setState(() =>
-                                  _dragPos = vp.screenToPage(e.localPosition));
-                              return;
-                            }
-                            if (_drawing) _feedSample(e);
-                          },
-                          onPointerUp: (_) {
-                            if (_panDrag) {
-                              _panDrag = false;
-                              _panLast = null;
-                              return;
-                            }
-                            if (_selDragStart != null) {
-                              _commitShapeDrag();
-                              return;
-                            }
-                            if (_dragVertex != null) {
-                              final idx = _dragVertex!;
-                              final pos = _dragPos;
-                              setState(() {
-                                _dragVertex = null;
-                                _dragPos = null;
-                              });
-                              if (pos != null) _commitVertex(idx, pos);
-                              return;
-                            }
-                            if (_drawing) {
-                              _drawing = false;
-                              final c = _ctrl;
-                              if (c != null) {
-                                // undo depth refreshes once the stroke closed,
-                                // then the gutter clip trims stray ink
-                                c.end().then((_) async {
-                                  await _refreshHistory();
-                                  await _clipGutters();
-                                });
-                              }
-                            }
-                          },
-                          onPointerCancel: (_) {
-                            // BUG-R3-04: palm rejection / system takeover must
-                            // not leave the stroke session open.
-                            _panDrag = false;
-                            _panLast = null;
-                            if (_drawing) {
-                              _drawing = false;
-                              final c = _ctrl;
-                              if (c != null) {
-                                _feedQ = _feedQ
-                                    .then((_) => c.end())
-                                    .then((_) => _refreshHistory());
-                              }
-                            }
-                          },
-                          onPointerPanZoomStart: (e) {
-                            // Native desktop (Linux/macOS/Windows) trackpads
-                            // deliver two-finger pan/pinch via PanZoom events
-                            // without firing onPointerDown — handle them here
-                            // so a prior mouse click never leaves _kind stuck
-                            // on mouse and drops trackpad pinch zoom.
-                            _kind = e.kind;
-                            _trackpadPanZoom = true;
-                            _lastTrackpadScale = 1.0;
-                            _lastTrackpadRot = 0.0;
-                          },
-                          onPointerPanZoomUpdate: (e) {
-                            _userTransformed = true;
-                            if (e.panDelta != Offset.zero) {
-                              vp.panBy(e.panDelta.dx, e.panDelta.dy);
-                            }
-                            if (e.scale.isFinite &&
-                                e.scale > 0 &&
-                                _lastTrackpadScale > 0 &&
-                                e.scale != _lastTrackpadScale) {
-                              vp.zoomAt(
-                                e.scale / _lastTrackpadScale,
-                                e.localPosition.dx,
-                                e.localPosition.dy,
-                              );
-                            }
-                            if (e.rotation.isFinite &&
-                                e.rotation != _lastTrackpadRot) {
-                              vp.rotateAt(
-                                e.rotation - _lastTrackpadRot,
-                                e.localPosition.dx,
-                                e.localPosition.dy,
-                              );
-                            }
-                            _lastTrackpadScale =
-                                e.scale.isFinite && e.scale > 0 ? e.scale : 1.0;
-                            _lastTrackpadRot =
-                                e.rotation.isFinite ? e.rotation : 0.0;
-                          },
-                          onPointerPanZoomEnd: (_) {
-                            _trackpadPanZoom = false;
-                            _lastTrackpadScale = 1.0;
-                            _lastTrackpadRot = 0.0;
-                          },
-                          onPointerSignal: (e) {
-                            _userTransformed = true;
-                            if (e is PointerScaleEvent) {
-                              // Web engine converts trackpad pinch and
-                              // ctrl+wheel into a SCALE signal; InteractiveViewer
-                              // convention: `scale` is the per-event factor.
-                              if (e.scale.isFinite && e.scale > 0) {
-                                vp.zoomAt(
-                                  e.scale,
-                                  e.localPosition.dx,
-                                  e.localPosition.dy,
-                                );
-                              }
-                              return;
-                            }
-                            if (e is! PointerScrollEvent) return;
-                            // Browser convention: a plain wheel / two-finger
-                            // trackpad scroll PANS the page; Ctrl/Cmd+wheel
-                            // zooms smoothly at the cursor.
-                            final hw = HardwareKeyboard.instance;
-                            if (hw.isControlPressed || hw.isMetaPressed) {
-                              if (e.scrollDelta.dy != 0) {
-                                final factor = math
-                                    .exp(-e.scrollDelta.dy * 0.002)
-                                    .clamp(0.5, 2.0);
-                                vp.zoomAt(
-                                  factor,
-                                  e.localPosition.dx,
-                                  e.localPosition.dy,
-                                );
-                              }
-                            } else {
-                              vp.panBy(-e.scrollDelta.dx, -e.scrollDelta.dy);
-                            }
-                          },
-                          child: GestureDetector(
-                            onScaleStart: (_) {
-                              _lastScale = 1;
-                              _lastRot = 0;
-                            },
-                            onScaleUpdate: (s) {
-                              // Trackpad pan/pinch is already applied by
-                              // Listener.onPointerPanZoomUpdate; avoid double
-                              // scaling/panning.
-                              if (_trackpadPanZoom ||
-                                  _kind == PointerDeviceKind.trackpad) {
-                                return;
-                              }
-                              if (_polyMode || _mode == 'select') {
-                                return; // taps/drag place corners + shapes
-                              }
-                              final kind = _kind;
-                              if (kind != null && _isDrawKind(kind)) return;
-                              _userTransformed = true;
-                              vp.panBy(
-                                  s.focalPointDelta.dx, s.focalPointDelta.dy);
-                              if (_lastScale > 0 && s.scale != _lastScale) {
-                                vp.zoomAt(s.scale / _lastScale,
-                                    s.localFocalPoint.dx, s.localFocalPoint.dy);
-                              }
-                              if (s.rotation != _lastRot) {
-                                vp.rotateAt(s.rotation - _lastRot,
-                                    s.localFocalPoint.dx, s.localFocalPoint.dy);
-                              }
-                              _lastScale = s.scale > 0 ? s.scale : 1;
-                              _lastRot = s.rotation;
-                            },
-                            child: RepaintBoundary(
-                              child: RasterPane(
-                                tiles: tiles,
-                                tileSize: tileSize,
-                                viewport: vp,
-                              ),
-                            ),
-                          ),
-                        ),
-                        IgnorePointer(
-                          child: CustomPaint(
-                            painter: _CellOverlayPainter(
-                              _cellBorders,
-                              vp,
-                              polyPts: _polyPts,
-                              handles: _vertexHandles(),
-                              selRect: _selDragStart != null &&
-                                      _selDragNow != null
-                                  ? Rect.fromPoints(
-                                      _selDragStart!, _selDragNow!)
-                                  : null,
-                            ),
-                          ),
-                        ),
-                        if (_polyMode)
-                          Positioned(
-                            top: 8,
-                            left: 0,
-                            right: 0,
-                            child: Center(
-                              child: Material(
-                                color:
-                                    Theme.of(context).colorScheme.inverseSurface,
-                                borderRadius: BorderRadius.circular(8),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 12, vertical: 6),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Text(
-                                        'Polygon cell: tap to add corners '
-                                        '(${_polyPts.length})',
-                                        style: TextStyle(
-                                          color: Theme.of(context)
-                                              .colorScheme
-                                              .onInverseSurface,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      TextButton(
-                                        onPressed: _polyPts.length >= 3
-                                            ? _finishPolygon
-                                            : null,
-                                        child: const Text('Finish'),
-                                      ),
-                                      TextButton(
-                                        onPressed: _cancelPolygon,
-                                        child: const Text('Cancel'),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        if (_selMask != null ||
-                            (_selDragStart != null && _selDragNow != null))
-                          IgnorePointer(
-                            child: CustomPaint(
-                              painter: _AntsHostPainter(
-                                vp,
-                                AntsPainter(
-                                  edges: _selMask == null
-                                      ? const []
-                                      : maskEdgeOffsets(_selMask!),
-                                  phase: _antsPhase,
-                                  scale: vp.scale,
-                                ),
-                              ),
-                            ),
-                          ),
-                        if (_selMask != null)
-                          Positioned(
-                            left: 0,
-                            right: 0,
-                            bottom: 8,
-                            child: Center(
-                              child: Material(
-                                elevation: 4,
-                                borderRadius: BorderRadius.circular(10),
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .surfaceContainer,
-                                child: SingleChildScrollView(
-                                  scrollDirection: Axis.horizontal,
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      _selBtn('Copy selection', Icons.copy,
-                                          _selCopy),
-                                      _selBtn(
-                                          'Paste selection',
-                                          Icons.content_paste,
-                                          _selPaste),
-                                      _selBtn('Flip horizontal', Icons.flip,
-                                          () => _selFlip(true)),
-                                      _selBtn(
-                                          'Flip vertical',
-                                          Icons.flip,
-                                          () => _selFlip(false)),
-                                      _selBtn('Rotate 90',
-                                          Icons.rotate_90_degrees_cw, _selRotate),
-                                      _selBtn('Grow',
-                                          Icons.add_circle_outline, _selGrow),
-                                      _selBtn('Shrink',
-                                          Icons.remove_circle_outline,
-                                          _selShrink),
-                                      _selBtn(
-                                          'Erase', Icons.delete_outline, _selErase),
-                                      _selBtn(
-                                          'Invert', Icons.invert_colors, _selInvert),
-                                      _selBtn('Recolor with ink',
-                                          Icons.colorize, _selRecolor),
-                                      _selBtn(
-                                          'Deselect', Icons.close, _selClear),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                      ],
-                      ),
-                    );
-                  },
-                ),
-              ),
-            ],
-          ),
-        ),
-            if (_cellJson.isNotEmpty) _cellStrip(context),
-          ],
-        ),
-      );
+      child: _toolbarAutoHide
+          ? Stack(
+              fit: StackFit.expand,
+              children: [
+                _workspaceRow(context),
+                if (_toolbarOverlayOpen)
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: Material(
+                      elevation: 6,
+                      child: _toolbar(context),
+                    ),
+                  )
+                else
+                  AutoHideCornerHandle(
+                    onTap: () => setState(() => _toolbarOverlayOpen = true),
+                  ),
+              ],
+            )
+          : Column(
+              children: [
+                _toolbar(context),
+                Expanded(child: _workspaceRow(context)),
+              ],
+            ),
+    );
   }
 
   Widget _toolbar(BuildContext context) {
@@ -1836,30 +2322,86 @@ class _PageEditorState extends State<PageEditor> {
               onPressed: () => _zoomStep(1.25),
               icon: const Icon(Icons.zoom_in),
             ),
-            // Tool palette (UX-R3-03): paintable CORE_PACK tools; the active
-            // one seeds the size slider, inverted stylus still forces eraser.
+            IconButton(
+              key: const Key('toolbar-autohide-toggle'),
+              tooltip: _toolbarAutoHide
+                  ? 'Keep toolbar visible'
+                  : 'Auto-hide toolbar',
+              isSelected: _toolbarAutoHide,
+              icon: Icon(
+                _toolbarAutoHide ? Icons.push_pin_outlined : Icons.push_pin,
+                color: _toolbarAutoHide
+                    ? Theme.of(context).colorScheme.primary
+                    : null,
+              ),
+              onPressed: () => setState(() {
+                if (_toolbarAutoHide) {
+                  // Deselecting autohide while visible keeps toolbar visible
+                  // and shrinks the drawing area back into the docked Column.
+                  _toolbarAutoHide = false;
+                  _toolbarOverlayOpen = false;
+                } else {
+                  _toolbarAutoHide = true;
+                  _toolbarOverlayOpen = false;
+                }
+              }),
+            ),
+            // Select tool is first & initial: mouse-pointer icon; long-press
+            // or right-click opens shape presets + magic select.
+            Semantics(
+              button: true,
+              selected: _mode == 'select',
+              label: 'Tool: select (long-press for shapes)',
+              child: Tooltip(
+                message: 'Select — long-press for shapes',
+                child: InkWell(
+                  key: _selectKey,
+                  onTap: () => setState(() => _mode = 'select'),
+                  onLongPress: _showSelMenu,
+                  onSecondaryTap: _showSelMenu,
+                  child: SizedBox(
+                    width: 44,
+                    height: 44,
+                    child: Center(
+                      child: ToolGlyph(
+                        _selShapeTool == 'magic' && _mode == 'select'
+                            ? 'magic'
+                            : 'select',
+                        color: _mode == 'select'
+                            ? Theme.of(context).colorScheme.primary
+                            : null,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            // Tool palette (GIMP-aligned icons): paintable CORE_PACK tools;
+            // selecting one commits any floating paste and enters draw mode.
             for (final t in _tools)
               Semantics(
                 button: true,
-                selected: _toolId == t.id,
+                selected: _mode == 'draw' && _toolId == t.id,
                 label: 'Tool: ${t.name}',
                 child: Tooltip(
                   message: t.name,
                   // UX-R3-02: >= 44dp hit box per DESIGN §6.26
                   child: InkWell(
-                    onTap: () => setState(() {
-                      _toolId = t.id;
-                      // User report: picking a palette tool must exit fill/
-                      // select mode, otherwise the canvas keeps flooding.
-                      _mode = 'draw';
-                    }),
+                    onTap: () {
+                      _commitFloatingPaste();
+                      setState(() {
+                        _toolId = t.id;
+                        _size = t.baseSize;
+                        _mode = 'draw';
+                      });
+                    },
                     child: SizedBox(
                       width: 44,
                       height: 44,
                       child: Center(
-                        child: Icon(
-                          toolIcon(t.id),
-                          color: _toolId == t.id
+                        child: ToolGlyph(
+                          t.id,
+                          color: _mode == 'draw' && _toolId == t.id
                               ? Theme.of(context).colorScheme.primary
                               : null,
                         ),
@@ -1868,7 +2410,7 @@ class _PageEditorState extends State<PageEditor> {
                   ),
                 ),
               ),
-            // Fill tap + selection tool (long-press opens the shape popup).
+            // Bucket Fill & Color Picker (GIMP toolbox parity).
             Semantics(
               button: true,
               selected: _mode == 'fill',
@@ -1876,14 +2418,16 @@ class _PageEditorState extends State<PageEditor> {
               child: Tooltip(
                 message: 'Fill',
                 child: InkWell(
-                  onTap: () => setState(
-                      () => _mode = _mode == 'fill' ? 'draw' : 'fill'),
+                  onTap: () {
+                    _commitFloatingPaste();
+                    setState(() => _mode = 'fill');
+                  },
                   child: SizedBox(
                     width: 44,
                     height: 44,
                     child: Center(
-                      child: Icon(
-                        Icons.format_color_fill,
+                      child: ToolGlyph(
+                        'fill',
                         color: _mode == 'fill'
                             ? Theme.of(context).colorScheme.primary
                             : null,
@@ -1895,22 +2439,22 @@ class _PageEditorState extends State<PageEditor> {
             ),
             Semantics(
               button: true,
-              selected: _mode == 'select',
-              label: 'Tool: select (long-press for shapes)',
+              selected: _mode == 'eyedropper',
+              label: 'Tool: color picker',
               child: Tooltip(
-                message: 'Select — long-press for shapes',
+                message: 'Color picker (I)',
                 child: InkWell(
-                  key: _selectKey,
-                  onTap: () => setState(() =>
-                      _mode = _mode == 'select' ? 'draw' : 'select'),
-                  onLongPress: _showSelMenu,
+                  onTap: () {
+                    _commitFloatingPaste();
+                    setState(() => _mode = 'eyedropper');
+                  },
                   child: SizedBox(
                     width: 44,
                     height: 44,
                     child: Center(
-                      child: Icon(
-                        Icons.crop_free,
-                        color: _mode == 'select'
+                      child: ToolGlyph(
+                        'eyedropper',
+                        color: _mode == 'eyedropper'
                             ? Theme.of(context).colorScheme.primary
                             : null,
                       ),
@@ -2007,6 +2551,7 @@ class _PageEditorState extends State<PageEditor> {
               onPressed: _pageId == null
                   ? null
                   : () async {
+                      await _commitFloatingPaste();
                       // BUG-R3-05: exports read from disk, so flush the
                       // open surface's live ink before showing the dialog.
                       final s = _surface;
@@ -2035,70 +2580,72 @@ class _PageEditorState extends State<PageEditor> {
 
   Widget _pageList() {
     return SizedBox(
-      width: 150,
+      key: const Key('page-thumbnail-sidebar'),
+      width: 148,
       child: ListView.builder(
         itemCount: _pages.length,
         itemBuilder: (context, i) {
           final p = _pages[i];
-          return ListTile(
-            dense: true,
-            selected: p.id == _pageId,
-            title: Text(p.id),
-            onTap: p.id == _pageId ? null : () => _openPage(p.id),
-            trailing: _pages.length > 1
-                ? IconButton(
-                    icon: const Icon(Icons.close, size: 16),
-                    // UX-R3-02: 44dp tap target + confirmation
-                    constraints: const BoxConstraints(
-                      minWidth: 44,
-                      minHeight: 44,
-                    ),
-                    onPressed: () async {
-                      if (await _confirmDelete(
-                        'Delete page?',
-                        'Page ${p.id} and its raster tiles will be '
-                            'deleted permanently.',
-                      )) {
-                        await _removePage(p.id);
-                      }
-                    },
-                  )
-                : null,
+          final isCurrent = p.id == _pageId;
+          final rawCells = isCurrent
+              ? _cellJson
+              : (_cellsByPage[p.id] ?? const <String>[]);
+          final cellIds = [for (final raw in rawCells) _cellId(raw)];
+          final borders = isCurrent
+              ? _cellBorders
+              : (_bordersByPage[p.id] ?? const <List<Offset>>[]);
+          return PageThumbnailCard(
+            pageId: p.id,
+            selected: isCurrent,
+            canDelete: _pages.length > 1,
+            pageW: pageW,
+            pageH: pageH,
+            tileSize: tileSize,
+            borders: borders,
+            cellIds: cellIds,
+            cellsExpanded: _expandedCellPages.contains(p.id),
+            selectedCellId: _selectedCellId,
+            vertexEdit: _vertexEdit,
+            liveTiles: isCurrent ? tiles : null,
+            cachedThumb: isCurrent ? null : _pageThumbs[p.id],
+            onSelectPage: () => _openPage(p.id),
+            onDeletePage: () async {
+              if (await _confirmDelete(
+                'Delete page?',
+                'Page ${p.id} and its raster tiles will be '
+                    'deleted permanently.',
+              )) {
+                await _removePage(p.id);
+              }
+            },
+            onToggleCells: () => setState(() {
+              if (_expandedCellPages.contains(p.id)) {
+                _expandedCellPages.remove(p.id);
+              } else {
+                _expandedCellPages.add(p.id);
+              }
+            }),
+            onSelectCell: (cid) async {
+              if (!isCurrent) {
+                await _openPage(p.id);
+                if (!mounted) return;
+              }
+              setState(() {
+                _selectedCellId = _selectedCellId == cid ? null : cid;
+                _vertexEdit = false;
+              });
+            },
+            onToggleVertexEdit: () =>
+                setState(() => _vertexEdit = !_vertexEdit),
+            onDeleteCell: (cid) async {
+              if (!isCurrent) {
+                await _openPage(p.id);
+                if (!mounted) return;
+              }
+              await _deleteCell(cid);
+            },
           );
         },
-      ),
-    );
-  }
-
-  Widget _cellStrip(BuildContext context) {
-    return Material(
-      color: Theme.of(context).colorScheme.surfaceContainer,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-        child: Wrap(
-          spacing: 6,
-          children: [
-            for (final raw in _cellJson)
-              InputChip(
-                label: Text(_cellId(raw)),
-                selected: _selectedCellId == _cellId(raw),
-                onSelected: (_) => setState(() {
-                  _selectedCellId =
-                      _selectedCellId == _cellId(raw) ? null : _cellId(raw);
-                  _vertexEdit = false;
-                }),
-                onDeleted: () => _deleteCell(_cellId(raw)),
-              ),
-            if (_selectedCellId != null)
-              IconButton(
-                tooltip: _vertexEdit
-                    ? 'Done editing vertices'
-                    : 'Edit vertices of $_selectedCellId',
-                icon: Icon(_vertexEdit ? Icons.check : Icons.edit_attributes),
-                onPressed: () => setState(() => _vertexEdit = !_vertexEdit),
-              ),
-          ],
-        ),
       ),
     );
   }
@@ -2517,20 +3064,8 @@ Future<List<ToolDto>> loadStockTools() async {
   }
 }
 
-/// Toolbar icon per CORE_PACK tool id (palette falls back for new tools).
-IconData toolIcon(String id) => switch (id) {
-      'core.pen' => Icons.edit,
-      'core.pencil' => Icons.create,
-      'core.brush' => Icons.brush,
-      'core.eraser' => Icons.cleaning_services,
-      'core.pastel' => Icons.palette,
-      'core.chalk' => Icons.gradient,
-      'core.flatbrush' => Icons.format_color_fill,
-      'core.airbrush' => Icons.air,
-      'core.stamp' => Icons.star_border,
-      'core.smudge' => Icons.blur_on,
-      _ => Icons.create,
-    };
+/// Toolbar icon per CORE_PACK tool id (GIMP-aligned, zero duplicates).
+IconData toolIcon(String id) => gimpToolIcon(id);
 
 Future<List<CellShapeDto>> loadStockTemplateShapes(String id) async {
   try {
