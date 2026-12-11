@@ -75,7 +75,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 2001624992;
+  int get rustContentHash => -360203272;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -388,12 +388,18 @@ abstract class RustLibApi extends BaseApi {
     required FloodFillDto opts,
   });
 
+  Future<HistoryDto> crateStrokeSurfaceHistory({required int surface});
+
   Future<int> crateSurfaceSurfaceOpen({
     required int width,
     required int height,
   });
 
+  Future<List<DirtyTile>> crateStrokeSurfaceRedo({required int surface});
+
   Future<List<DirtyTile>> crateSurfaceSurfaceTiles({required int surface});
+
+  Future<List<DirtyTile>> crateStrokeSurfaceUndo({required int surface});
 
   Future<List<ToolDto>> crateStrokeToolsList();
 }
@@ -2640,6 +2646,34 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "surface_flood_fill", argNames: ["opts"]);
 
   @override
+  Future<HistoryDto> crateStrokeSurfaceHistory({required int surface}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_32(surface, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 68,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_history_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateStrokeSurfaceHistoryConstMeta,
+        argValues: [surface],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateStrokeSurfaceHistoryConstMeta =>
+      const TaskConstMeta(debugName: "surface_history", argNames: ["surface"]);
+
+  @override
   Future<int> crateSurfaceSurfaceOpen({
     required int width,
     required int height,
@@ -2653,7 +2687,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 68,
+            funcId: 69,
             port: port_,
           );
         },
@@ -2674,6 +2708,34 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<List<DirtyTile>> crateStrokeSurfaceRedo({required int surface}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_32(surface, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 70,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_dirty_tile,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateStrokeSurfaceRedoConstMeta,
+        argValues: [surface],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateStrokeSurfaceRedoConstMeta =>
+      const TaskConstMeta(debugName: "surface_redo", argNames: ["surface"]);
+
+  @override
   Future<List<DirtyTile>> crateSurfaceSurfaceTiles({required int surface}) {
     return handler.executeNormal(
       NormalTask(
@@ -2683,7 +2745,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 69,
+            funcId: 71,
             port: port_,
           );
         },
@@ -2702,6 +2764,34 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "surface_tiles", argNames: ["surface"]);
 
   @override
+  Future<List<DirtyTile>> crateStrokeSurfaceUndo({required int surface}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_32(surface, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 72,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_dirty_tile,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateStrokeSurfaceUndoConstMeta,
+        argValues: [surface],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateStrokeSurfaceUndoConstMeta =>
+      const TaskConstMeta(debugName: "surface_undo", argNames: ["surface"]);
+
+  @override
   Future<List<ToolDto>> crateStrokeToolsList() {
     return handler.executeNormal(
       NormalTask(
@@ -2710,7 +2800,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 70,
+            funcId: 73,
             port: port_,
           );
         },
@@ -2961,6 +3051,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       b: dco_decode_u_8(arr[5]),
       tolerance: dco_decode_opt_box_autoadd_f_64(arr[6]),
       contiguous: dco_decode_opt_box_autoadd_bool(arr[7]),
+    );
+  }
+
+  @protected
+  HistoryDto dco_decode_history_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return HistoryDto(
+      undo: dco_decode_i_32(arr[0]),
+      redo: dco_decode_i_32(arr[1]),
     );
   }
 
@@ -3633,6 +3735,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       tolerance: var_tolerance,
       contiguous: var_contiguous,
     );
+  }
+
+  @protected
+  HistoryDto sse_decode_history_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_undo = sse_decode_i_32(deserializer);
+    var var_redo = sse_decode_i_32(deserializer);
+    return HistoryDto(undo: var_undo, redo: var_redo);
   }
 
   @protected
@@ -4456,6 +4566,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_8(self.b, serializer);
     sse_encode_opt_box_autoadd_f_64(self.tolerance, serializer);
     sse_encode_opt_box_autoadd_bool(self.contiguous, serializer);
+  }
+
+  @protected
+  void sse_encode_history_dto(HistoryDto self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.undo, serializer);
+    sse_encode_i_32(self.redo, serializer);
   }
 
   @protected

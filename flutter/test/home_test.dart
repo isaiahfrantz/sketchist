@@ -485,6 +485,15 @@ void main() {
     expect(find.text('p1'), findsOneWidget);
     expect(find.text('New page'), findsOneWidget);
     expect(find.text('Add cell'), findsOneWidget);
+    // undo/redo icons exist but start disabled (no strokes on a fresh page)
+    expect(find.byTooltip('Undo'), findsOneWidget);
+    expect(find.byTooltip('Redo'), findsOneWidget);
+    expect(
+      tester
+          .widget<IconButton>(find.widgetWithIcon(IconButton, Icons.undo))
+          .onPressed,
+      isNull,
+    );
     await tester.tap(find.text('Add cell'));
     await tester.pumpAndSettle();
     expect(find.text('cell-1'), findsOneWidget);

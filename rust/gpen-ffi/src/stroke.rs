@@ -3,7 +3,7 @@
 //! them, returning only the tiles that changed (dirty-tile upload contract,
 //! ARCHITECTURE_PLAN.md §4/§5). Sessions are opaque u32 handles.
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 
 use flutter_rust_bridge::frb;
 
@@ -146,6 +146,8 @@ pub fn stroke_open(surface: u32, tool_id: String, config: Option<ToolConfigDto>)
         return 0;
     }
     apply_config(&mut spec, config.as_ref());
+    // undo: the batch snapshot captures tile before-images for this stroke
+    crate::surface::with_grid(surface, |grid| grid.begin_batch());
     let mut reg = lock();
     let id = reg.next;
     reg.next += 1;
@@ -410,7 +412,122 @@ pub fn tools_list() -> Vec<ToolDto> {
 #[frb]
 pub fn stroke_close(session: u32) -> bool {
     let mut reg = lock();
-    reg.sessions.remove(&session).is_some()
+    let Some(sess) = reg.sessions.remove(&session) else {
+        return false;
+    };
+    let surface = sess.surface;
+    drop(reg);
+    // Undo step: tile before-images (batch) + the after-image right after the
+    // stroke, so redo can re-apply exactly what was painted.
+    if let Some((before, keys)) =
+        crate::surface::with_grid(surface, |grid| grid.end_batch()).flatten()
+    {
+        let after = crate::surface::with_grid(surface, |grid| grid.snapshot_tiles(&keys))
+            .unwrap_or_default();
+        let mut hist = stroke_history().write().unwrap();
+        let h = hist.entry(surface).or_insert_with(|| StrokeHistory { undo: Vec::new(), redo: Vec::new() });
+        h.undo.push((before.into_iter().collect(), after.into_iter().collect()));
+        h.redo.clear();
+    }
+    true
+}
+
+/// One undo step: (before-images, after-images) keyed "tx,ty".
+type StrokeStep = (Vec<(String, Vec<u8>)>, Vec<(String, Vec<u8>)>);
+
+// private state (not a DTO; frb must not bind it)
+struct StrokeHistory {
+    undo: Vec<StrokeStep>,
+    redo: Vec<StrokeStep>,
+}
+
+fn stroke_history() -> &'static RwLock<HashMap<u32, StrokeHistory>> {
+    static H: OnceLock<RwLock<HashMap<u32, StrokeHistory>>> = OnceLock::new();
+    H.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+/// Undo/redo stack depths for a surface (toolbar icon state).
+#[frb]
+#[derive(Clone, Debug, PartialEq)]
+pub struct HistoryDto {
+    pub undo: i32,
+    pub redo: i32,
+}
+
+#[frb]
+pub fn surface_history(surface: u32) -> HistoryDto {
+    stroke_history()
+        .read()
+        .unwrap()
+        .get(&surface)
+        .map(|h| HistoryDto {
+            undo: h.undo.len() as i32,
+            redo: h.redo.len() as i32,
+        })
+        .unwrap_or(HistoryDto { undo: 0, redo: 0 })
+}
+
+fn dirty_from(images: &[(String, Vec<u8>)]) -> Vec<DirtyTile> {
+    images
+        .iter()
+        .filter_map(|(k, data)| {
+            let mut it = k.split(',');
+            let tx = it.next()?.parse().ok()?;
+            let ty = it.next()?.parse().ok()?;
+            Some(DirtyTile {
+                tx,
+                ty,
+                data: data.clone(),
+            })
+        })
+        .collect()
+}
+
+fn apply_step(surface: u32, images: &[(String, Vec<u8>)]) -> Vec<DirtyTile> {
+    let owned: gpen_core::raster::TileImages = images.iter().cloned().collect();
+    crate::surface::with_grid(surface, |grid| {
+        grid.restore_tiles(&owned);
+    });
+    dirty_from(images)
+}
+
+/// Undo the last stroke on a surface; returns the restored tiles.
+#[frb]
+pub fn surface_undo(surface: u32) -> Vec<DirtyTile> {
+    let step = {
+        let mut hist = stroke_history().write().unwrap();
+        let Some(h) = hist.get_mut(&surface) else {
+            return Vec::new();
+        };
+        let Some(step) = h.undo.pop() else {
+            return Vec::new();
+        };
+        h.redo.push((step.1.clone(), step.0.clone()));
+        step
+    };
+    apply_step(surface, &step.0)
+}
+
+/// Redo the last undone stroke; returns the re-applied tiles.
+#[frb]
+pub fn surface_redo(surface: u32) -> Vec<DirtyTile> {
+    let step = {
+        let mut hist = stroke_history().write().unwrap();
+        let Some(h) = hist.get_mut(&surface) else {
+            return Vec::new();
+        };
+        let Some(step) = h.redo.pop() else {
+            return Vec::new();
+        };
+        h.undo.push((step.1.clone(), step.0.clone()));
+        step
+    };
+    apply_step(surface, &step.0)
+}
+
+/// Drop a surface's history (called when the surface closes).
+pub(crate) fn forget_history(surface: u32) {
+    stroke_history().write().unwrap().remove(&surface);
 }
 
 #[cfg(test)]
@@ -433,6 +550,36 @@ mod tests {
 
     fn samples(n: usize) -> Vec<SampleDto> {
         (0..n).map(|i| sample(40.0 + i as f64 * 9.0, 120.0, i as f64 * 8.0)).collect()
+    }
+
+    #[test]
+    fn undo_redo_restores_and_reapplies_stroke_pixels() {
+        let surf = crate::surface::surface_open(512, 512);
+        let s = stroke_open(surf, "core.pen".to_string(), None);
+        stroke_push(s, samples(12));
+        assert!(stroke_close(s));
+        let ink = crate::selection::page_pixel(surf, 44, 120).unwrap();
+        assert!(ink[3] > 0, "stroke landed");
+        let h = surface_history(surf);
+        assert_eq!((h.undo, h.redo), (1, 0));
+        assert!(!surface_undo(surf).is_empty());
+        assert_eq!(
+            crate::selection::page_pixel(surf, 44, 120).unwrap()[3],
+            0,
+            "undo restores transparent"
+        );
+        assert_eq!(surface_history(surf).undo, 0);
+        assert_eq!(surface_history(surf).redo, 1);
+        assert!(!surface_redo(surf).is_empty());
+        assert_eq!(
+            crate::selection::page_pixel(surf, 44, 120).unwrap()[3],
+            ink[3],
+            "redo re-applies the stroke"
+        );
+        assert_eq!(surface_history(surf).undo, 1);
+        // closing the surface drops its history
+        crate::surface::surface_close(surf);
+        assert_eq!(surface_history(surf).undo, 0);
     }
 
     #[test]

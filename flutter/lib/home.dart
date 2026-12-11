@@ -479,6 +479,10 @@ class _PageEditorState extends State<PageEditor> {
   int _antsPhase = 0;
   Timer? _antsTimer;
   final GlobalKey _selectKey = GlobalKey();
+
+  // Undo/redo stack depths (slice F).
+  int _histUndo = 0;
+  int _histRedo = 0;
   Color _color = const Color(0xFF101014);
   double _size = 8;
   PointerDeviceKind? _kind;
@@ -725,6 +729,35 @@ class _PageEditorState extends State<PageEditor> {
     return IconButton(tooltip: label, icon: Icon(icon), onPressed: onPressed);
   }
 
+  // -- slice F: undo / redo ------------------------------------------------
+
+  Future<void> _refreshHistory() async {
+    final s = _surface;
+    if (s == null) return;
+    final h = await widget.backend.history(s);
+    if (!mounted) return;
+    setState(() {
+      _histUndo = h.undo;
+      _histRedo = h.redo;
+    });
+  }
+
+  Future<void> _undo() async {
+    final s = _surface;
+    if (s == null) return;
+    final dirty = await widget.backend.undo(s);
+    if (dirty.isNotEmpty) await tiles.uploadDirty(dirty, tileSize);
+    await _refreshHistory();
+  }
+
+  Future<void> _redo() async {
+    final s = _surface;
+    if (s == null) return;
+    final dirty = await widget.backend.redo(s);
+    if (dirty.isNotEmpty) await tiles.uploadDirty(dirty, tileSize);
+    await _refreshHistory();
+  }
+
   Future<void> _boot() async {
     var pages = await widget.library.pages(widget.book.id);
     if (pages.isEmpty) {
@@ -766,6 +799,7 @@ class _PageEditorState extends State<PageEditor> {
       _cellJson = cellJson;
       _cellBorders = borders;
     });
+    await _refreshHistory();
   }
 
   /// Cell JSON -> border polylines over FFI. Shape schema (unified with
@@ -1199,7 +1233,11 @@ class _PageEditorState extends State<PageEditor> {
                             }
                             if (_drawing) {
                               _drawing = false;
-                              _ctrl?.end();
+                              final c = _ctrl;
+                              if (c != null) {
+                                // undo depth refreshes once the stroke closed
+                                c.end().then((_) => _refreshHistory());
+                              }
                             }
                           },
                           onPointerCancel: (_) {
@@ -1209,7 +1247,9 @@ class _PageEditorState extends State<PageEditor> {
                               _drawing = false;
                               final c = _ctrl;
                               if (c != null) {
-                                _feedQ = _feedQ.then((_) => c.end());
+                                _feedQ = _feedQ
+                                    .then((_) => c.end())
+                                    .then((_) => _refreshHistory());
                               }
                             }
                           },
@@ -1406,6 +1446,16 @@ class _PageEditorState extends State<PageEditor> {
           spacing: 8,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
+            IconButton(
+              tooltip: 'Undo',
+              onPressed: _histUndo > 0 ? _undo : null,
+              icon: const Icon(Icons.undo),
+            ),
+            IconButton(
+              tooltip: 'Redo',
+              onPressed: _histRedo > 0 ? _redo : null,
+              icon: const Icon(Icons.redo),
+            ),
             // Tool palette (UX-R3-03): paintable CORE_PACK tools; the active
             // one seeds the size slider, inverted stylus still forces eraser.
             for (final t in _tools)

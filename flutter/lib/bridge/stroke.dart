@@ -7,9 +7,9 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_config`, `drain_dirty`, `lock`, `registry`, `spec_for`, `stabilize_with`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Session`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `apply_config`, `apply_step`, `dirty_from`, `drain_dirty`, `forget_history`, `lock`, `registry`, `spec_for`, `stabilize_with`, `stroke_history`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Session`, `StrokeHistory`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Open a stroke session ONTO an existing surface. Returns the session handle
 /// (0 when the surface handle is unknown).
@@ -84,6 +84,17 @@ Future<List<ToolDto>> toolsList() =>
 Future<bool> strokeClose({required int session}) =>
     RustLib.instance.api.crateStrokeStrokeClose(session: session);
 
+Future<HistoryDto> surfaceHistory({required int surface}) =>
+    RustLib.instance.api.crateStrokeSurfaceHistory(surface: surface);
+
+/// Undo the last stroke on a surface; returns the restored tiles.
+Future<List<DirtyTile>> surfaceUndo({required int surface}) =>
+    RustLib.instance.api.crateStrokeSurfaceUndo(surface: surface);
+
+/// Redo the last undone stroke; returns the re-applied tiles.
+Future<List<DirtyTile>> surfaceRedo({required int surface}) =>
+    RustLib.instance.api.crateStrokeSurfaceRedo(surface: surface);
+
 /// A tile that changed: origin + PREMULTIPLIED RGBA bytes (tile_size^2 * 4).
 /// Premultiplied so Dart can feed `DirtyTile.data` straight into
 /// `ui.decodeImageFromPixels(..., PixelFormat.rgba8888, ...)` (review
@@ -156,6 +167,25 @@ class FloodFillDto {
           b == other.b &&
           tolerance == other.tolerance &&
           contiguous == other.contiguous;
+}
+
+/// Undo/redo stack depths for a surface (toolbar icon state).
+class HistoryDto {
+  final int undo;
+  final int redo;
+
+  const HistoryDto({required this.undo, required this.redo});
+
+  @override
+  int get hashCode => undo.hashCode ^ redo.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is HistoryDto &&
+          runtimeType == other.runtimeType &&
+          undo == other.undo &&
+          redo == other.redo;
 }
 
 /// Device kind of a pointer sample (review BUG-RUST-02.5: the old DTO

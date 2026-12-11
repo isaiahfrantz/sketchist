@@ -33,6 +33,15 @@ abstract class RasterBackend {
   /// BUG-R3-01: every allocated tile of an open surface (premultiplied),
   /// for the initial upload when a saved page is (re)opened.
   Future<List<DirtyTile>> surfaceTiles(int surface);
+
+  /// Undo the last stroke on a surface; returns the restored tiles.
+  Future<List<DirtyTile>> undo(int surface);
+
+  /// Redo the last undone stroke; returns the re-applied tiles.
+  Future<List<DirtyTile>> redo(int surface);
+
+  /// Undo/redo stack depths (toolbar icon state).
+  Future<HistoryDto> history(int surface);
 }
 
 class FfiRasterBackend implements RasterBackend {
@@ -63,6 +72,15 @@ class FfiRasterBackend implements RasterBackend {
   @override
   Future<List<DirtyTile>> surfaceTiles(int surface) =>
       surface_ffi.surfaceTiles(surface: surface);
+
+  @override
+  Future<List<DirtyTile>> undo(int surface) => surfaceUndo(surface: surface);
+
+  @override
+  Future<List<DirtyTile>> redo(int surface) => surfaceRedo(surface: surface);
+
+  @override
+  Future<HistoryDto> history(int surface) => surfaceHistory(surface: surface);
 }
 
 /// Dirty tile keys since the last frame. PERF-NEW-03.3: the cache tracks

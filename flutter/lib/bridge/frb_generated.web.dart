@@ -116,6 +116,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FloodFillDto dco_decode_flood_fill_dto(dynamic raw);
 
   @protected
+  HistoryDto dco_decode_history_dto(dynamic raw);
+
+  @protected
   int dco_decode_i_32(dynamic raw);
 
   @protected
@@ -366,6 +369,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FloodFillDto sse_decode_flood_fill_dto(SseDeserializer deserializer);
+
+  @protected
+  HistoryDto sse_decode_history_dto(SseDeserializer deserializer);
 
   @protected
   int sse_decode_i_32(SseDeserializer deserializer);
@@ -652,6 +658,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_flood_fill_dto(FloodFillDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_history_dto(HistoryDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_i_32(int self, SseSerializer serializer);

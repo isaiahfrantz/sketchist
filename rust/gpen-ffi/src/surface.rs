@@ -107,6 +107,7 @@ pub fn surface_close(id: u32) -> bool {
     };
     if existed {
         crate::stroke::purge_sessions_for_surface(id);
+        crate::stroke::forget_history(id);
     }
     existed
 }
