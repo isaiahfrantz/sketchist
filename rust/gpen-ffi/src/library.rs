@@ -71,6 +71,50 @@ fn config_path() -> PathBuf {
     config_dir().join("config.json")
 }
 
+fn settings_path() -> PathBuf {
+    config_dir().join("settings.json")
+}
+
+fn read_settings() -> serde_json::Map<String, serde_json::Value> {
+    let raw = std::fs::read_to_string(settings_path()).unwrap_or_default();
+    serde_json::from_str::<serde_json::Value>(&raw)
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+}
+
+/// All persisted app settings as a flat string map (slice H: shortcut
+/// overrides live under one namespaced key).
+#[frb]
+pub fn app_settings_all() -> std::collections::HashMap<String, String> {
+    read_settings()
+        .into_iter()
+        .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string())))
+        .collect()
+}
+
+/// Read one app setting (None when unset).
+#[frb]
+pub fn app_settings_read(key: String) -> Option<String> {
+    read_settings().get(&key).and_then(|v| v.as_str()).map(String::from)
+}
+
+/// Write one app setting atomically (tmp + rename); false on IO failure.
+#[frb]
+pub fn app_settings_write(key: String, value: String) -> bool {
+    let mut map = read_settings();
+    map.insert(key, serde_json::Value::String(value));
+    let dir = config_dir();
+    if std::fs::create_dir_all(&dir).is_err() {
+        return false;
+    }
+    let tmp = settings_path().with_extension("tmp");
+    if std::fs::write(&tmp, serde_json::Value::Object(map).to_string()).is_err() {
+        return false;
+    }
+    std::fs::rename(&tmp, settings_path()).is_ok()
+}
+
 fn default_root() -> PathBuf {
     if let Ok(x) = std::env::var("XDG_DATA_HOME") {
         if !x.is_empty() {
@@ -466,6 +510,32 @@ pub fn doc_page_save(surface: u32, book_id: String, page_id: String) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn app_settings_round_trip() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let conf = std::env::temp_dir().join(format!(
+            "gpen-settings-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        set_config_dir_for_test(conf.clone());
+        assert!(app_settings_read("sc.undo".to_string()).is_none());
+        assert!(app_settings_write("sc.undo".to_string(), "KeyZ".to_string()));
+        assert_eq!(
+            app_settings_read("sc.undo".to_string()).as_deref(),
+            Some("KeyZ")
+        );
+        assert_eq!(
+            app_settings_all().get("sc.undo").map(String::as_str),
+            Some("KeyZ")
+        );
+        // second key persists alongside the first
+        assert!(app_settings_write("sc.redo".to_string(), "KeyY".to_string()));
+        assert_eq!(app_settings_all().len(), 2);
+        let _ = std::fs::remove_dir_all(&conf);
+    }
 
     #[test]
     fn configure_then_list_create_delete_round_trip() {

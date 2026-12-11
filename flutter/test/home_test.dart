@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gutterpen/bridge/cells.dart';
 import 'package:gutterpen/bridge/library.dart';
@@ -552,6 +553,40 @@ void main() {
     await gesture.up();
     await tester.pumpAndSettle();
     expect(backend.begunTools, ['core.eraser']);
+  });
+
+  testWidgets('keyboard shortcuts drive tools and help', (tester) async {
+    final backend = FakeRasterBackend();
+    final lib = FakeLibraryBackend(isConfigured: true);
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(book: book, backend: backend, library: lib),
+      ),
+    );
+    await tester.pumpAndSettle();
+    // F switches to fill; a canvas tap then floods
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyF);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyF);
+    await tester.pumpAndSettle();
+    final canvas = tester.getRect(find.byType(RasterPane));
+    await tester.tapAt(Offset(canvas.left + 60, canvas.top + 60));
+    await tester.pumpAndSettle();
+    expect(backend.floodCalls, isNotEmpty);
+    // Shift+/ opens the shortcuts & settings popup
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.slash);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.slash);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pumpAndSettle();
+    // the toolbar tooltip shares the dialog title's text
+    expect(find.text('Shortcuts & settings'), findsWidgets);
+    expect(find.text('Undo stroke'), findsOneWidget);
   });
 
   testWidgets('ink palette dialog sets the ink', (tester) async {

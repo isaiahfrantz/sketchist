@@ -7,9 +7,22 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `cell`, `config_dir`, `config_path`, `configured_root`, `default_root`, `is_dangerous_root`, `library`, `next_cell_index`, `purge_doc_tree`, `to_dto`, `with_local_store`
+// These functions are ignored because they are not marked as `pub`: `cell`, `config_dir`, `config_path`, `configured_root`, `default_root`, `is_dangerous_root`, `library`, `next_cell_index`, `purge_doc_tree`, `read_settings`, `settings_path`, `to_dto`, `with_local_store`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `StoreCell`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `eq`, `eq`, `fmt`, `fmt`
+
+/// All persisted app settings as a flat string map (slice H: shortcut
+/// overrides live under one namespaced key).
+Future<Map<String, String>> appSettingsAll() =>
+    RustLib.instance.api.crateLibraryAppSettingsAll();
+
+/// Read one app setting (None when unset).
+Future<String?> appSettingsRead({required String key}) =>
+    RustLib.instance.api.crateLibraryAppSettingsRead(key: key);
+
+/// Write one app setting atomically (tmp + rename); false on IO failure.
+Future<bool> appSettingsWrite({required String key, required String value}) =>
+    RustLib.instance.api.crateLibraryAppSettingsWrite(key: key, value: value);
 
 /// True once the user has configured storage (welcome screen gate).
 Future<bool> libraryConfigured() =>

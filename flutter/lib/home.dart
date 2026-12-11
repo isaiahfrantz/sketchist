@@ -3,6 +3,8 @@ import 'dart:convert';
 
 import 'package:flutter/gestures.dart' show PointerDeviceKind, PointerScrollEvent;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart'
+    show HardwareKeyboard, KeyEvent, KeyDownEvent;
 
 import 'bridge/cells.dart';
 import 'bridge/library.dart';
@@ -14,6 +16,7 @@ import 'export.dart';
 import 'raster.dart';
 import 'raster_pane.dart';
 import 'selection.dart';
+import 'shortcuts.dart';
 import 'viewport.dart';
 
 /// App entry flow: first run asks to configure storage, then the shelf
@@ -483,6 +486,10 @@ class _PageEditorState extends State<PageEditor> {
   // Undo/redo stack depths (slice F).
   int _histUndo = 0;
   int _histRedo = 0;
+
+  // Slice H: configurable keyboard shortcuts + the focus that receives keys.
+  final FocusNode _keyFocus = FocusNode(debugLabel: 'editor');
+  Map<String, ShortcutBinding> _shortcuts = defaultShortcuts();
   Color _color = const Color(0xFF101014);
   double _size = 8;
   PointerDeviceKind? _kind;
@@ -504,6 +511,7 @@ class _PageEditorState extends State<PageEditor> {
     super.initState();
     _boot();
     _loadTools();
+    _loadShortcuts();
   }
 
   /// Paintable tool palette from `CORE_PACK` (fill/magic-wand excluded in
@@ -762,6 +770,108 @@ class _PageEditorState extends State<PageEditor> {
     if (c != null && mounted) setState(() => _color = c);
   }
 
+  // -- slice H: keyboard shortcuts ----------------------------------------
+
+  Future<void> _loadShortcuts() async {
+    try {
+      final all = await appSettingsAll();
+      final raw = all['shortcuts'];
+      if (raw == null || raw.isEmpty || !mounted) return;
+      final over = shortcutsDecode(raw);
+      if (over.isEmpty) return;
+      setState(() => _shortcuts = {...defaultShortcuts(), ...over});
+    } catch (_) {
+      // native lib absent (widget tests): keep the defaults in memory
+    }
+  }
+
+  Future<void> _saveShortcuts() async {
+    try {
+      await appSettingsWrite(
+          key: 'shortcuts', value: shortcutsEncode(_shortcuts));
+    } catch (_) {
+      // native lib absent (widget tests): in-memory only
+    }
+  }
+
+  void _onKey(KeyEvent event) {
+    if (event is! KeyDownEvent) return;
+    final hw = HardwareKeyboard.instance;
+    final ctrl = hw.isControlPressed || hw.isMetaPressed;
+    final shift = hw.isShiftPressed;
+    for (final e in _shortcuts.entries) {
+      final b = e.value;
+      if (b.keyId == event.logicalKey.keyId &&
+          b.ctrl == ctrl &&
+          b.shift == shift) {
+        _runAction(e.key);
+        return;
+      }
+    }
+  }
+
+  void _runAction(String action) {
+    switch (action) {
+      case 'undo':
+        _undo();
+      case 'redo':
+        _redo();
+      case 'pen':
+        setState(() {
+          _mode = 'draw';
+          _toolId = 'core.pen';
+        });
+      case 'eraser':
+        setState(() {
+          _mode = 'draw';
+          _toolId = 'core.eraser';
+        });
+      case 'fill':
+        setState(() => _mode = 'fill');
+      case 'select':
+        setState(() => _mode = 'select');
+      case 'copy':
+        _selCopy();
+      case 'paste':
+        _selPaste();
+      case 'eraseSel':
+        _selErase();
+      case 'deselect':
+        _selClear();
+      case 'sizeDown':
+        setState(() => _size = (_size - 1).clamp(2, 32).toDouble());
+      case 'sizeUp':
+        setState(() => _size = (_size + 1).clamp(2, 32).toDouble());
+      case 'flipH':
+        _selFlip(true);
+      case 'flipV':
+        _selFlip(false);
+      case 'rotate':
+        _selRotate();
+      case 'help':
+        _openHelp();
+    }
+  }
+
+  Future<void> _openHelp() async {
+    await showDialog<void>(
+      context: context,
+      builder: (context) => _HelpDialog(
+        shortcuts: _shortcuts,
+        onRebind: () async {
+          final updated = await showDialog<Map<String, ShortcutBinding>>(
+            context: context,
+            builder: (context) => _RebindDialog(shortcuts: Map.of(_shortcuts)),
+          );
+          if (updated != null && mounted) {
+            setState(() => _shortcuts = updated);
+            await _saveShortcuts();
+          }
+        },
+      ),
+    );
+  }
+
   Future<void> _boot() async {
     var pages = await widget.library.pages(widget.book.id);
     if (pages.isEmpty) {
@@ -881,6 +991,7 @@ class _PageEditorState extends State<PageEditor> {
   void dispose() {
     _antsTimer?.cancel();
     _antsTimer = null;
+    _keyFocus.dispose();
     final s = _surface;
     final pid = _pageId;
     final c = _ctrl;
@@ -1121,9 +1232,14 @@ class _PageEditorState extends State<PageEditor> {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        _toolbar(context),
+    // Slice H: the editor owns keyboard focus so shortcuts dispatch here.
+    return KeyboardListener(
+      focusNode: _keyFocus,
+      autofocus: true,
+      onKeyEvent: _onKey,
+      child: Column(
+        children: [
+          _toolbar(context),
         Expanded(
           child: Row(
             children: [
@@ -1436,9 +1552,10 @@ class _PageEditorState extends State<PageEditor> {
             ],
           ),
         ),
-        if (_cellJson.isNotEmpty) _cellStrip(context),
-      ],
-    );
+            if (_cellJson.isNotEmpty) _cellStrip(context),
+          ],
+        ),
+      );
   }
 
   Widget _toolbar(BuildContext context) {
@@ -1459,6 +1576,11 @@ class _PageEditorState extends State<PageEditor> {
               tooltip: 'Redo',
               onPressed: _histRedo > 0 ? _redo : null,
               icon: const Icon(Icons.redo),
+            ),
+            IconButton(
+              tooltip: 'Shortcuts & settings',
+              onPressed: _openHelp,
+              icon: const Icon(Icons.help_outline),
             ),
             // Tool palette (UX-R3-03): paintable CORE_PACK tools; the active
             // one seeds the size slider, inverted stylus still forces eraser.
@@ -2648,6 +2770,154 @@ class _InkPaletteDialogState extends State<_InkPaletteDialog> {
         FilledButton(
           onPressed: () => Navigator.pop(context, _hsv.toColor()),
           child: const Text('Use color'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Slice H help popup: current shortcut table + common settings + rebind.
+class _HelpDialog extends StatelessWidget {
+  const _HelpDialog({required this.shortcuts, required this.onRebind});
+
+  final Map<String, ShortcutBinding> shortcuts;
+  final Future<void> Function() onRebind;
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Shortcuts & settings'),
+      content: SizedBox(
+        width: 420,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (final d in kShortcuts)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Row(
+                    children: [
+                      Expanded(child: Text(d.label)),
+                      Text(
+                        shortcuts[d.action]?.display ?? d.def.display,
+                        style: Theme.of(context).textTheme.labelLarge,
+                      ),
+                    ],
+                  ),
+                ),
+              const Divider(height: 24),
+              Text(
+                'Common settings',
+                style: Theme.of(context).textTheme.labelLarge,
+              ),
+              const Text('Page 1600×2200 px · tile 256 px'),
+              const Text('Fill tolerance 32 · magic-select gap 2'),
+              const Text('Print bleed 3 mm (~36 px at 300 dpi)'),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Close'),
+        ),
+        FilledButton(
+          onPressed: () {
+            Navigator.pop(context);
+            onRebind();
+          },
+          child: const Text('Rebind…'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Rebind dialog: pick an action, press the new combo; Apply persists.
+class _RebindDialog extends StatefulWidget {
+  const _RebindDialog({required this.shortcuts});
+
+  final Map<String, ShortcutBinding> shortcuts;
+
+  @override
+  State<_RebindDialog> createState() => _RebindDialogState();
+}
+
+class _RebindDialogState extends State<_RebindDialog> {
+  late Map<String, ShortcutBinding> _map = Map.of(widget.shortcuts);
+  String? _capturing;
+  final FocusNode _focus = FocusNode(debugLabel: 'rebind');
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Rebind shortcuts'),
+      content: SizedBox(
+        width: 420,
+        child: KeyboardListener(
+          focusNode: _focus,
+          autofocus: true,
+          onKeyEvent: (event) {
+            if (event is! KeyDownEvent || _capturing == null) return;
+            final hw = HardwareKeyboard.instance;
+            setState(() {
+              _map[_capturing!] = ShortcutBinding(
+                event.logicalKey.keyId,
+                event.logicalKey.keyLabel,
+                hw.isControlPressed || hw.isMetaPressed,
+                hw.isShiftPressed,
+              );
+              _capturing = null;
+            });
+          },
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_capturing != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(
+                      'Press the new key combo for $_capturing…',
+                      style: Theme.of(context).textTheme.labelLarge,
+                    ),
+                  ),
+                for (final d in kShortcuts)
+                  ListTile(
+                    dense: true,
+                    title: Text(d.label),
+                    trailing: Text(_map[d.action]?.display ?? d.def.display),
+                    onTap: () => setState(() => _capturing = d.action),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => setState(() {
+            _map = defaultShortcuts();
+            _capturing = null;
+          }),
+          child: const Text('Reset defaults'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _map),
+          child: const Text('Apply'),
         ),
       ],
     );
