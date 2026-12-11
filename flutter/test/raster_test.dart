@@ -1,8 +1,26 @@
 import 'dart:typed_data';
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gutterpen/bridge/stroke.dart';
 import 'package:gutterpen/raster.dart';
+import 'package:gutterpen/raster_pane.dart';
+import 'package:gutterpen/viewport.dart';
+
+/// UX-R3-01 lock: the raster painter must repaint on viewport transforms,
+/// not only on tile uploads.
+class _CountingRasterPainter extends RasterPainter {
+  _CountingRasterPainter(TileImages tiles, CanvasViewport vp)
+      : super(tiles: tiles, tileSize: 256, viewport: vp);
+
+  int paints = 0;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    paints++;
+    super.paint(canvas, size);
+  }
+}
 
 /// 2x2 opaque red PNG (uploaded tile fixture).
 const kPngB64 =
@@ -38,6 +56,16 @@ class FakeRasterBackend implements RasterBackend {
 
   @override
   Future<List<DirtyTile>> floodFill(FloodFillDto opts) async => const [];
+
+  /// Test hook: tiles a reopened page should render (BUG-R3-01).
+  List<DirtyTile> initialTiles = const [];
+  final surfaceTileCalls = <int>[];
+
+  @override
+  Future<List<DirtyTile>> surfaceTiles(int surface) async {
+    surfaceTileCalls.add(surface);
+    return initialTiles;
+  }
 
   @override
   Future<List<DirtyTile>> push(int session, List<SampleDto> samples) async {
@@ -171,5 +199,29 @@ void main() {
       await c.feed(const [SampleDto(x: 1, y: 1, t: 0, pressure: 0.5, pointerKind: PointerKindDto.pen, buttons: 0, tiltX: 0.0, tiltY: 0.0)]);
       expect(images.loaded.keys, unorderedEquals([0, 1]));
     });
+  });
+
+  testWidgets('RasterPainter repaints on viewport pan (UX-R3-01)',
+      (tester) async {
+    final images = FfiTileImages();
+    final vp = CanvasViewport();
+    final painter = _CountingRasterPainter(images, vp);
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: Center(
+          child: CustomPaint(painter: painter, size: const Size(200, 200)),
+        ),
+      ),
+    );
+    final before = painter.paints;
+    expect(before, greaterThan(0));
+    vp.panBy(12, 8);
+    await tester.pump();
+    expect(
+      painter.paints,
+      greaterThan(before),
+      reason: 'pan must repaint the raster layer',
+    );
   });
 }

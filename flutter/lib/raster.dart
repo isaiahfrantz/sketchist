@@ -7,6 +7,7 @@ import 'package:flutter/scheduler.dart' show SchedulerBinding;
 
 import 'bridge/selection.dart';
 import 'bridge/stroke.dart';
+import 'bridge/surface.dart' as surface_ffi;
 
 /// Stable integer tile key (PERF-NEW-03.4: no "tx,ty" String round-trips).
 int tileKey(int tx, int ty) => (ty << 16) | tx;
@@ -28,6 +29,10 @@ abstract class RasterBackend {
 
   /// Flood-fill a region (CORR-NEW-05.1: the endpoint was missing here).
   Future<List<DirtyTile>> floodFill(FloodFillDto opts);
+
+  /// BUG-R3-01: every allocated tile of an open surface (premultiplied),
+  /// for the initial upload when a saved page is (re)opened.
+  Future<List<DirtyTile>> surfaceTiles(int surface);
 }
 
 class FfiRasterBackend implements RasterBackend {
@@ -54,6 +59,10 @@ class FfiRasterBackend implements RasterBackend {
   @override
   Future<List<DirtyTile>> floodFill(FloodFillDto opts) =>
       surfaceFloodFill(opts: opts);
+
+  @override
+  Future<List<DirtyTile>> surfaceTiles(int surface) =>
+      surface_ffi.surfaceTiles(surface: surface);
 }
 
 /// Dirty tile keys since the last frame. PERF-NEW-03.3: the cache tracks

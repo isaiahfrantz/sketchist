@@ -301,6 +301,23 @@ impl TileGrid {
         !self.dirty.is_empty()
     }
 
+    /// BUG-R3-03: true when pixels exist that are not yet on disk —
+    /// surface eviction must never drop these.
+    pub fn has_unsaved(&self) -> bool {
+        !self.dirty.is_empty() || !self.save_pending.is_empty()
+    }
+
+    /// BUG-R3-01: (tx, ty) of every allocated tile, row-major.
+    pub fn allocated_tiles(&self) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        for (i, slot) in self.flat.iter().enumerate() {
+            if slot.is_some() {
+                out.push((i % self.cols, i / self.cols));
+            }
+        }
+        out
+    }
+
     /// PERF-NEW-02.2: drain the dirty set as `(tx, ty)` coords - the live
     /// path never round-trips through `"tx,ty"` Strings.
     pub fn take_dirty_coords(&mut self) -> Vec<(usize, usize)> {

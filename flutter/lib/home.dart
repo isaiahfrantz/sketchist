@@ -20,10 +20,12 @@ class HomeGate extends StatefulWidget {
     super.key,
     this.library = const FfiLibraryBackend(),
     this.providers = const FfiProvidersBackend(),
+    this.backend = const FfiRasterBackend(),
   });
 
   final LibraryBackend library;
   final ProvidersBackend providers;
+  final RasterBackend backend;
 
   @override
   State<HomeGate> createState() => _HomeGateState();
@@ -53,7 +55,11 @@ class _HomeGateState extends State<HomeGate> {
       );
     }
     return configured
-        ? BookshelfScreen(library: widget.library, providers: widget.providers)
+        ? BookshelfScreen(
+            library: widget.library,
+            providers: widget.providers,
+            backend: widget.backend,
+          )
         : WelcomeScreen(
             library: widget.library,
             onConfigured: _load,
@@ -165,10 +171,12 @@ class BookshelfScreen extends StatefulWidget {
     super.key,
     required this.library,
     this.providers = const FfiProvidersBackend(),
+    this.backend = const FfiRasterBackend(),
   });
 
   final LibraryBackend library;
   final ProvidersBackend providers;
+  final RasterBackend backend;
 
   @override
   State<BookshelfScreen> createState() => _BookshelfScreenState();
@@ -243,6 +251,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
             book: book,
             initialPage: page?.id,
             library: widget.library,
+            backend: widget.backend,
           ),
         ),
       );
@@ -291,7 +300,10 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                 title: Text(b.title),
                 subtitle: Text('Updated ${b.updatedAt}'),
                 onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => EditorShell(book: b)),
+                  MaterialPageRoute(
+                    builder: (_) =>
+                        EditorShell(book: b, backend: widget.backend),
+                  ),
                 ),
                 trailing: IconButton(
                   icon: const Icon(Icons.delete_outline),
@@ -435,6 +447,13 @@ class _PageEditorState extends State<PageEditor> {
     final surface = await widget.library.pageOpen(widget.book.id, id);
     if (!mounted) return;
     tiles = FfiTileImages();
+    // BUG-R3-01: upload the tiles restored from disk so a reopened page
+    // renders before any new stroke.
+    final initial = await widget.backend.surfaceTiles(surface);
+    if (!mounted) return;
+    if (initial.isNotEmpty) {
+      await tiles.uploadDirty(initial, tileSize);
+    }
     _ctrl = StrokeController(
       backend: widget.backend,
       surface: surface,
@@ -506,8 +525,19 @@ class _PageEditorState extends State<PageEditor> {
   void dispose() {
     final s = _surface;
     final pid = _pageId;
+    final c = _ctrl;
+    _surface = null;
+    _pageId = null;
+    if (c != null && _drawing) {
+      _feedQ = _feedQ.then((_) => c.end());
+    }
     if (s != null && pid != null) {
-      widget.library.pageSave(s, widget.book.id, pid);
+      // BUG-R3-04/BUG-16: flush behind the feed queue, then release the Rust
+      // surface so a fast reopen cannot race an unawaited save.
+      _feedQ = _feedQ.then((_) async {
+        await widget.library.pageSave(s, widget.book.id, pid);
+        await widget.backend.closeSurface(s);
+      });
     }
     tiles.dispose();
     super.dispose();
@@ -557,19 +587,29 @@ class _PageEditorState extends State<PageEditor> {
     await _refreshCells();
   }
 
-  void _feedSample(Offset local) {
+  void _feedSample(PointerEvent e) {
     final c = _ctrl;
     if (c == null) return;
     final now = _clock.elapsedMicroseconds / 1000.0;
-    final page = vp.screenToPage(local);
+    final page = vp.screenToPage(e.localPosition);
+    // BUG-R3-04: real platform samples (pressure/tilt/kind/buttons) with the
+    // 0.5 sentinel for mouse / pressure-less devices, mirroring StylusLabPage.
+    final mouseLike = e.kind == PointerDeviceKind.mouse || e.pressure == 0.0;
     final sample = SampleDto(
       x: page.dx,
       y: page.dy,
       t: now,
-      pressure: 1.0,
-      pointerKind: PointerKindDto.pen,
-      buttons: 0,
-      tiltX: 0.0,
+      pressure: mouseLike ? 0.5 : e.pressure.clamp(0.0, 1.0),
+      pointerKind: switch (e.kind) {
+        PointerDeviceKind.stylus => PointerKindDto.pen,
+        PointerDeviceKind.touch => PointerKindDto.touch,
+        PointerDeviceKind.invertedStylus => PointerKindDto.invertedStylus,
+        _ => PointerKindDto.mouse,
+      },
+      buttons: e.buttons,
+      // Flutter exposes scalar tilt/orientation on PointerEvent (no axis
+      // components); feed tilt as X, keep Y neutral until platform data lands.
+      tiltX: e.tilt,
       tiltY: 0.0,
     );
     _feedQ = _feedQ.then((_) => c.feed([sample]));
@@ -615,6 +655,11 @@ class _PageEditorState extends State<PageEditor> {
                     return Stack(
                       fit: StackFit.expand,
                       children: [
+                        // UX-R3-01: comic-paper sheet under the raster so
+                        // dark ink stays visible; repaints on vp transforms.
+                        CustomPaint(
+                          painter: _PaperPainter(vp, pageW, pageH),
+                        ),
                         Listener(
                           onPointerDown: (e) {
                             _kind = e.kind;
@@ -623,19 +668,39 @@ class _PageEditorState extends State<PageEditor> {
                               _clock
                                 ..reset()
                                 ..start();
-                              _ctrl?.begin(
-                                _eraser ? 'core.eraser' : 'core.pen',
-                                config: _config(),
-                              );
+                              final tool = (_eraser ||
+                                      e.kind == PointerDeviceKind.invertedStylus)
+                                  ? 'core.eraser'
+                                  : 'core.pen';
+                              final c = _ctrl;
+                              if (c != null) {
+                                // BUG-R3-04: queue begin + the down sample so
+                                // fast strokes never feed a null session and
+                                // taps place a dot.
+                                _feedQ = _feedQ
+                                    .then((_) => c.begin(tool, config: _config()));
+                                _feedSample(e);
+                              }
                             }
                           },
                           onPointerMove: (e) {
-                            if (_drawing) _feedSample(e.localPosition);
+                            if (_drawing) _feedSample(e);
                           },
                           onPointerUp: (_) {
                             if (_drawing) {
                               _drawing = false;
                               _ctrl?.end();
+                            }
+                          },
+                          onPointerCancel: (_) {
+                            // BUG-R3-04: palm rejection / system takeover must
+                            // not leave the stroke session open.
+                            if (_drawing) {
+                              _drawing = false;
+                              final c = _ctrl;
+                              if (c != null) {
+                                _feedQ = _feedQ.then((_) => c.end());
+                              }
                             }
                           },
                           child: GestureDetector(
@@ -820,7 +885,7 @@ class _PageEditorState extends State<PageEditor> {
 
 /// Cell borders over the raster, under the same viewport transform.
 class _CellOverlayPainter extends CustomPainter {
-  _CellOverlayPainter(this.borders, this.vp);
+  _CellOverlayPainter(this.borders, this.vp) : super(repaint: vp);
 
   final List<List<Offset>> borders;
   final CanvasViewport vp;
@@ -1196,4 +1261,38 @@ class _ExportDialogState extends State<_ExportDialog> {
       ],
     );
   }
+}
+
+/// UX-R3-01: the comic-paper sheet (#F4F1EA) drawn under the raster layer so
+/// near-black ink and cell borders stay visible; shares the viewport transform.
+class _PaperPainter extends CustomPainter {
+  _PaperPainter(this.vp, this.w, this.h) : super(repaint: vp);
+
+  final CanvasViewport vp;
+  final double w;
+  final double h;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.translate(vp.offsetX, vp.offsetY);
+    if (vp.rotation != 0) canvas.rotate(vp.rotation);
+    canvas.scale(vp.scale);
+    final rect = Rect.fromLTWH(0, 0, w, h);
+    canvas.drawRect(rect, Paint()..color = const Color(0xFFF4F1EA));
+    // constant on-screen border width regardless of zoom
+    final border = Paint()
+      ..color = const Color(0xFF1A1A1E)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2 / vp.scale;
+    canvas.drawRect(rect, border);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_PaperPainter old) =>
+      old.vp.offsetX != vp.offsetX ||
+      old.vp.offsetY != vp.offsetY ||
+      old.vp.scale != vp.scale ||
+      old.vp.rotation != vp.rotation;
 }

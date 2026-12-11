@@ -257,7 +257,9 @@ void main() {
   testWidgets('create with open-after-creation jumps into the editor',
       (tester) async {
     final lib = FakeLibraryBackend(isConfigured: true);
-    await tester.pumpWidget(MaterialApp(home: HomeGate(library: lib)));
+    await tester.pumpWidget(
+      MaterialApp(home: HomeGate(library: lib, backend: FakeRasterBackend())),
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.text('New book'));
     await tester.pumpAndSettle();
@@ -297,6 +299,11 @@ void main() {
     await gesture.up();
     await tester.pumpAndSettle();
     expect(backend.pushes, isNotEmpty, reason: 'mouse stroke must feed Rust');
+    expect(
+      backend.surfaceTileCalls,
+      isNotEmpty,
+      reason: 'BUG-R3-01: opening a page must upload restored tiles',
+    );
   });
 
   testWidgets('editor exposes page and cell controls', (tester) async {
@@ -332,7 +339,13 @@ void main() {
     final prov = FakeProvidersBackend()
       ..nextSync = const SyncSummary(pushed: 2, pulled: 1);
     await tester.pumpWidget(
-      MaterialApp(home: HomeGate(library: lib, providers: prov)),
+      MaterialApp(
+        home: HomeGate(
+          library: lib,
+          providers: prov,
+          backend: FakeRasterBackend(),
+        ),
+      ),
     );
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Storage providers'));

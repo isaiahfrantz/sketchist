@@ -312,10 +312,10 @@ The Rust core crates (`gpen-core`, `gpen-ffi`) already implement almost all unde
 - [x] Enforce `https://` (except explicit loopback dev), add `reqwest` connect/read timeouts + response byte cap, reuse a shared `reqwest::blocking::Client`, cache Drive `enumerate()` / WebDAV `MKCOL` directories per sync, and release `LOCAL_STORE` mutex before network I/O (`SEC-R3-03`, `PERF-R3-01`).
 
 ### Phase O — Critical Canvas Rendering, Persistence & Input Fixes (`BUG-R3-01`, `03`, `04`, `UX-R3-01`)
-- [ ] Upload populated tiles into `FfiTileImages` on `doc_page_open` / `_openPage` so saved pages actually render when opened or switched (`BUG-R3-01`).
-- [ ] Clear `save_pending` at the end of `PagePersistence::load`, guard `surface_open` eviction with `has_unsaved()`, and explicitly flush + `closeSurface` on page switch and editor exit (`BUG-R3-03`, `BUG-R3-04`).
-- [ ] Paint the `1600×2200` `#F4F1EA` paper sheet behind `RasterPane` in `PageEditor`, and wire `vp` into `RasterPainter` (`Listenable.merge([tiles.notifier, viewport])`) and `_CellOverlayPainter` (`super(repaint: vp)`) so pan/zoom/rotate actually repaints (`UX-R3-01`).
-- [ ] Share real `PointerEvent` → `SampleDto` conversion (`pressure`, `tilt`, `mouse` 0.5 sentinel, `invertedStylus` eraser) with `PageEditor`, queue `begin()` + initial pointer-down sample together on `_feedQ`, and handle `onPointerCancel` (`BUG-R3-04`).
+- [x] Upload populated tiles into `FfiTileImages` on `doc_page_open` / `_openPage` so saved pages actually render when opened or switched (`BUG-R3-01`).
+- [x] Clear `save_pending` at the end of `PagePersistence::load`, guard `surface_open` eviction with `has_unsaved()`, and explicitly flush + `closeSurface` on page switch and editor exit (`BUG-R3-03`, `BUG-R3-04`).
+- [x] Paint the `1600×2200` `#F4F1EA` paper sheet behind `RasterPane` in `PageEditor`, and wire `vp` into `RasterPainter` (`Listenable.merge([tiles.notifier, viewport])`) and `_CellOverlayPainter` (`super(repaint: vp)`) so pan/zoom/rotate actually repaints (`UX-R3-01`).
+- [x] Share real `PointerEvent` → `SampleDto` conversion (`pressure`, `tilt`, `mouse` 0.5 sentinel, `invertedStylus` eraser) with `PageEditor`, queue `begin()` + initial pointer-down sample together on `_feedQ`, and handle `onPointerCancel` (`BUG-R3-04`).
 
 ### Phase P — Export, First-Run Mobile Storage & Core Editor UX (`BUG-R3-05`, `06`, `PERF-R3-02`, `UX-R3-02`, `03`)
 - [ ] Flush active page save before exporting, use `grid.copy_tiles_into` in `compose_page`, composite paper background + cells + balloons/lettering, add multi-page book PDF export, validate `scale`/`rgba.len()`, box-filter PDF downsampling, sync against `_dest` (reporting `syncResult.errors`), and use a real file-save picker/share flow for local exports (`BUG-R3-05`, `PERF-R3-02`).

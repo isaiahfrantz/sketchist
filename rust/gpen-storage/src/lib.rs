@@ -594,8 +594,11 @@ pub mod persistence {
                 n += 1;
             }
             // set_tile marks tiles dirty; drop that bookkeeping so an
-            // unmodified loaded page never triggers a redundant autosave
+            // unmodified loaded page never triggers a redundant autosave.
+            // BUG-R3-03: save_pending must be cleared too, otherwise every
+            // save re-encodes the whole page from disk.
             grid.take_dirty();
+            let _ = grid.take_save_pending();
             n
         }
     }
@@ -947,5 +950,35 @@ mod tests {
         store.remove("docs/a.png");
         assert_eq!(store.read("docs/a.png"), None);
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// BUG-R3-03: a reopened page must start clean — otherwise every later
+    /// save re-encodes the whole page from disk.
+    #[test]
+    fn load_clears_save_pending() {
+        use super::persistence::PagePersistence;
+        use gpen_core::raster::{PageSize, TileGrid};
+        let mut store = MemoryStore::new();
+        let mut grid = TileGrid::new(PageSize { width: 64, height: 64 }, 64);
+        grid.set_pixel(3, 3, 10, 10, 10, 255);
+        let mut persist = PagePersistence::new("d9");
+        persist.mark_dirty(&grid, &[TileGrid::tile_key(0, 0)]);
+        assert!(persist.save_now(&mut store));
+        let mut fresh = TileGrid::new(PageSize { width: 64, height: 64 }, 64);
+        let n = PagePersistence::load(&mut fresh, &store, "d9");
+        assert_eq!(n, 1);
+        assert!(!fresh.has_dirty());
+        assert!(!fresh.has_unsaved(), "reopened page starts clean");
+    }
+
+    /// BUG-R3-03: save_pending alone must block surface eviction.
+    #[test]
+    fn has_unsaved_covers_save_pending_only() {
+        use gpen_core::raster::{PageSize, TileGrid};
+        let mut grid = TileGrid::new(PageSize { width: 64, height: 64 }, 64);
+        grid.set_pixel(3, 3, 1, 2, 3, 255);
+        grid.take_dirty();
+        assert!(!grid.has_dirty());
+        assert!(grid.has_unsaved(), "save_pending alone must block eviction");
     }
 }

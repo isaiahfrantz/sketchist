@@ -75,7 +75,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 225060548;
+  int get rustContentHash => -2054165960;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -341,6 +341,8 @@ abstract class RustLibApi extends BaseApi {
     required int width,
     required int height,
   });
+
+  Future<List<DirtyTile>> crateSurfaceSurfaceTiles({required int surface});
 }
 
 class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
@@ -2364,6 +2366,34 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     debugName: "surface_open",
     argNames: ["width", "height"],
   );
+
+  @override
+  Future<List<DirtyTile>> crateSurfaceSurfaceTiles({required int surface}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_32(surface, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 63,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_dirty_tile,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateSurfaceSurfaceTilesConstMeta,
+        argValues: [surface],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateSurfaceSurfaceTilesConstMeta =>
+      const TaskConstMeta(debugName: "surface_tiles", argNames: ["surface"]);
 
   @protected
   String dco_decode_String(dynamic raw) {

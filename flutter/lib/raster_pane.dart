@@ -39,7 +39,13 @@ class RasterPainter extends CustomPainter {
     required this.tiles,
     required this.tileSize,
     this.viewport,
-  }) : super(repaint: tiles.notifier);
+  }) // UX-R3-01: repaint on viewport transforms too, or pan/zoom/rotate
+     // never reaches the raster layer.
+    : super(
+        repaint: viewport == null
+            ? tiles.notifier
+            : Listenable.merge([tiles.notifier, viewport]),
+      );
 
   final TileImages tiles;
   final int tileSize;

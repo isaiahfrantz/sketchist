@@ -7,6 +7,8 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
+import 'stroke.dart';
+
 // These functions are ignored because they are not marked as `pub`: `arc_for`, `read_reg`, `registry`, `write_reg`
 // These functions are ignored because they have generic arguments: `with_grid_ro`, `with_grid`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Registry`
@@ -23,3 +25,8 @@ Future<bool> surfaceClose({required int id}) =>
 /// True when the handle is live.
 Future<bool> has({required int id}) =>
     RustLib.instance.api.crateSurfaceHas(id: id);
+
+/// BUG-R3-01: every allocated tile of an open surface (premultiplied bytes),
+/// so Dart can paint a reopened page before the first new stroke.
+Future<List<DirtyTile>> surfaceTiles({required int surface}) =>
+    RustLib.instance.api.crateSurfaceSurfaceTiles(surface: surface);

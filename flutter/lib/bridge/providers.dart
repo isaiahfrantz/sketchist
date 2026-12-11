@@ -7,7 +7,7 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `kind_key`, `kind_of`, `load_configs`, `save_configs`
+// These functions are ignored because they are not marked as `pub`: `kind_key`, `kind_of`, `load_configs`, `migrate_legacy_providers_file`, `providers_config_path`, `read_providers_file`, `save_configs`, `write_providers_file`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `eq`, `eq`, `fmt`, `fmt`
 
 /// All four kinds with configured/available state (capability probe included).

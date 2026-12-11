@@ -70,7 +70,9 @@ pub fn surface_open(width: u32, height: u32) -> u32 {
                     .get(id)
                     .map(|a| {
                         let g = a.lock().unwrap_or_else(|e| e.into_inner());
-                        !g.has_dirty()
+                        // BUG-R3-03: evict only fully-persisted surfaces;
+                        // save_pending ink must survive eviction.
+                        !g.has_unsaved()
                     })
                     .unwrap_or(false)
         });
@@ -126,4 +128,20 @@ pub fn with_grid_ro<R>(id: u32, f: impl FnOnce(&TileGrid) -> R) -> Option<R> {
     let arc = arc_for(id)?;
     let grid = arc.lock().unwrap_or_else(|e| e.into_inner());
     Some(f(&grid))
+}
+
+/// BUG-R3-01: every allocated tile of an open surface (premultiplied bytes),
+/// so Dart can paint a reopened page before the first new stroke.
+pub fn surface_tiles(surface: u32) -> Vec<crate::stroke::DirtyTile> {
+    with_grid_ro(surface, |g| {
+        g.allocated_tiles()
+            .into_iter()
+            .map(|(tx, ty)| crate::stroke::DirtyTile {
+                tx: tx as u32,
+                ty: ty as u32,
+                data: g.tile_bytes_premultiplied(tx, ty),
+            })
+            .collect()
+    })
+    .unwrap_or_default()
 }
