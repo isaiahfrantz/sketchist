@@ -1131,16 +1131,12 @@ void main() {
     await tester.tap(find.byTooltip('Zoom in (Ctrl+=)'));
     await tester.pump();
     expect(vp.scale, closeTo(fitScale * 1.25, 0.01));
-    // Toolbar Fit button (percentage chip) resets to fit-width on tap,
-    // and long-press opens a connected popout with Fit width / Fit height.
-    final zoomPctFinder =
-        find.byTooltip('Fit page width (Ctrl+0) — long-press for fit options');
+    // Toolbar zoom percentage chip stays compact and opens the Fit width /
+    // Fit height popout on a single click.
+    final zoomPctFinder = find.byTooltip('Zoom fit options (Ctrl+0)');
     expect(tester.getRect(zoomPctFinder).width, lessThan(90),
         reason: 'zoom percent button must stay compact inside Wrap toolbar');
     await tester.tap(zoomPctFinder);
-    await tester.pump();
-    expect(vp.scale, closeTo(fitScale, 0.01));
-    await tester.longPress(zoomPctFinder);
     await tester.pumpAndSettle();
     expect(find.text('Fit width'), findsOneWidget);
     expect(find.text('Fit height'), findsOneWidget);
@@ -1149,7 +1145,7 @@ void main() {
     final fitHeightScale = vp.scale;
     expect(fitHeightScale, lessThan(fitScale),
         reason: 'on landscape window, fit-height scale is smaller than fit-width');
-    await tester.longPress(zoomPctFinder);
+    await tester.tap(zoomPctFinder);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Fit width'));
     await tester.pumpAndSettle();

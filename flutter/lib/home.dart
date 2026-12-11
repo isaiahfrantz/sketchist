@@ -2639,28 +2639,40 @@ class _PageEditorState extends State<PageEditor> {
             ListenableBuilder(
               listenable: vp,
               builder: (context, _) => Tooltip(
-                message: 'Fit page width (Ctrl+0) — long-press for fit options',
+                message: 'Zoom fit options (Ctrl+0)',
                 child: InkWell(
                   key: _zoomBtnKey,
                   borderRadius: BorderRadius.circular(20),
-                  onTap: _fitPage,
-                  onLongPress: _showZoomMenu,
-                  onSecondaryTap: _showZoomMenu,
+                  onTap: _showZoomMenu,
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(
-                      minWidth: 48,
+                      minWidth: 52,
                       minHeight: 44,
                     ),
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
                       child: Center(
                         widthFactor: 1,
                         heightFactor: 1,
-                        child: Text(
-                          '${(vp.scale * 100).round()}%',
-                          style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                                color: Theme.of(context).colorScheme.primary,
-                              ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              '${(vp.scale * 100).round()}%',
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .labelLarge
+                                  ?.copyWith(
+                                    color:
+                                        Theme.of(context).colorScheme.primary,
+                                  ),
+                            ),
+                            Icon(
+                              Icons.arrow_drop_down,
+                              size: 16,
+                              color: Theme.of(context).colorScheme.primary,
+                            ),
+                          ],
                         ),
                       ),
                     ),
