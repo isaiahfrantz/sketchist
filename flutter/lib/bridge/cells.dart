@@ -7,7 +7,7 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `border_of`, `flat`, `kind_of`, `repeat_kind_of`, `shape_of`, `style_of`
+// These functions are ignored because they are not marked as `pub`: `border_of`, `flat`, `kind_of`, `repeat_kind_of`, `shape_kind_of`, `shape_of`, `shape_to_json`, `style_of`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Flattened closed polygon of a shape ([x0,y0,x1,y1,...]).
@@ -62,6 +62,47 @@ Future<List<CellShapeDto>> cellTemplateShapes({
   required double w,
   required double h,
 }) => RustLib.instance.api.crateCellsCellTemplateShapes(id: id, w: w, h: h);
+
+/// Apply a stock panel template (grid layouts) to a page; returns the new
+/// cell ids. Geometry comes from `gpen-core::cells::templates` (DESIGN §6.13).
+Future<List<String>?> cellsApplyTemplate({
+  required String bookId,
+  required String pageId,
+  required String templateId,
+}) => RustLib.instance.api.crateCellsCellsApplyTemplate(
+  bookId: bookId,
+  pageId: pageId,
+  templateId: templateId,
+);
+
+/// Place one cell from a kind + flat page-space points (polygon tool, import).
+Future<String?> cellsAddShape({
+  required String bookId,
+  required String pageId,
+  required String kind,
+  required List<double> points,
+}) => RustLib.instance.api.crateCellsCellsAddShape(
+  bookId: bookId,
+  pageId: pageId,
+  kind: kind,
+  points: points,
+);
+
+/// Uniform rows×cols panel grid inside the page content box (4% margin), with
+/// a consistent gutter; returns the new cell ids row-major.
+Future<List<String>?> cellsAddGrid({
+  required String bookId,
+  required String pageId,
+  required int rows,
+  required int cols,
+  required double gutter,
+}) => RustLib.instance.api.crateCellsCellsAddGrid(
+  bookId: bookId,
+  pageId: pageId,
+  rows: rows,
+  cols: cols,
+  gutter: gutter,
+);
 
 enum BorderStyleDto { solid, calligraphy, jagged, dashed, none }
 

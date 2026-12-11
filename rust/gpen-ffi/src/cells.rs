@@ -246,6 +246,147 @@ pub fn cell_template_shapes(id: String, w: f64, h: f64) -> Vec<CellShapeDto> {
     }
 }
 
+/// Page raster size the editor lays cells out on (matches the export page).
+pub const CELL_PAGE_W: f64 = 1600.0;
+pub const CELL_PAGE_H: f64 = 2200.0;
+
+/// Stored cell shape JSON: `{kind, points: [flat x,y,...]}` in page space.
+/// Rect/ellipse keep 2 points (corners / bbox), polygon+freehand a vertex list.
+fn shape_to_json(shape: &CellShape) -> serde_json::Value {
+    let kind = match shape.kind {
+        CellShapeKind::Rect => "rect",
+        CellShapeKind::Ellipse => "ellipse",
+        CellShapeKind::Polygon => "polygon",
+        CellShapeKind::Freehand => "freehand",
+    };
+    let mut pts = Vec::with_capacity(shape.points.len() * 2);
+    for p in &shape.points {
+        pts.push(p.x);
+        pts.push(p.y);
+    }
+    serde_json::json!({ "kind": kind, "points": pts })
+}
+
+fn shape_kind_of(name: &str) -> Option<CellShapeKind> {
+    match name {
+        "rect" => Some(CellShapeKind::Rect),
+        "ellipse" => Some(CellShapeKind::Ellipse),
+        "polygon" => Some(CellShapeKind::Polygon),
+        "freehand" => Some(CellShapeKind::Freehand),
+        _ => None,
+    }
+}
+
+/// Apply a stock panel template (grid layouts) to a page; returns the new
+/// cell ids. Geometry comes from `gpen-core::cells::templates` (DESIGN §6.13).
+#[frb]
+pub fn cells_apply_template(
+    book_id: String,
+    page_id: String,
+    template_id: String,
+) -> Option<Vec<String>> {
+    if !gpen_storage::valid_id(&book_id) || !gpen_storage::valid_id(&page_id) {
+        return None;
+    }
+    let tmpl = templates::get_template(&template_id)?;
+    crate::library::library(|l| {
+        let mut file = l.load_book(&book_id)?;
+        let page = file.pages.get_mut(&page_id)?;
+        let mut ids = Vec::new();
+        for c in (tmpl.make)(CELL_PAGE_W, CELL_PAGE_H) {
+            let id = format!("cell-{}", crate::library::next_cell_index(&page.cells) + 1);
+            ids.push(id.clone());
+            page
+                .cells
+                .push(serde_json::json!({ "id": id, "shape": shape_to_json(&c.shape) }));
+        }
+        l.save_book(&mut file).ok()?;
+        Some(ids)
+    })
+}
+
+/// Place one cell from a kind + flat page-space points (polygon tool, import).
+#[frb]
+pub fn cells_add_shape(
+    book_id: String,
+    page_id: String,
+    kind: String,
+    points: Vec<f64>,
+) -> Option<String> {
+    if !gpen_storage::valid_id(&book_id) || !gpen_storage::valid_id(&page_id) {
+        return None;
+    }
+    let shape_kind = shape_kind_of(&kind)?;
+    if points.is_empty() || points.len() % 2 != 0 {
+        return None;
+    }
+    let shape = CellShape {
+        kind: shape_kind,
+        points: points
+            .chunks_exact(2)
+            .map(|p| Pt { x: p[0], y: p[1] })
+            .collect(),
+    };
+    crate::library::library(|l| {
+        let mut file = l.load_book(&book_id)?;
+        let page = file.pages.get_mut(&page_id)?;
+        let id = format!("cell-{}", crate::library::next_cell_index(&page.cells) + 1);
+        page.cells
+            .push(serde_json::json!({ "id": id, "shape": shape_to_json(&shape) }));
+        l.save_book(&mut file).ok()?;
+        Some(id)
+    })
+}
+
+/// Uniform rows×cols panel grid inside the page content box (4% margin), with
+/// a consistent gutter; returns the new cell ids row-major.
+#[frb]
+pub fn cells_add_grid(
+    book_id: String,
+    page_id: String,
+    rows: i32,
+    cols: i32,
+    gutter: f64,
+) -> Option<Vec<String>> {
+    if !gpen_storage::valid_id(&book_id) || !gpen_storage::valid_id(&page_id) {
+        return None;
+    }
+    let rows = rows.clamp(1, 12) as usize;
+    let cols = cols.clamp(1, 12) as usize;
+    let gutter = gutter.clamp(0.0, 200.0);
+    let content = cg::page_content_bounds(CELL_PAGE_W, CELL_PAGE_H, 0.04);
+    let cw = (content.w - (cols - 1) as f64 * gutter) / cols as f64;
+    let ch = (content.h - (rows - 1) as f64 * gutter) / rows as f64;
+    if cw <= 1.0 || ch <= 1.0 {
+        return None;
+    }
+    let mut shapes = Vec::with_capacity(rows * cols);
+    for r in 0..rows {
+        for c in 0..cols {
+            let x = content.x + c as f64 * (cw + gutter);
+            let y = content.y + r as f64 * (ch + gutter);
+            shapes.push(CellShape {
+                kind: CellShapeKind::Rect,
+                points: vec![Pt { x, y }, Pt { x: x + cw, y: y + ch }],
+            });
+        }
+    }
+    crate::library::library(|l| {
+        let mut file = l.load_book(&book_id)?;
+        let page = file.pages.get_mut(&page_id)?;
+        let mut ids = Vec::new();
+        for shape in &shapes {
+            let id = format!("cell-{}", crate::library::next_cell_index(&page.cells) + 1);
+            ids.push(id.clone());
+            page
+                .cells
+                .push(serde_json::json!({ "id": id, "shape": shape_to_json(shape) }));
+        }
+        l.save_book(&mut file).ok()?;
+        Some(ids)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,5 +473,98 @@ mod tests {
         let shape = rect_dto();
         assert!(cell_clip_mask(shape.clone(), 0, 4, 0.0).is_empty());
         assert!(cell_clip_mask(shape, 1_000_000, 4, 0.0).is_empty());
+    }
+
+    // -- library-backed cell placement (template picker / grid / shapes) --
+
+    use crate::library::{
+        library_add_page, library_configure_storage, library_create_book, set_config_dir_for_test,
+        TEST_LOCK,
+    };
+
+    fn setup(tag: &str) -> (String, String) {
+        let root = std::env::temp_dir().join(format!("gpen-cells-{tag}-{}", std::process::id()));
+        let conf =
+            std::env::temp_dir().join(format!("gpen-cells-conf-{tag}-{}", std::process::id()));
+        set_config_dir_for_test(conf);
+        assert!(library_configure_storage(root.to_string_lossy().into_owned()));
+        let book = library_create_book("Cells".to_string()).expect("book");
+        let page = library_add_page(book.id.clone()).expect("page");
+        (book.id, page.id)
+    }
+
+    #[test]
+    fn template_applies_nine_panel_grid() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (book, page) = setup("tmpl");
+        let ids = cells_apply_template(book.clone(), page.clone(), "grid-3x3".to_string())
+            .expect("ids");
+        assert_eq!(ids.len(), 9);
+        let mut sorted = ids.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), 9, "cell ids must stay unique");
+        let cells = crate::library::library_cells(book.clone(), page.clone());
+        assert_eq!(cells.len(), 9);
+        let first: serde_json::Value = serde_json::from_str(&cells[0]).unwrap();
+        assert_eq!(first["shape"]["kind"], "rect");
+        assert_eq!(
+            first["shape"]["points"].as_array().map(|p| p.len()),
+            Some(4),
+            "rect shape stores 2 corners flat"
+        );
+        // unknown template ids are rejected, not silently empty
+        assert!(cells_apply_template(book, page, "nope".to_string()).is_none());
+    }
+
+    #[test]
+    fn grid_builder_respects_gutter_and_content_box() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (book, page) = setup("grid");
+        let ids = cells_add_grid(book.clone(), page.clone(), 2, 3, 20.0).expect("ids");
+        assert_eq!(ids.len(), 6);
+        let cells = crate::library::library_cells(book.clone(), page.clone());
+        let vals: Vec<serde_json::Value> =
+            cells.iter().map(|c| serde_json::from_str(c).unwrap()).collect();
+        let x = |i: usize| vals[i]["shape"]["points"][0].as_f64().unwrap();
+        let y = |i: usize| vals[i]["shape"]["points"][1].as_f64().unwrap();
+        let w = |i: usize| vals[i]["shape"]["points"][2].as_f64().unwrap() - x(i);
+        let h = |i: usize| vals[i]["shape"]["points"][3].as_f64().unwrap() - y(i);
+        // consistent gutter between columns and rows
+        assert!((x(1) - (x(0) + w(0)) - 20.0).abs() < 1e-6);
+        assert!((x(2) - (x(1) + w(1)) - 20.0).abs() < 1e-6);
+        assert!((y(3) - (y(0) + h(0)) - 20.0).abs() < 1e-6);
+        // uniform cell size + inside the 4% content box
+        assert!((w(0) - w(1)).abs() < 1e-6 && (w(1) - w(2)).abs() < 1e-6);
+        let m = CELL_PAGE_W * 0.04;
+        assert!(x(0) >= m - 1e-6);
+        assert!(x(2) + w(2) <= CELL_PAGE_W - m + 1e-6);
+        // degenerate grids are refused instead of producing zero-size cells
+        assert!(cells_add_grid(book, page, 1, 12, 200.0).is_none());
+    }
+
+    #[test]
+    fn add_shape_round_trips_polygon_points() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (book, page) = setup("shape");
+        let id = cells_add_shape(
+            book.clone(),
+            page.clone(),
+            "polygon".to_string(),
+            vec![10.0, 10.0, 80.0, 20.0, 40.0, 90.0],
+        )
+        .expect("id");
+        let cells = crate::library::library_cells(book.clone(), page.clone());
+        assert_eq!(cells.len(), 1);
+        let v: serde_json::Value = serde_json::from_str(&cells[0]).unwrap();
+        assert_eq!(v["id"], id);
+        assert_eq!(v["shape"]["kind"], "polygon");
+        assert_eq!(
+            v["shape"]["points"],
+            serde_json::json!([10.0, 10.0, 80.0, 20.0, 40.0, 90.0])
+        );
+        // bad kind / odd point count are refused
+        assert!(cells_add_shape(book.clone(), page.clone(), "blob".to_string(), vec![1.0]).is_none());
+        assert!(cells_add_shape(book, page, "rect".to_string(), vec![1.0, 2.0, 3.0]).is_none());
     }
 }

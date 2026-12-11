@@ -109,7 +109,7 @@ fn cell() -> &'static Mutex<Option<StoreCell>> {
 
 /// Borrow a `LibraryStore` over the configured root (rebuilt when the root
 /// changes so `library_configure_storage` takes effect immediately).
-fn library<T>(f: impl FnOnce(&mut LibraryStore) -> T) -> T {
+pub(crate) fn library<T>(f: impl FnOnce(&mut LibraryStore) -> T) -> T {
     with_local_store(|store| {
         let mut lib = LibraryStore::new(store);
         f(&mut lib)
@@ -345,6 +345,20 @@ pub fn library_cells(book_id: String, page_id: String) -> Vec<String> {
     })
 }
 
+/// Next free cell index: max(count, highest numeric suffix). Ids must stay
+/// unique after deletes (BUG-R3-06), so len()+1 alone collides.
+pub(crate) fn next_cell_index(cells: &[serde_json::Value]) -> usize {
+    let mut n = cells.len();
+    for c in cells {
+        if let Some(suffix) = c["id"].as_str().and_then(|s| s.strip_prefix("cell-")) {
+            if let Ok(v) = suffix.parse::<usize>() {
+                n = n.max(v);
+            }
+        }
+    }
+    n
+}
+
 /// Place a default rectangular cell on a page; returns its id.
 #[frb]
 pub fn library_add_cell(book_id: String, page_id: String) -> Option<String> {
@@ -354,18 +368,11 @@ pub fn library_add_cell(book_id: String, page_id: String) -> Option<String> {
     library(|l| {
         let mut file = l.load_book(&book_id)?;
         let page = file.pages.get_mut(&page_id)?;
-        let mut n = page.cells.len();
         // BUG-R3-06: ids must stay unique after deletes — scan the numeric
         // suffix instead of trusting len()+1 (which collides).
-        for c in &page.cells {
-            if let Some(suffix) = c["id"].as_str().and_then(|s| s.strip_prefix("cell-")) {
-                if let Ok(v) = suffix.parse::<usize>() {
-                    n = n.max(v);
-                }
-            }
-        }
-        let id = format!("cell-{}", n + 1);
-        let slot = n.saturating_sub(1);
+        let idx = next_cell_index(&page.cells);
+        let id = format!("cell-{}", idx + 1);
+        let slot = idx.saturating_sub(1);
         page.cells.push(serde_json::json!({
             "id": id,
             "shape": {

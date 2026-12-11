@@ -356,11 +356,18 @@ class EditorShell extends StatelessWidget {
     this.exportBackend = const FfiExportBackend(),
     this.shareBackend = const PlatformShareBackend(),
     this.providers = const FfiProvidersBackend(),
+    this.templateLoader = loadStockTemplates,
+    this.cellShapeLoader = loadStockTemplateShapes,
   });
 
   final BookMetaDto book;
   final String? initialPage;
   final RasterBackend backend;
+
+  /// Template-list + per-template shape loaders (injectable for widget
+  /// tests; defaults go through FFI and degrade to empty on failure).
+  final Future<List<TemplateDto>> Function() templateLoader;
+  final Future<List<CellShapeDto>> Function(String id) cellShapeLoader;
   final LibraryBackend library;
   final ExportBackend exportBackend;
   final ShareBackend shareBackend;
@@ -378,6 +385,8 @@ class EditorShell extends StatelessWidget {
         exportBackend: exportBackend,
         shareBackend: shareBackend,
         providers: providers,
+        templateLoader: templateLoader,
+        cellShapeLoader: cellShapeLoader,
       ),
     );
   }
@@ -397,11 +406,18 @@ class PageEditor extends StatefulWidget {
     this.exportBackend = const FfiExportBackend(),
     this.shareBackend = const PlatformShareBackend(),
     this.providers = const FfiProvidersBackend(),
+    this.templateLoader = loadStockTemplates,
+    this.cellShapeLoader = loadStockTemplateShapes,
   });
 
   final BookMetaDto book;
   final String? initialPage;
   final RasterBackend backend;
+
+  /// Template-list + per-template shape loaders (injectable for widget
+  /// tests; defaults go through FFI and degrade to empty on failure).
+  final Future<List<TemplateDto>> Function() templateLoader;
+  final Future<List<CellShapeDto>> Function(String id) cellShapeLoader;
   final LibraryBackend library;
   final ExportBackend exportBackend;
   final ShareBackend shareBackend;
@@ -494,25 +510,45 @@ class _PageEditorState extends State<PageEditor> {
     });
   }
 
-  /// Cell JSON -> border polylines over FFI (rect cells for now).
+  /// Cell JSON -> border polylines over FFI. Shape schema (unified with
+  /// `gpen-core::cells`): `{kind, points: [flat x,y,...]}` where rect/ellipse
+  /// carry two diagonal corners and polygon/freehand a vertex list; the
+  /// legacy `{x,y,w,h}` rect form from `library_add_cell` is still accepted.
   Future<List<List<Offset>>> _bordersFor(List<String> cellJson) async {
     final out = <List<Offset>>[];
     for (final raw in cellJson) {
       try {
         final map = jsonDecode(raw) as Map<String, dynamic>;
         final shape = map['shape'] as Map<String, dynamic>?;
-        if (shape == null || shape['kind'] != 'rect') continue;
-        final x = (shape['x'] as num).toDouble();
-        final y = (shape['y'] as num).toDouble();
-        final w = (shape['w'] as num).toDouble();
-        final h = (shape['h'] as num).toDouble();
+        if (shape == null) continue;
+        final kind = switch (shape['kind'] as String?) {
+          'ellipse' => CellKindDto.ellipse,
+          'polygon' => CellKindDto.polygon,
+          'freehand' => CellKindDto.freehand,
+          _ => CellKindDto.rect,
+        };
+        final pts = <PtDto>[];
+        final flat = shape['points'];
+        if (flat is List && flat.length >= 4) {
+          for (var i = 0; i + 1 < flat.length; i += 2) {
+            pts.add(PtDto(
+              x: (flat[i] as num).toDouble(),
+              y: (flat[i + 1] as num).toDouble(),
+            ));
+          }
+        } else if (shape['x'] != null) {
+          // legacy rect {x, y, w, h} -> two diagonal corners
+          final x = (shape['x'] as num).toDouble();
+          final y = (shape['y'] as num).toDouble();
+          final w = (shape['w'] as num).toDouble();
+          final h = (shape['h'] as num).toDouble();
+          pts.addAll([PtDto(x: x, y: y), PtDto(x: x + w, y: y + h)]);
+        } else {
+          continue;
+        }
+        if (pts.length < 2) continue;
         final lines = await cellBorderPolylines(
-          shape: CellShapeDto(kind: CellKindDto.rect, points: <PtDto>[
-            PtDto(x: x, y: y),
-            PtDto(x: x + w, y: y),
-            PtDto(x: x + w, y: y + h),
-            PtDto(x: x, y: y + h),
-          ]),
+          shape: CellShapeDto(kind: kind, points: pts),
           border: const CellBorderDto(
               style: BorderStyleDto.solid, width: 2, texture: false),
           seed: 7,
@@ -623,6 +659,23 @@ class _PageEditorState extends State<PageEditor> {
     final pid = _pageId;
     if (pid == null) return;
     await widget.library.addCell(widget.book.id, pid);
+    await _refreshCells();
+  }
+
+  /// Stock panel-grid template picker (gpen-core cells templates).
+  Future<void> _pickLayout() async {
+    final pid = _pageId;
+    if (pid == null) return;
+    final templateId = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      builder: (context) => _TemplatePickerSheet(
+        templates: widget.templateLoader(),
+        shapesOf: widget.cellShapeLoader,
+      ),
+    );
+    if (templateId == null) return;
+    await widget.library.applyTemplate(widget.book.id, pid, templateId);
     await _refreshCells();
   }
 
@@ -893,6 +946,11 @@ class _PageEditorState extends State<PageEditor> {
               onPressed: _pageId == null ? null : _addCell,
             ),
             FilledButton.tonalIcon(
+              icon: const Icon(Icons.grid_view),
+              label: const Text('Layout'),
+              onPressed: _pageId == null ? null : _pickLayout,
+            ),
+            FilledButton.tonalIcon(
               icon: const Icon(Icons.file_download_outlined),
               label: const Text('Export'),
               onPressed: _pageId == null
@@ -1003,7 +1061,9 @@ class _CellOverlayPainter extends CustomPainter {
     final paint = Paint()
       ..color = const Color(0xFF101014)
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 2;
+      // Constant on-screen width: the canvas is scaled by vp.scale, so divide
+      // the desired screen width back out (same trick as _PaperPainter).
+      ..strokeWidth = 2 / vp.scale;
     canvas.save();
     canvas.translate(vp.offsetX, vp.offsetY);
     if (vp.rotation != 0) canvas.rotate(vp.rotation);
@@ -1017,6 +1077,146 @@ class _CellOverlayPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_CellOverlayPainter old) => old.borders != borders;
+}
+
+/// Stock panel-grid picker: template names + mini page previews.
+class _TemplatePickerSheet extends StatelessWidget {
+  const _TemplatePickerSheet({required this.templates, required this.shapesOf});
+
+  final Future<List<TemplateDto>> templates;
+  final Future<List<CellShapeDto>> Function(String id) shapesOf;
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: SizedBox(
+        height: MediaQuery.of(context).size.height * 0.6,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Text(
+                'Page layout',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+            Expanded(
+              child: FutureBuilder(
+                future: templates,
+                builder: (context, snap) {
+                  final templates = snap.data ?? const <TemplateDto>[];
+                  if (!snap.hasData) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
+                  return ListView.separated(
+                    itemCount: templates.length,
+                    separatorBuilder: (_, _) => const Divider(height: 1),
+                    itemBuilder: (context, i) {
+                      final t = templates[i];
+                      return ListTile(
+                        leading: _TemplatePreview(id: t.id, shapesOf: shapesOf),
+                        title: Text(t.name),
+                        onTap: () => Navigator.pop(context, t.id),
+                      );
+                    },
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Mini page preview of a template's cell shapes (page space scaled down).
+class _TemplatePreview extends StatelessWidget {
+  const _TemplatePreview({required this.id, required this.shapesOf});
+
+  final String id;
+  final Future<List<CellShapeDto>> Function(String id) shapesOf;
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder(
+      future: shapesOf(id),
+      builder: (context, snap) => CustomPaint(
+        size: const Size(36, 50),
+        painter: _TemplatePreviewPainter(snap.data ?? const <CellShapeDto>[]),
+      ),
+    );
+  }
+}
+
+class _TemplatePreviewPainter extends CustomPainter {
+  _TemplatePreviewPainter(this.shapes);
+
+  final List<CellShapeDto> shapes;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const pageW = 1600.0;
+    const pageH = 2200.0;
+    final outline = Paint()
+      ..color = const Color(0xFF101014)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1;
+    final fill = Paint()..color = const Color(0x11000000);
+    canvas.scale(size.width / pageW);
+    canvas.drawRect(
+      const Rect.fromLTWH(0, 0, pageW, pageH),
+      Paint()
+        ..color = const Color(0xFFEEEEEE)
+        ..style = PaintingStyle.fill,
+    );
+    for (final shape in shapes) {
+      final pts = shape.points;
+      if (pts.isEmpty) continue;
+      if (shape.kind == CellKindDto.rect || shape.kind == CellKindDto.ellipse) {
+        if (pts.length < 2) continue;
+        final r = Rect.fromPoints(
+          Offset(pts[0].x, pts[0].y),
+          Offset(pts[1].x, pts[1].y),
+        );
+        final draw = shape.kind == CellKindDto.ellipse
+            ? canvas.drawOval
+            : canvas.drawRect;
+        draw(r, fill);
+        draw(r, outline);
+      } else {
+        final path = Path()
+          ..moveTo(pts[0].x, pts[0].y);
+        for (var i = 1; i < pts.length; i++) {
+          path.lineTo(pts[i].x, pts[i].y);
+        }
+        path.close();
+        canvas.drawPath(path, fill);
+        canvas.drawPath(path, outline);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_TemplatePreviewPainter old) => old.shapes != shapes;
+}
+
+/// Default template/shape loaders (FFI), guarded so a missing native lib
+/// degrades to an empty list instead of throwing inside build.
+Future<List<TemplateDto>> loadStockTemplates() async {
+  try {
+    return await cellTemplates();
+  } catch (_) {
+    return const [];
+  }
+}
+
+Future<List<CellShapeDto>> loadStockTemplateShapes(String id) async {
+  try {
+    return await cellTemplateShapes(id: id, w: 1600, h: 2200);
+  } catch (_) {
+    return const [];
+  }
 }
 
 /// Storage provider picker: kind dropdown, per-kind fields, save+activate and

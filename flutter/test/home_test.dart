@@ -1,6 +1,7 @@
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gutterpen/bridge/cells.dart';
 import 'package:gutterpen/bridge/library.dart';
 import 'package:gutterpen/export.dart';
 import 'package:gutterpen/home.dart';
@@ -88,6 +89,7 @@ class FakeLibraryBackend implements LibraryBackend {
   final List<BookMetaDto> books = [];
   final Map<String, List<PageRefDto>> pagesByBook = {};
   final Map<String, List<String>> cellsByPage = {};
+  final List<String> appliedTemplates = [];
   int nextSurface = 100;
   int savedSurfaces = 0;
 
@@ -174,6 +176,16 @@ class FakeLibraryBackend implements LibraryBackend {
     final before = list.length;
     list.removeWhere((s) => s.contains('"id":"$cellId"'));
     return list.length != before;
+  }
+
+  @override
+  Future<List<String>> applyTemplate(
+    String bookId,
+    String pageId,
+    String templateId,
+  ) async {
+    appliedTemplates.add('$bookId/$pageId/$templateId');
+    return [];
   }
 
   @override
@@ -333,6 +345,37 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('p2'), findsOneWidget);
     expect(lib.cellsByPage['b1/p1'], hasLength(1));
+  });
+
+  testWidgets('layout picker applies the chosen template', (tester) async {
+    final lib = FakeLibraryBackend(isConfigured: true);
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          templateLoader: () async => const [
+            TemplateDto(id: 'grid-2', name: '2 panels (stacked)'),
+          ],
+          cellShapeLoader: (id) async => const [],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Layout'));
+    await tester.pumpAndSettle();
+    expect(find.text('Page layout'), findsOneWidget);
+    expect(find.text('2 panels (stacked)'), findsOneWidget);
+    await tester.tap(find.text('2 panels (stacked)'));
+    await tester.pumpAndSettle();
+    expect(lib.appliedTemplates, ['b1/p1/grid-2']);
   });
 
   testWidgets('storage dialog configures a provider and syncs',

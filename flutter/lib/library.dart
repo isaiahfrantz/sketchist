@@ -1,3 +1,4 @@
+import 'bridge/cells.dart';
 import 'bridge/library.dart';
 
 /// Launch-flow storage surface behind an injectable interface (same pattern as
@@ -22,6 +23,10 @@ abstract class LibraryBackend {
   Future<List<String>> cells(String bookId, String pageId);
   Future<String?> addCell(String bookId, String pageId);
   Future<bool> deleteCell(String bookId, String pageId, String cellId);
+
+  /// Apply a stock panel-grid template (gpen-core cells templates); returns
+  /// the ids of the cells it created.
+  Future<List<String>> applyTemplate(String bookId, String pageId, String templateId);
 
   /// Open a page's raster doc into a surface; persist it back.
   Future<int> pageOpen(String bookId, String pageId);
@@ -76,6 +81,13 @@ class FfiLibraryBackend implements LibraryBackend {
   @override
   Future<bool> deleteCell(String bookId, String pageId, String cellId) =>
       libraryDeleteCell(bookId: bookId, pageId: pageId, cellId: cellId);
+
+  @override
+  Future<List<String>> applyTemplate(
+          String bookId, String pageId, String templateId) async =>
+      await cellsApplyTemplate(
+          bookId: bookId, pageId: pageId, templateId: templateId) ??
+      [];
 
   @override
   Future<int> pageOpen(String bookId, String pageId) =>
