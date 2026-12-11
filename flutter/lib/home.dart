@@ -2,7 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/gestures.dart'
-    show PointerDeviceKind, PointerScrollEvent, kMiddleMouseButton;
+    show
+        PointerDeviceKind,
+        PointerScrollEvent,
+        PointerScaleEvent,
+        kMiddleMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'
     show HardwareKeyboard, KeyEvent, KeyDownEvent;
@@ -1319,6 +1323,9 @@ class _PageEditorState extends State<PageEditor> {
                   builder: (context, constraints) {
                     final vw = constraints.maxWidth;
                     final vh = constraints.maxHeight;
+                    // Pan clamp bounds: the page can never be panned out of
+                    // this pane (user report: it slid toward the bars).
+                    vp.setBounds(vw, vh, pageW, pageH);
                     if (vw > 120 && vh > 120) {
                       if (!_fitted ||
                           (!_userTransformed &&
@@ -1343,6 +1350,7 @@ class _PageEditorState extends State<PageEditor> {
                             if (e.buttons == kMiddleMouseButton) {
                               // Desktop parity (old web app): middle-drag
                               // pans the page in any mode, never strokes.
+                              _userTransformed = true;
                               _panDrag = true;
                               _panLast = e.position;
                               return;
@@ -1470,12 +1478,27 @@ class _PageEditorState extends State<PageEditor> {
                             }
                           },
                           onPointerSignal: (e) {
-                            if (e is! PointerScrollEvent) return;
                             _userTransformed = true;
-                            // User report + browser convention: a plain wheel
-                            // / two-finger trackpad scroll PANS the page;
-                            // Ctrl/Cmd+wheel zooms at the cursor. (Supersedes
-                            // UX-R3-02's wheel-zooms-everything decision.)
+                            if (e is PointerScaleEvent) {
+                              // User report: ctrl+two-finger didn't zoom —
+                              // the web engine converts trackpad pinch and
+                              // ctrl+wheel into a SCALE signal (browsers
+                              // synthesise ctrl+wheel for pinch), which is
+                              // not a PointerScrollEvent. InteractiveViewer
+                              // convention: `scale` is the per-event
+                              // multiplicative factor.
+                              vp.zoomAt(
+                                  e.scale,
+                                  e.localPosition.dx,
+                                  e.localPosition.dy,
+                              );
+                              return;
+                            }
+                            if (e is! PointerScrollEvent) return;
+                            // Browser convention: a plain wheel / two-finger
+                            // trackpad scroll PANS the page; Ctrl/Cmd+wheel
+                            // zooms at the cursor. (Supersedes UX-R3-02's
+                            // wheel-zooms-everything decision.)
                             final hw = HardwareKeyboard.instance;
                             if (hw.isControlPressed || hw.isMetaPressed) {
                               final factor =

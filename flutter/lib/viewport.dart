@@ -29,9 +29,51 @@ class CanvasViewport extends ChangeNotifier {
   static const double minScale = 0.05;
   static const double maxScale = 8;
 
+  /// Canvas + page sizes for pan clamping (set by the editor's LayoutBuilder
+  /// and by [fit]). While unknown (0), panning is unclamped.
+  double boundW = 0;
+  double boundH = 0;
+  double boundPageW = 0;
+  double boundPageH = 0;
+
+  /// Minimum overlap (px) the page must keep with the viewport per axis
+  /// after clamping — the page can never be panned out of its canvas pane
+  /// (user report: it slid toward/over the toolbar and page-list area).
+  static const double keepVisible = 120;
+
+  /// Record the canvas/page sizes and re-apply the pan clamp. Silent (no
+  /// notify): called from build, where listeners must not fire.
+  void setBounds(double w, double h, double pageW, double pageH) {
+    boundW = w;
+    boundH = h;
+    boundPageW = pageW;
+    boundPageH = pageH;
+    _clampOffsets();
+  }
+
+  void _clampOffsets() {
+    if (boundW <= 0 || boundH <= 0 || boundPageW <= 0 || boundPageH <= 0) {
+      return;
+    }
+    offsetX = _clampAxis(offsetX, boundPageW * scale, boundW);
+    offsetY = _clampAxis(offsetY, boundPageH * scale, boundH);
+  }
+
+  /// One-axis clamp: the page extent must overlap the viewport by at least
+  /// [keepVisible]; tiny viewports degenerate to centring instead of an
+  /// inverted range.
+  static double _clampAxis(double offset, double scaled, double view) {
+    final keep = math.min(keepVisible, view / 2);
+    final lo = keep - scaled;
+    final hi = view - keep;
+    if (lo > hi) return (lo + hi) / 2;
+    return offset.clamp(lo, hi);
+  }
+
   void panBy(double dx, double dy) {
     offsetX += dx;
     offsetY += dy;
+    _clampOffsets();
     notifyListeners();
   }
 
@@ -65,6 +107,7 @@ class CanvasViewport extends ChangeNotifier {
     if (ns == scale) return;
     _pinPagePointTo(screenToPage(Offset(cx, cy)), cx, cy, ns, rotation);
     scale = ns;
+    _clampOffsets();
     notifyListeners();
   }
 
@@ -78,6 +121,7 @@ class CanvasViewport extends ChangeNotifier {
     final Offset focalPage = screenToPage(Offset(cx, cy));
     rotation += radians;
     _pinPagePointTo(focalPage, cx, cy, scale, rotation);
+    _clampOffsets();
     notifyListeners();
   }
 
@@ -97,10 +141,15 @@ class CanvasViewport extends ChangeNotifier {
   /// for API stability; width-bound is the contract.
   void fit(double w, double h, double vw, double vh, {double margin = 20}) {
     rotation = 0;
+    boundW = vw;
+    boundH = vh;
+    boundPageW = w;
+    boundPageH = h;
     final double usableW = math.max(vw - margin * 2, 1);
     scale = (usableW / w).clamp(minScale, maxScale);
     offsetX = (vw - w * scale) / 2;
     offsetY = margin;
+    _clampOffsets();
     notifyListeners();
   }
 }

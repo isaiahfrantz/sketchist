@@ -1,7 +1,11 @@
 import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart'
-    show PointerDeviceKind, PointerScrollEvent, kMiddleMouseButton;
+    show
+        PointerDeviceKind,
+        PointerScrollEvent,
+        PointerScaleEvent,
+        kMiddleMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
@@ -840,6 +844,90 @@ void main() {
     await tester.pump();
     expect(vp.offsetX - beforeX, closeTo(50, 2));
     expect(backend.begunTools, isEmpty, reason: 'middle-drag must not stroke');
+  });
+
+  testWidgets('trackpad pinch (scale signal) zooms the page', (tester) async {
+    // user report: ctrl+two-finger didn't zoom — the web engine delivers
+    // pinch / ctrl+wheel as a PointerScaleEvent (scale signal), which the
+    // old handler dropped (it only knew PointerScrollEvent).
+    final vp = CanvasViewport();
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: FakeLibraryBackend(isConfigured: true),
+          viewport: vp,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final canvas = tester.getRect(find.byType(RasterPane));
+    final s0 = vp.scale;
+    await tester.sendEventToBinding(
+        PointerScaleEvent(position: canvas.center, scale: 1.25));
+    await tester.pump();
+    expect(vp.scale, greaterThan(s0), reason: 'pinch-out signal zooms in');
+    final s1 = vp.scale;
+    await tester.sendEventToBinding(
+        PointerScaleEvent(position: canvas.center, scale: 0.8));
+    await tester.pump();
+    expect(vp.scale, lessThan(s1), reason: 'pinch-in signal zooms out');
+  });
+
+  testWidgets('panning cannot slide the page out of the canvas pane',
+      (tester) async {
+    // user report: the page could be moved until it reached/covered the
+    // bars — the viewport now clamps so a keepVisible band always stays.
+    final vp = CanvasViewport();
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: FakeLibraryBackend(isConfigured: true),
+          viewport: vp,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final canvas = tester.getRect(find.byType(RasterPane));
+    // scroll up hard (page moves down): offset stops at view-keep
+    for (var i = 0; i < 60; i++) {
+      await tester.sendEventToBinding(PointerScrollEvent(
+        position: canvas.center,
+        scrollDelta: const Offset(0, -50),
+      ));
+    }
+    await tester.pump();
+    expect(vp.offsetY,
+        lessThanOrEqualTo(canvas.height - CanvasViewport.keepVisible + 0.01));
+    expect(vp.offsetY + 2200 * vp.scale,
+        greaterThan(canvas.height - CanvasViewport.keepVisible),
+        reason: 'the page band stays visible');
+    // scroll down hard (page moves up): the top band must stay too
+    for (var i = 0; i < 120; i++) {
+      await tester.sendEventToBinding(PointerScrollEvent(
+        position: canvas.center,
+        scrollDelta: const Offset(0, 50),
+      ));
+    }
+    await tester.pump();
+    expect(vp.offsetY + 2200 * vp.scale,
+        greaterThanOrEqualTo(CanvasViewport.keepVisible - 0.01),
+        reason: 'the page cannot leave the pane upwards either');
   });
 
   testWidgets('shape select drag builds a mask and the bar copies it',

@@ -37,6 +37,29 @@ void main() {
       expect(vp.rotation, closeTo(0.3, 1e-12));
     });
 
+    test('pan clamps so the page keeps a visible band in the canvas', () {
+      final vp = CanvasViewport();
+      vp.setBounds(800, 600, 1600, 2200);
+      // page larger than the viewport: panning hard up/left stops at
+      // keep-scaled, leaving a keepVisible band of the page on canvas
+      vp.panBy(-100000, -100000);
+      expect(vp.offsetX, closeTo(CanvasViewport.keepVisible - 1600, 1e-9));
+      expect(vp.offsetY, closeTo(CanvasViewport.keepVisible - 2200, 1e-9));
+      expect(vp.offsetX + 1600,
+          closeTo(CanvasViewport.keepVisible, 1e-9),
+          reason: 'a band of the page stays on canvas');
+      // panning hard down/right stops at view-keep
+      vp.panBy(100000, 100000);
+      expect(vp.offsetX, closeTo(800 - CanvasViewport.keepVisible, 1e-9));
+      expect(vp.offsetY, closeTo(600 - CanvasViewport.keepVisible, 1e-9));
+    });
+
+    test('clamping is inert until bounds are set', () {
+      final vp = CanvasViewport();
+      vp.panBy(-100000, 0);
+      expect(vp.offsetX, -100000, reason: 'no bounds = free pan (legacy)');
+    });
+
     test('fit is width-bound, top-aligned and resets rotation', () {
       final vp = CanvasViewport()..rotation = 1.0;
       vp.fit(1600, 2200, 820, 2400); // width-bound: (820-40)/1600 wins
