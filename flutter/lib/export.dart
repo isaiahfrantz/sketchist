@@ -79,8 +79,23 @@ class PlatformShareBackend implements ShareBackend {
 
 /// Write export bytes to a temp file; returns its path for the share sheet.
 Future<String> writeTempExport(ExportFile f) async {
+  // SEC-R3-02: the filename derives from Rust-built ids; strip any directory
+  // component and reject traversal names before touching the filesystem.
+  final safe = f.filename.split(RegExp(r'[/\\]')).last;
+  if (safe.isEmpty || safe == '.' || safe == '..') {
+    throw StateError('unsafe export filename');
+  }
   final dir = Directory.systemTemp.createTempSync('gpen-export');
-  final file = File('${dir.path}/${f.filename}');
+  final file = File('${dir.path}/$safe');
   await file.writeAsBytes(f.bytes);
   return file.path;
+}
+
+/// SEC-R3-02: best-effort cleanup of a temp export directory after sharing.
+Future<void> cleanupTempExport(String path) async {
+  try {
+    await File(path).parent.delete(recursive: true);
+  } catch (_) {
+    // best effort only; the OS reclaims temp space eventually
+  }
 }

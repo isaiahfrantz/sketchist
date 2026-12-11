@@ -1095,6 +1095,7 @@ class _ExportDialogState extends State<_ExportDialog> {
       final path = await writeTempExport(f);
       await widget.shareBackend.share(
           path, f.mime, 'GutterPen export: ${widget.book.title}');
+      await cleanupTempExport(path);
       if (!mounted) return;
       setState(() => _report = 'Handed to share sheet: $path');
     } catch (e) {

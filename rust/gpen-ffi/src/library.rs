@@ -48,7 +48,7 @@ pub(crate) fn set_config_dir_for_test(p: PathBuf) {
     *TEST_CONFIG_DIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
 }
 
-fn config_dir() -> PathBuf {
+pub(crate) fn config_dir() -> PathBuf {
     #[cfg(test)]
     {
         let guard = TEST_CONFIG_DIR.lock().unwrap_or_else(|e| e.into_inner());
@@ -156,6 +156,10 @@ pub fn library_configure_storage(root: String) -> bool {
         return false;
     }
     let path = PathBuf::from(root.trim());
+    // SEC-R3-03: refuse to point the library at system roots.
+    if is_dangerous_root(&path) {
+        return false;
+    }
     if std::fs::create_dir_all(&path).is_err() {
         return false;
     }
@@ -165,7 +169,23 @@ pub fn library_configure_storage(root: String) -> bool {
         }
     }
     let json = serde_json::json!({ "storeRoot": root.trim() });
-    std::fs::write(config_path(), serde_json::to_vec_pretty(&json).unwrap_or_default()).is_ok()
+    let bytes = serde_json::to_vec_pretty(&json).unwrap_or_default();
+    // SEC-R3-03: atomic config write (temp + rename)
+    let tmp = config_path().with_extension("json.tmp");
+    if std::fs::write(&tmp, &bytes).is_err() {
+        return false;
+    }
+    std::fs::rename(&tmp, config_path()).is_ok()
+}
+
+/// SEC-R3-03: system roots that must never become the library root.
+fn is_dangerous_root(path: &std::path::Path) -> bool {
+    const DENY: &[&str] = &[
+        "/", "/etc", "/usr", "/bin", "/sbin", "/boot", "/sys", "/proc",
+        "/dev", "/run", "/var", "/root",
+    ];
+    let s = path.to_string_lossy();
+    DENY.iter().any(|d| s == *d || s.starts_with(&format!("{d}/")))
 }
 
 /// Books on the shelf (LibraryStore index order).
@@ -204,6 +224,9 @@ pub struct PageRefDto {
 /// Pages of a book, in order.
 #[frb]
 pub fn library_pages(book_id: String) -> Vec<PageRefDto> {
+    if !gpen_storage::valid_id(&book_id) {
+        return Vec::new();
+    }
     library(|l| {
         let Some(file) = l.load_book(&book_id) else {
             return Vec::new();
@@ -221,6 +244,9 @@ pub fn library_pages(book_id: String) -> Vec<PageRefDto> {
 /// Append a blank page to a book (unique id); returns its reference.
 #[frb]
 pub fn library_add_page(book_id: String) -> Option<PageRefDto> {
+    if !gpen_storage::valid_id(&book_id) {
+        return None;
+    }
     library(|l| {
         let mut file = l.load_book(&book_id)?;
         let mut n = file.page_order.len() + 1;
@@ -252,6 +278,9 @@ pub fn library_add_page(book_id: String) -> Option<PageRefDto> {
 /// zeros under the same book prefix).
 #[frb]
 pub fn library_delete_page(book_id: String, page_id: String) -> bool {
+    if !gpen_storage::valid_id(&book_id) || !gpen_storage::valid_id(&page_id) {
+        return false;
+    }
     library(|l| {
         let Some(mut file) = l.load_book(&book_id) else {
             return false;
@@ -269,6 +298,9 @@ pub fn library_delete_page(book_id: String, page_id: String) -> bool {
 /// Dart parses geometry for rendering and ids for the cell list.
 #[frb]
 pub fn library_cells(book_id: String, page_id: String) -> Vec<String> {
+    if !gpen_storage::valid_id(&book_id) || !gpen_storage::valid_id(&page_id) {
+        return Vec::new();
+    }
     library(|l| {
         let Some(file) = l.load_book(&book_id) else {
             return Vec::new();
@@ -283,6 +315,9 @@ pub fn library_cells(book_id: String, page_id: String) -> Vec<String> {
 /// Place a default rectangular cell on a page; returns its id.
 #[frb]
 pub fn library_add_cell(book_id: String, page_id: String) -> Option<String> {
+    if !gpen_storage::valid_id(&book_id) || !gpen_storage::valid_id(&page_id) {
+        return None;
+    }
     library(|l| {
         let mut file = l.load_book(&book_id)?;
         let page = file.pages.get_mut(&page_id)?;
@@ -306,6 +341,12 @@ pub fn library_add_cell(book_id: String, page_id: String) -> Option<String> {
 /// Remove a cell from a page.
 #[frb]
 pub fn library_delete_cell(book_id: String, page_id: String, cell_id: String) -> bool {
+    if !gpen_storage::valid_id(&book_id)
+        || !gpen_storage::valid_id(&page_id)
+        || !gpen_storage::valid_id(&cell_id)
+    {
+        return false;
+    }
     library(|l| {
         let Some(mut file) = l.load_book(&book_id) else {
             return false;
@@ -326,6 +367,9 @@ pub fn library_delete_cell(book_id: String, page_id: String, cell_id: String) ->
 /// Open a page's raster doc into a fresh surface (stored tiles loaded back).
 #[frb]
 pub fn doc_page_open(book_id: String, page_id: String) -> u32 {
+    if !gpen_storage::valid_id(&book_id) || !gpen_storage::valid_id(&page_id) {
+        return 0;
+    }
     let doc = page_doc_id(&book_id, &page_id);
     let surface = crate::surface::surface_open(1600, 2200);
     if surface == 0 {
@@ -342,6 +386,9 @@ pub fn doc_page_open(book_id: String, page_id: String) -> u32 {
 /// Persist a surface's dirty tiles under the page's raster doc.
 #[frb]
 pub fn doc_page_save(surface: u32, book_id: String, page_id: String) -> bool {
+    if !gpen_storage::valid_id(&book_id) || !gpen_storage::valid_id(&page_id) {
+        return false;
+    }
     let doc = page_doc_id(&book_id, &page_id);
     crate::surface::with_grid(surface, |grid| {
         // save_pending (not the upload drain set): stroke_push/page_stamp

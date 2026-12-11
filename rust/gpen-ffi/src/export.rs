@@ -76,6 +76,11 @@ pub fn export_page(
     format: String,
     quality: i32,
 ) -> Result<ExportFileDto, String> {
+    // SEC-R3-02: ids feed doc ids and the export filename; reject anything
+    // that is not a plain safe component.
+    if !gpen_storage::valid_id(&book_id) || !gpen_storage::valid_id(&page_id) {
+        return Err(format!("invalid ids: {book_id:?}/{page_id:?}"));
+    }
     let (bytes, mime) = encode_page(&book_id, &page_id, &format, quality)?;
     Ok(ExportFileDto {
         filename: format!("{book_id}-{page_id}.{}", ext_of(&format)?),
@@ -95,6 +100,9 @@ pub fn export_save(
     rel_path: String,
 ) -> Result<String, String> {
     ext_of(&format)?;
+    if !gpen_storage::valid_id(&book_id) || !gpen_storage::valid_id(&page_id) {
+        return Err(format!("invalid ids: {book_id:?}/{page_id:?}"));
+    }
     let (bytes, _mime) = encode_page(&book_id, &page_id, &format, quality)?;
     with_local_store(|store| store.write(&rel_path, &bytes))?;
     Ok(rel_path)
@@ -161,6 +169,14 @@ mod tests {
         assert_eq!(rel, "exports/b1-p1.png");
         assert!(root.join("exports/b1-p1.png").is_file());
         assert!(export_save("b1".into(), "p1".into(), "tiff".into(), 92, "x".into()).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn invalid_ids_are_rejected_at_the_entry() {
+        let (root, _g) = setup();
+        assert!(export_page("../evil".into(), "p1".into(), "png".into(), 92).is_err());
+        assert!(export_save("b1".into(), "../p".into(), "png".into(), 92, "exports/x.png".into()).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

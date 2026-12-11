@@ -33,14 +33,28 @@ pub trait Transport: Send + Sync {
     fn send(&self, req: &HttpRequest) -> Result<HttpResponse, String>;
 }
 
+/// SEC-R3-03 / PERF-R3-01: hard connect/read timeouts and a response cap so
+/// a hung or malicious endpoint cannot freeze the FFI thread or OOM us.
+pub const MAX_HTTP_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+
+fn http_client() -> &'static reqwest::blocking::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::blocking::Client> =
+        std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::blocking::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(60))
+            .build()
+            .expect("reqwest client build")
+    })
+}
+
 /// Production transport: one shared blocking reqwest client (rustls TLS).
 pub struct LiveTransport;
 
 impl Transport for LiveTransport {
     fn send(&self, req: &HttpRequest) -> Result<HttpResponse, String> {
-        let client = reqwest::blocking::Client::builder()
-            .build()
-            .map_err(|e| format!("http client: {e}"))?;
+        let client = http_client();
         let mut builder = client
             .request(
                 reqwest::Method::from_str(&req.method)
@@ -51,9 +65,29 @@ impl Transport for LiveTransport {
         for (k, v) in &req.headers {
             builder = builder.header(k.clone(), v.clone());
         }
-        let resp = builder.send().map_err(|e| format!("http: {e}"))?;
+        let mut resp = builder.send().map_err(|e| format!("http: {e}"))?;
         let status = resp.status().as_u16();
-        let body = resp.bytes().map_err(|e| format!("body: {e}"))?.to_vec();
+        let mut body: Vec<u8> = Vec::new();
+        struct Capped<'a> {
+            buf: &'a mut Vec<u8>,
+        }
+        impl std::io::Write for Capped<'_> {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                if self.buf.len() + buf.len() > MAX_HTTP_RESPONSE_BYTES {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "response body exceeds the cap",
+                    ));
+                }
+                self.buf.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        resp.copy_to(&mut Capped { buf: &mut body })
+            .map_err(|e| format!("body: {e}"))?;
         Ok(HttpResponse { status, body })
     }
 }
@@ -110,18 +144,48 @@ impl ProviderConfig {
         match self.kind {
             ProviderKind::Local => Ok(()),
             ProviderKind::WebDav => {
-                if self.url.trim().is_empty() {
-                    Err("WebDAV needs a URL".into())
-                } else {
-                    Ok(())
+                let url = self.url.trim();
+                if url.is_empty() {
+                    return Err("WebDAV needs a URL".into());
                 }
+                // SEC-R3-03: https everywhere except explicit loopback dev,
+                // so Basic-Auth credentials never travel cleartext.
+                let lower = url.to_ascii_lowercase();
+                let rest = if let Some(r) = lower.strip_prefix("https://") {
+                    r
+                } else if let Some(r) = lower.strip_prefix("http://") {
+                    let host = r.split(['/', '?', '#']).next().unwrap_or("");
+                    let host = host.rsplit('@').next().unwrap_or(host);
+                    let host = host.split(':').next().unwrap_or(host);
+                    if !matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]") {
+                        return Err(
+                            "WebDAV needs https:// (http only on loopback)".into(),
+                        );
+                    }
+                    r
+                } else {
+                    return Err("WebDAV URL needs an http(s):// scheme".into());
+                };
+                if rest.is_empty() {
+                    return Err("WebDAV URL needs a host".into());
+                }
+                Ok(())
             }
             ProviderKind::GoogleDrive => {
                 if self.token.trim().is_empty() {
-                    Err("Google Drive needs an access token".into())
-                } else {
-                    Ok(())
+                    return Err("Google Drive needs an access token".into());
                 }
+                // SEC-R3-03: the folder id feeds a Drive `q` filter; keep the
+                // charset strict so nothing can be injected into the query.
+                if !self.folder.is_empty()
+                    && !self
+                        .folder
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                {
+                    return Err("Google Drive folder id is invalid".into());
+                }
+                Ok(())
             }
             ProviderKind::ICloud => Ok(()),
         }
@@ -189,24 +253,80 @@ fn href_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// BUG-R3-02: case- and prefix-insensitive href extraction from a PROPFIND
+/// multistatus body (real servers emit `<d:href>`, `<D:href>`, `<href>`...).
+fn href_values(xml: &str) -> Vec<String> {
+    let bytes = xml.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        let Some(close) = bytes[i..].iter().position(|&b| b == b'>') else { break };
+        let tag = &xml[i + 1..i + close];
+        i += close + 1;
+        if tag.starts_with('/')
+            || tag.starts_with('?')
+            || tag.starts_with('!')
+        {
+            continue;
+        }
+        let local = tag.to_ascii_lowercase();
+        let local = local.split(':').next_back().unwrap_or(&local);
+        if local != "href" {
+            continue;
+        }
+        // the value runs until the next tag open
+        let Some(next) = bytes[i..].iter().position(|&b| b == b'<') else { break };
+        out.push(xml[i..i + next].to_string());
+        i += next;
+    }
+    out
+}
+
 /// WebDAV: PROPFIND/GET/PUT/DELETE/MKCOL against a base URL.
 pub struct WebDavStore {
     base: String,
     auth: String,
     t: Box<dyn Transport>,
+    /// PERF-R3-01: parent dirs already MKCOL'd this session (saves 3-4
+    /// requests per tile write).
+    dirs: std::collections::HashSet<String>,
 }
 
 impl WebDavStore {
     pub fn new(base: String, user: String, pass: String, t: Box<dyn Transport>) -> Self {
         Self {
             base: base.trim_end_matches('/').to_string(),
-            auth: basic_auth(&user, &pass),
+            // BUG-R3-02: RFC 7617 scheme prefix; bare base64 401s everywhere.
+            auth: format!("Basic {}", basic_auth(&user, &pass)),
             t,
+            dirs: std::collections::HashSet::new(),
         }
     }
 
     fn url(&self, path: &str) -> String {
         format!("{}/{}", self.base, path.trim_start_matches('/'))
+    }
+
+    /// BUG-R3-02: real servers return path-only (percent-encoded) hrefs, so
+    /// strip either the full base URL or just its path component.
+    fn strip_base(&self, href: &str) -> String {
+        if let Some(rest) = href.strip_prefix(&self.base) {
+            return rest.trim_start_matches('/').to_string();
+        }
+        if let Some(scheme_end) = self.base.find("://") {
+            let after = &self.base[scheme_end + 3..];
+            if let Some(slash) = after.find('/') {
+                let path = &after[slash..];
+                if let Some(rest) = href.strip_prefix(path) {
+                    return rest.trim_start_matches('/').to_string();
+                }
+            }
+        }
+        String::new()
     }
 
     fn req(&self, method: &str, path: &str, extra: &[(String, String)], body: Vec<u8>) -> HttpResponse {
@@ -235,6 +355,10 @@ impl WebDavStore {
                 cur.push('/');
                 cur.push_str(p);
             }
+            if self.dirs.contains(&cur) {
+                continue;
+            }
+            self.dirs.insert(cur.clone());
             self.req("MKCOL", &cur, &[], Vec::new());
         }
     }
@@ -270,23 +394,30 @@ impl RemoteStore for WebDavStore {
     fn list(&mut self, prefix: &str) -> Vec<String> {
         // Depth:1 walk, recursed client-side (Depth:infinity is not universal).
         let mut out = Vec::new();
-        let mut stack = vec![prefix.trim_matches('/').to_string()];
-        while let Some(dir) = stack.pop() {
+        let mut stack = vec![(prefix.trim_matches('/').to_string(), 0usize)];
+        let mut visited: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        while let Some((dir, depth)) = stack.pop() {
+            // BUG-R3-02 loop protection: visited set + depth ceiling.
+            if depth > 16 || !visited.insert(dir.clone()) {
+                continue;
+            }
             let resp = self.req(
                 "PROPFIND",
                 &dir,
                 &[("Depth".to_string(), "1".to_string())],
                 br#"<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype /></d:prop></d:propfind>"#.to_vec(),
             );
+            // BUG-R3-02: 207 Multi-Status is success; 401/403/500 bodies must
+            // not masquerade as empty directories.
+            if !(200..300).contains(&resp.status) {
+                continue;
+            }
             let xml = String::from_utf8_lossy(&resp.body);
             let own = dir.trim_end_matches('/').to_string();
-            for href in xml.split("<d:href>").skip(1) {
-                let Some(end) = href.find("</d:href>") else { continue };
-                let raw = href_decode(&href[..end]);
-                let rel = raw
-                    .trim_start_matches(&self.base)
-                    .trim_start_matches('/')
-                    .to_string();
+            for raw_href in href_values(&xml) {
+                let raw = href_decode(&raw_href);
+                let rel = self.strip_base(&raw);
                 if rel.is_empty() {
                     continue;
                 }
@@ -295,7 +426,7 @@ impl RemoteStore for WebDavStore {
                     continue;
                 }
                 if rel.ends_with('/') {
-                    stack.push(rel.trim_end_matches('/').to_string());
+                    stack.push((rel.trim_end_matches('/').to_string(), depth + 1));
                 } else {
                     out.push(rel);
                 }
@@ -313,18 +444,38 @@ pub struct DriveStore {
     token: String,
     folder: String,
     t: Box<dyn Transport>,
+    /// PERF-R3-01: name->id listing cached across a sync session (sync used
+    /// to re-fetch the whole folder listing for every single file op).
+    cache: Option<Vec<(String, String)>>,
 }
 
 impl DriveStore {
     pub fn new(token: String, folder: String, t: Box<dyn Transport>) -> Self {
-        Self { token, folder, t }
+        Self {
+            token,
+            folder,
+            t,
+            cache: None,
+        }
     }
 
+    /// BUG-R3-06: an empty folder id means the Drive app root, not `''`
+    /// (which the API rejects with 400/404).
+    fn folder_or_root(&self) -> &str {
+        if self.folder.trim().is_empty() {
+            "root"
+        } else {
+            &self.folder
+        }
+    }
+
+    /// BUG-R3-06: injective path<->name encoding. Escape '~' first so a
+    /// literal tilde in a filename cannot collide with the '/' separator.
     fn encode(path: &str) -> String {
-        path.replace('/', "~")
+        path.replace('~', "%7E").replace('/', "~")
     }
     fn decode(name: &str) -> String {
-        name.replace('~', "/")
+        name.replace('~', "/").replace("%7E", "~")
     }
 
     fn send(&self, method: &str, url: &str, body: Vec<u8>, ctype: &str) -> HttpResponse {
@@ -344,25 +495,43 @@ impl DriveStore {
     }
 
     /// (file id, decoded path) for every file in the synced folder.
-    fn enumerate(&self) -> Vec<(String, String)> {
-        let q = format!("'{}' in parents and trashed = false", self.folder);
-        let url = format!(
-            "https://www.googleapis.com/drive/v3/files?spaces=drive&pageSize=1000&fields=files(id,name)&q={}",
-            urlencoding(&q)
-        );
-        let resp = self.send("GET", &url, Vec::new(), "application/json");
-        if !(200..300).contains(&resp.status) {
-            return Vec::new();
+    /// BUG-R3-06: paginate `nextPageToken` (capped) instead of silently
+    /// dropping everything past the first 1000 entries.
+    fn enumerate(&mut self) -> Vec<(String, String)> {
+        if let Some(cached) = &self.cache {
+            return cached.clone();
         }
-        let Ok(v) = serde_json::from_slice::<serde_json::Value>(&resp.body) else {
-            return Vec::new();
-        };
         let mut out = Vec::new();
-        for f in v["files"].as_array().into_iter().flatten() {
-            if let (Some(id), Some(name)) = (f["id"].as_str(), f["name"].as_str()) {
-                out.push((id.to_string(), Self::decode(name)));
+        let mut token: Option<String> = None;
+        for _page in 0..100 {
+            let mut url = format!(
+                "https://www.googleapis.com/drive/v3/files?spaces=drive&pageSize=1000&fields=nextPageToken,files(id,name)&q={}",
+                urlencoding(&format!(
+                    "'{}' in parents and trashed = false",
+                    self.folder_or_root()
+                ))
+            );
+            if let Some(t) = &token {
+                url.push_str(&format!("&pageToken={}", urlencoding(t)));
+            }
+            let resp = self.send("GET", &url, Vec::new(), "application/json");
+            if !(200..300).contains(&resp.status) {
+                break;
+            }
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(&resp.body) else {
+                break;
+            };
+            for f in v["files"].as_array().into_iter().flatten() {
+                if let (Some(id), Some(name)) = (f["id"].as_str(), f["name"].as_str()) {
+                    out.push((id.to_string(), Self::decode(name)));
+                }
+            }
+            token = v["nextPageToken"].as_str().map(|s| s.to_string());
+            if token.is_none() {
+                break;
             }
         }
+        self.cache = Some(out.clone());
         out
     }
 }
@@ -432,7 +601,7 @@ impl RemoteStore for DriveStore {
                 // multipart/related: metadata part + content part in one POST
                 let meta = serde_json::json!({
                     "name": Self::encode(path),
-                    "parents": [self.folder],
+                    "parents": [self.folder_or_root()],
                     "mimeType": "application/octet-stream",
                 });
                 let mut body: Vec<u8> = format!(
@@ -448,6 +617,17 @@ impl RemoteStore for DriveStore {
                     "multipart/related; boundary=gpen_boundary",
                 );
                 if (200..300).contains(&resp.status) {
+                    // keep the session cache warm so the next sync does not
+                    // re-list the folder after every create
+                    if let Ok(v) =
+                        serde_json::from_slice::<serde_json::Value>(&resp.body)
+                    {
+                        if let Some(id) = v["id"].as_str() {
+                            self.cache
+                                .get_or_insert_with(Vec::new)
+                                .push((id.to_string(), path.to_string()));
+                        }
+                    }
                     Ok(())
                 } else {
                     Err(format!("drive create -> {}", resp.status))
@@ -463,15 +643,23 @@ impl RemoteStore for DriveStore {
                 Vec::new(),
                 "application/json",
             );
+            if let Some(cache) = &mut self.cache {
+                cache.retain(|(fid, _)| *fid != id);
+            }
         }
     }
     fn list(&mut self, prefix: &str) -> Vec<String> {
         let pre = prefix.trim_matches('/').to_string();
+        // IMP-03 segment boundary: `books/b1` must not match `books/b10/...`
         let mut out: Vec<String> = self
             .enumerate()
             .into_iter()
             .map(|(_, p)| p)
-            .filter(|p| pre.is_empty() || p.starts_with(&pre))
+            .filter(|p| {
+                pre.is_empty()
+                    || *p == pre
+                    || p.starts_with(&format!("{pre}/"))
+            })
             .collect();
         out.sort();
         out
@@ -553,6 +741,19 @@ pub struct SyncReport {
     pub errors: Vec<String>,
 }
 
+/// SEC-R3-01: paths that must never enter (or leave) a remote sync —
+/// provider credentials, temp/atomic-write leftovers, and hidden files.
+pub fn is_sync_excluded(path: &str) -> bool {
+    let p = path.to_ascii_lowercase();
+    if p.is_empty() {
+        return true;
+    }
+    p.starts_with("settings/")
+        || p.contains(".gpen-tmp-")
+        || p.ends_with(".tmp")
+        || p.split('/').any(|seg| seg.starts_with('.'))
+}
+
 /// Two-way sync of a `PageStore` subtree against a remote.
 ///
 /// - push: local files missing or differing on the remote overwrite it; a
@@ -578,6 +779,11 @@ pub fn sync_two_way(
         return rep;
     }
     for path in local.list(prefix) {
+        // SEC-R3-01 defense-in-depth: credentials/internal files must never
+        // be pushed or pulled even if an older run left them in the root.
+        if is_sync_excluded(&path) {
+            continue;
+        }
         let Some(bytes) = local.read(&path) else { continue };
         match remote.read(&path) {
             None => match remote.write(&path, &bytes) {
@@ -595,6 +801,9 @@ pub fn sync_two_way(
         }
     }
     for path in remote.list(prefix) {
+        if is_sync_excluded(&path) {
+            continue;
+        }
         if local.read(&path).is_some() {
             continue;
         }
@@ -727,11 +936,15 @@ mod tests {
                     *n += 1;
                     format!("id{n}")
                 };
+                let resp_id = id.clone();
                 self.files
                     .lock()
                     .unwrap()
                     .insert(name, (id, content.as_bytes().to_vec()));
-                return Ok(HttpResponse { status: 200, body: br#"{"id":"id1"}"#.to_vec() });
+                return Ok(HttpResponse {
+                    status: 200,
+                    body: format!("{{\"id\":\"{resp_id}\"}}").into_bytes(),
+                });
             }
             if url.contains("?alt=media") && req.method == "GET" {
                 let f = self.files.lock().unwrap();
@@ -910,4 +1123,263 @@ mod tests {
         assert_eq!(basic_auth("user", "pass"), "dXNlcjpwYXNz");
         assert_eq!(basic_auth("al", "addin"), "YWw6YWRkaW4=");
     }
-}
+    /// Nextcloud-style fake: 207 multistatus with path-only, uppercase-
+    /// namespace hrefs and percent-encoding (BUG-R3-02 regression).
+    #[derive(Default)]
+    struct FakeDavPathOnly {
+        files: Mutex<HashMap<String, Vec<u8>>>,
+        auths: std::sync::Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Transport for FakeDavPathOnly {
+        fn send(&self, req: &HttpRequest) -> Result<HttpResponse, String> {
+            self.auths.lock().unwrap().push(
+                req.headers
+                    .iter()
+                    .find(|(k, _)| k == "Authorization")
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_default(),
+            );
+            // store-relative: strip host AND the mounted base path, the way
+            // a server returns path-only hrefs under its export base.
+            let rel = req
+                .url
+                .trim_start_matches("https://cloud.example.com/remote.php/dav/files/u/gpen")
+                .trim_start_matches('/')
+                .to_string();
+            match req.method.as_str() {
+                "PUT" => {
+                    self.files
+                        .lock()
+                        .unwrap()
+                        .insert(rel, req.body.clone());
+                    Ok(HttpResponse { status: 201, body: Vec::new() })
+                }
+                "GET" => {
+                    let f = self.files.lock().unwrap();
+                    match f.get(&rel) {
+                        Some(b) => Ok(HttpResponse { status: 200, body: b.clone() }),
+                        None => Ok(HttpResponse { status: 404, body: Vec::new() }),
+                    }
+                }
+                "DELETE" => {
+                    self.files.lock().unwrap().remove(&rel);
+                    Ok(HttpResponse { status: 204, body: Vec::new() })
+                }
+                "MKCOL" => Ok(HttpResponse { status: 201, body: Vec::new() }),
+                "PROPFIND" => {
+                    let prefix =
+                        if rel.is_empty() { String::new() } else { format!("{rel}/") };
+                    let f = self.files.lock().unwrap();
+                    let mut xml = String::from("<d:multistatus xmlns:d=\"DAV:\">");
+                    xml.push_str(
+                        "<d:response><D:href>/remote.php/dav/files/u/gpen/</D:href></d:response>",
+                    );
+                    let mut kids: Vec<String> = Vec::new();
+                    for key in f.keys() {
+                        let rest = key.strip_prefix(&prefix).unwrap_or("");
+                        if rest.is_empty() {
+                            continue;
+                        }
+                        let first = rest.split('/').next().unwrap_or("");
+                        if rest.contains('/') {
+                            kids.push(format!("/remote.php/dav/files/u/gpen/{prefix}{first}/"));
+                        } else {
+                            kids.push(format!(
+                                "/remote.php/dav/files/u/gpen/{prefix}{}",
+                                rest.replace(' ', "%20")
+                            ));
+                        }
+                    }
+                    kids.sort();
+                    kids.dedup();
+                    for k in kids {
+                        xml.push_str(&format!("<d:response><D:href>{k}</D:href></d:response>"));
+                    }
+                    xml.push_str("</d:multistatus>");
+                    Ok(HttpResponse { status: 207, body: xml.into_bytes() })
+                }
+                _ => Ok(HttpResponse { status: 501, body: Vec::new() }),
+            }
+        }
+    }
+
+    #[test]
+    fn webdav_path_only_uppercase_hrefs_and_basic_scheme() {
+        let fake = FakeDavPathOnly::default();
+        let auths = fake.auths.clone();
+        let mut s = WebDavStore::new(
+            "https://cloud.example.com/remote.php/dav/files/u/gpen/".into(),
+            "alice".into(),
+            "secret".into(),
+            Box::new(fake),
+        );
+        s.write("books/a b/book.json", b"{}").unwrap();
+        {
+            let auths = auths.lock().unwrap();
+            assert!(!auths.is_empty());
+            assert!(
+                auths.iter().all(|a| a.starts_with("Basic ")),
+                "RFC 7617 scheme prefix required: {auths:?}"
+            );
+        }
+        assert_eq!(s.list(""), vec!["books/a b/book.json"]);
+        assert_eq!(s.read("books/a b/book.json").as_deref(), Some(&b"{}"[..]));
+    }
+
+    #[test]
+    fn validate_enforces_https_and_safe_folder_ids() {
+        let mut c = ProviderConfig::blank(ProviderKind::WebDav);
+        c.url = "http://cloud.example.com/dav".into();
+        assert!(c.validate().is_err(), "cleartext basic auth");
+        c.url = "http://localhost:8080/dav".into();
+        assert!(c.validate().is_ok(), "loopback dev allowed");
+        c.url = "https://x.example/dav".into();
+        assert!(c.validate().is_ok());
+        c.url = "ftp://x.example".into();
+        assert!(c.validate().is_err(), "scheme required");
+        let mut d = ProviderConfig::blank(ProviderKind::GoogleDrive);
+        d.token = "t".into();
+        d.folder = "abc' or true or '1'='1".into();
+        assert!(d.validate().is_err(), "q-filter injection");
+        d.folder = "1AbC_-x".into();
+        assert!(d.validate().is_ok());
+        d.folder = String::new();
+        assert!(d.validate().is_ok(), "empty means app root");
+    }    /// Drive fake that splits its listing across two pages.
+    #[derive(Default)]
+    struct PaginatedDrive {
+        files: Mutex<HashMap<String, (String, Vec<u8>)>>,
+        next: Mutex<u32>,
+    }
+
+    impl Transport for PaginatedDrive {
+        fn send(&self, req: &HttpRequest) -> Result<HttpResponse, String> {
+            let url = req.url.as_str();
+            if url.contains("/drive/v3/files?") && req.method == "GET" {
+                let f = self.files.lock().unwrap();
+                let names: Vec<String> = f.keys().cloned().collect();
+                let second = url.contains("pageToken=");
+                let half = names.len() / 2 + names.len() % 2;
+                let (page, token) = if second {
+                    (&names[half.min(names.len())..], None)
+                } else {
+                    (&names[..half.min(names.len())], Some("tok1"))
+                };
+                let files: Vec<serde_json::Value> = page
+                    .iter()
+                    .map(|n| {
+                        let (id, _) = &f[n];
+                        serde_json::json!({ "id": id, "name": n })
+                    })
+                    .collect();
+                let mut v = serde_json::json!({ "files": files });
+                if let Some(t) = token {
+                    v["nextPageToken"] = serde_json::json!(t);
+                }
+                return Ok(HttpResponse {
+                    status: 200,
+                    body: v.to_string().into_bytes(),
+                });
+            }
+            if url.contains("uploadType=multipart") && req.method == "POST" {
+                let text = String::from_utf8_lossy(&req.body).into_owned();
+                let name = text
+                    .split("\"name\":\"")
+                    .nth(1)
+                    .and_then(|s| s.split('"').next())
+                    .unwrap_or("x")
+                    .to_string();
+                let id = {
+                    let mut n = self.next.lock().unwrap();
+                    *n += 1;
+                    format!("id{n}")
+                };
+                let resp_id = id.clone();
+                self.files
+                    .lock()
+                    .unwrap()
+                    .insert(name, (id, req.body.clone()));
+                return Ok(HttpResponse {
+                    status: 200,
+                    body: format!("{{\"id\":\"{resp_id}\"}}").into_bytes(),
+                });
+            }
+            if url.contains("?alt=media") && req.method == "GET" {
+                let f = self.files.lock().unwrap();
+                let id = url
+                    .split("/files/")
+                    .nth(1)
+                    .and_then(|s| s.split('?').next())
+                    .unwrap_or("");
+                for (fid, bytes) in f.values() {
+                    if fid == id {
+                        return Ok(HttpResponse {
+                            status: 200,
+                            body: bytes.clone(),
+                        });
+                    }
+                }
+                return Ok(HttpResponse { status: 404, body: Vec::new() });
+            }
+            Ok(HttpResponse { status: 501, body: Vec::new() })
+        }
+    }
+
+    #[test]
+    fn drive_paginates_listings_and_honors_segment_boundaries() {
+        let t = Box::new(PaginatedDrive::default());
+        let mut s = DriveStore::new("tok".into(), String::new(), t);
+        s.write("books/b1/a.json", b"1").unwrap();
+        s.write("books/b10/b.json", b"2").unwrap();
+        s.write("books/b1/c.json", b"3").unwrap();
+        assert_eq!(
+            s.list(""),
+            vec!["books/b1/a.json", "books/b1/c.json", "books/b10/b.json"],
+            "all pages fetched"
+        );
+        assert_eq!(
+            s.list("books/b1"),
+            vec!["books/b1/a.json", "books/b1/c.json"],
+            "segment boundary: b1 must not match b10"
+        );
+    }
+
+    #[test]
+    fn drive_tilde_encoding_is_injective() {
+        let t = Box::new(FakeDrive::default());
+        let mut s = DriveStore::new("tok".into(), "f".into(), t);
+        s.write("books/a~b/c.json", b"x").unwrap();
+        s.write("books/a/b~c.json", b"y").unwrap();
+        assert_eq!(s.read("books/a~b/c.json").as_deref(), Some(&b"x"[..]));
+        assert_eq!(s.read("books/a/b~c.json").as_deref(), Some(&b"y"[..]));
+        assert_eq!(
+            s.list(""),
+            vec!["books/a/b~c.json", "books/a~b/c.json"]
+        );
+    }
+
+    #[test]
+    fn is_sync_excluded_covers_secrets_and_temp() {
+        assert!(is_sync_excluded("settings/providers.json"));
+        assert!(is_sync_excluded("docs/b--p/.hidden"));
+        assert!(is_sync_excluded("a.gpen-tmp-1.json"));
+        assert!(is_sync_excluded("x.tmp"));
+        assert!(!is_sync_excluded("books/b1/book.json"));
+    }
+
+    #[test]
+    fn sync_never_pushes_credential_files() {
+        let root = temp_root("sync-deny");
+        let mut local = LocalFsStore::new(&root);
+        local.write("books/b1/book.json", b"{}").unwrap();
+        local
+            .write("settings/providers.json", b"{\"pass\":\"secret\"}")
+            .unwrap();
+        let t = Box::new(FakeDav::default());
+        let mut remote = dav("https://x/dav", t);
+        let rep = sync_two_way(&mut local, &mut remote, "");
+        assert_eq!(rep.pushed, 1);
+        assert!(remote.read("settings/providers.json").is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }}

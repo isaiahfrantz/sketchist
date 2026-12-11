@@ -6,7 +6,9 @@ license.workspace = true
 
 [dependencies]
 gpen-core = { path = "../gpen-core" }
-gpen-format = { path = "../gpen-format" }
 # Pure-Rust encoders only (no C toolchain in the podman Linux build):
 png = "0.17"
 flate2 = "1"
+
+[dev-dependencies]
+gpen-format = { path = "../gpen-format" }

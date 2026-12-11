@@ -1,10 +1,10 @@
 //! gpen-ffi `providers` — remote storage providers + sync (M7b).
 //!
 //! Thin endpoints over `gpen_storage::providers`: the UI lists the four
-//! kinds, validates + persists a `ProviderConfig` inside the local store
-//! (`settings/providers.json`), activates one and runs a two-way sync of the
-//! library subtree. Network I/O happens behind the injected-transport seam in
-//! gpen-storage; here the live transport is used.
+//! kinds, validates + persists a `ProviderConfig` in the XDG *config* dir
+//! (SEC-R3-01: never inside the synced library root), activates one and runs
+//! a two-way sync of the library subtree. Network I/O happens behind the
+//! injected-transport seam in gpen-storage; here the live transport is used.
 
 use std::collections::HashMap;
 
@@ -15,10 +15,84 @@ use gpen_storage::providers::{
 };
 use gpen_storage::PageStore;
 
-use crate::library::with_local_store;
+/// SEC-R3-01: provider configs carry plaintext credentials, so they live in
+/// the config dir (outside the synced root), 0600, atomic writes; a legacy
+/// in-root `settings/providers.json` is migrated and deleted on first load.
+const LEGACY_PROVIDERS_PATH: &str = "settings/providers.json";
 
-/// Where provider configs live inside the local store.
-const PROVIDERS_PATH: &str = "settings/providers.json";
+fn providers_config_path() -> std::path::PathBuf {
+    crate::library::config_dir().join("providers.json")
+}
+
+fn read_providers_file(p: &std::path::Path) -> Option<serde_json::Value> {
+    let bytes = std::fs::read(p).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn write_providers_file(v: &serde_json::Value) -> Result<(), String> {
+    let path = providers_config_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    // atomic temp + rename so a crash never leaves half-written credentials
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(v).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+}
+
+fn migrate_legacy_providers_file() {
+    let path = providers_config_path();
+    if path.is_file() {
+        return;
+    }
+    let legacy =
+        crate::library::with_local_store(|s| s.read(LEGACY_PROVIDERS_PATH));
+    let Some(bytes) = legacy else { return };
+    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+        let _ = write_providers_file(&v);
+    }
+    crate::library::with_local_store(|s| s.remove(LEGACY_PROVIDERS_PATH));
+}
+
+fn load_configs() -> (String, HashMap<String, ProviderConfig>) {
+    migrate_legacy_providers_file();
+    let v = read_providers_file(&providers_config_path())
+        .unwrap_or_else(|| serde_json::json!({}));
+    let active = v["active"].as_str().unwrap_or("local").to_string();
+    let mut configs: HashMap<String, ProviderConfig> = HashMap::new();
+    if let Some(obj) = v["configs"].as_object() {
+        for (k, val) in obj {
+            if let Ok(c) = serde_json::from_value::<ProviderConfig>(val.clone()) {
+                configs.insert(k.clone(), c);
+            }
+        }
+    }
+    (active, configs)
+}
+
+fn save_configs(
+    active: &str,
+    configs: &HashMap<String, ProviderConfig>,
+) -> Result<(), String> {
+    let mut map = serde_json::Map::new();
+    map.insert("active".into(), serde_json::json!(active));
+    let mut cvals = serde_json::Map::new();
+    for (k, c) in configs {
+        cvals.insert(
+            k.clone(),
+            serde_json::to_value(c).map_err(|e| format!("encode config: {e}"))?,
+        );
+    }
+    map.insert("configs".into(), serde_json::Value::Object(cvals));
+    write_providers_file(&serde_json::Value::Object(map))
+}
 
 fn kind_key(k: ProviderKind) -> &'static str {
     match k {
@@ -59,44 +133,6 @@ pub struct SyncReportDto {
     pub errors: Vec<String>,
 }
 
-fn load_configs() -> (String, HashMap<String, ProviderConfig>) {
-    with_local_store(|s| {
-        let bytes = s.read(PROVIDERS_PATH);
-        let v: serde_json::Value = bytes
-            .as_deref()
-            .and_then(|b| serde_json::from_slice(b).ok())
-            .unwrap_or_else(|| serde_json::json!({}));
-        let active = v["active"].as_str().unwrap_or("local").to_string();
-        let mut configs: HashMap<String, ProviderConfig> = HashMap::new();
-        if let Some(obj) = v["configs"].as_object() {
-            for (k, val) in obj {
-                if let Ok(c) = serde_json::from_value::<ProviderConfig>(val.clone()) {
-                    configs.insert(k.clone(), c);
-                }
-            }
-        }
-        (active, configs)
-    })
-}
-
-fn save_configs(
-    active: &str,
-    configs: &HashMap<String, ProviderConfig>,
-) -> Result<(), String> {
-    let mut map = serde_json::Map::new();
-    map.insert("active".into(), serde_json::json!(active));
-    let mut cvals = serde_json::Map::new();
-    for (k, c) in configs {
-        cvals.insert(
-            k.clone(),
-            serde_json::to_value(c).map_err(|e| format!("encode config: {e}"))?,
-        );
-    }
-    map.insert("configs".into(), serde_json::Value::Object(cvals));
-    let bytes =
-        serde_json::to_vec_pretty(&serde_json::Value::Object(map)).map_err(|e| e.to_string())?;
-    with_local_store(|s| s.write(PROVIDERS_PATH, &bytes))
-}
 /// All four kinds with configured/available state (capability probe included).
 #[frb]
 pub fn providers_list() -> Vec<ProviderInfoDto> {
@@ -178,7 +214,11 @@ pub fn providers_sync(book_prefix: Option<String>) -> SyncReportDto {
         .unwrap_or_else(|| ProviderConfig::blank(ProviderKind::Local));
     let mut remote = build_remote(&cfg, Box::new(LiveTransport));
     let prefix = book_prefix.unwrap_or_default();
-    let rep = with_local_store(|s| sync_two_way(s, remote.as_mut(), &prefix));
+    // PERF-R3-01: never hold the global store mutex across network I/O —
+    // LocalFsStore only carries the root path, so a fresh one is cheap.
+    let root = std::path::PathBuf::from(crate::library::library_root());
+    let mut local = gpen_storage::LocalFsStore::new(root);
+    let rep = sync_two_way(&mut local, remote.as_mut(), &prefix);
     SyncReportDto {
         pushed: rep.pushed,
         pulled: rep.pulled,
@@ -263,6 +303,35 @@ mod tests {
         let rep = providers_sync(None);
         assert_eq!(rep.pushed, 0);
         assert_eq!(rep.errors.len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// SEC-R3-01: a legacy in-root providers.json is migrated into the
+    /// config dir and deleted from the synced root on first load.
+    #[test]
+    fn credentials_migrate_out_of_the_synced_root() {
+        let (root, _guard) = setup();
+        crate::library::with_local_store(|s| {
+            s.write("settings/providers.json", b"{\"active\":\"local\"}")
+                .unwrap();
+        });
+        let (active, configs) = load_configs();
+        assert_eq!(active, "local");
+        assert!(configs.is_empty());
+        assert!(
+            !root.join("settings/providers.json").is_file(),
+            "legacy credential file must not survive in the root"
+        );
+        assert!(crate::library::config_dir().join("providers.json").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// SEC-R3-03: system roots are refused as the library root.
+    #[test]
+    fn dangerous_roots_are_refused() {
+        let (root, _guard) = setup();
+        assert!(!crate::library::library_configure_storage("/".into()));
+        assert!(!crate::library::library_configure_storage("/etc".into()));
         let _ = std::fs::remove_dir_all(&root);
     }
 }
