@@ -29,6 +29,7 @@ class FakeProvidersBackend implements ProvidersBackend {
   String activeKind = 'local';
   final Map<String, Map<String, String>> configs = {};
   int syncCalls = 0;
+  final syncKinds = <String?>[];
   SyncSummary nextSync = const SyncSummary();
 
   @override
@@ -72,8 +73,9 @@ class FakeProvidersBackend implements ProvidersBackend {
   Future<void> setActive(String kind) async => activeKind = kind;
 
   @override
-  Future<SyncSummary> sync({String? bookPrefix}) async {
+  Future<SyncSummary> sync({String? bookPrefix, String? kind}) async {
     syncCalls++;
+    syncKinds.add(kind);
     return nextSync;
   }
 }
@@ -415,14 +417,15 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 50));
     });
     await tester.pumpAndSettle();
-    expect(find.textContaining('Saved to'), findsOneWidget);
-    expect(exp.calls, ['pdf@92']);
+    expect(find.textContaining('Saved to library:'), findsOneWidget);
+    expect(exp.saved, ['exports/b1-p1.pdf']);
     await tester.runAsync(() async {
       await tester.tap(find.text('Email'));
       await Future<void>.delayed(const Duration(milliseconds: 50));
     });
     await tester.pumpAndSettle();
     expect(share.shared, isNotEmpty);
+    expect(exp.calls, ['pdf@92'], reason: 'email path still encodes via export()');
   });
 
   testWidgets('export dialog stores into library when destination is remote',
@@ -459,6 +462,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(exp.saved, ['exports/b1-p1.png']);
     expect(prov.syncCalls, 1);
-    expect(find.textContaining('synced to webdav'), findsOneWidget);
+    expect(prov.syncKinds, ['webdav'], reason: 'sync must target _dest');
+    expect(find.textContaining('Synced webdav'), findsOneWidget);
+  });
+
+  test('formatUpdatedAt renders human dates', () {
+    expect(formatUpdatedAt('1776624000000'), startsWith('Updated '));
+    expect(formatUpdatedAt('nope'), 'Updated nope');
+  });
+
+  test('colorName maps known inks', () {
+    expect(colorName(const Color(0xFF101014)), 'black');
+    expect(colorName(const Color(0xFFFF0000)), '#ff0000');
   });
 }

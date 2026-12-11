@@ -40,6 +40,16 @@ Future<String> exportSave({
   relPath: relPath,
 );
 
+/// BUG-R3-05 / DESIGN §5.3: whole-book PDF — one PDF page per book page in
+/// `page_order`, composed the same way as single-page exports.
+Future<ExportFileDto> exportBookPdf({
+  required String bookId,
+  required int quality,
+}) => RustLib.instance.api.crateExportExportBookPdf(
+  bookId: bookId,
+  quality: quality,
+);
+
 /// One encoded export file.
 class ExportFileDto {
   final String filename;

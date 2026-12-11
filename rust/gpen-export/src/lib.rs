@@ -81,125 +81,164 @@ pub fn encode_svg(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
     Ok(svg.into_bytes())
 }
 
-/// Minimal PDF 1.4: one A4 page, one flate-compressed RGB image XObject
-/// flattened onto white. `scale` (0..1] downsamples for quality presets
-/// (nearest neighbour), mirroring the TS exporter's quality presets.
+/// Single-page convenience wrapper around [`encode_pdf_multi`].
 pub fn encode_pdf(rgba: &[u8], w: u32, h: u32, scale: f32) -> Result<Vec<u8>, String> {
-    use std::io::Write;
-    let scale = scale.clamp(0.1, 1.0);
-    let sw = (((w as f32) * scale) as u32).max(1);
-    let sh = (((h as f32) * scale) as u32).max(1);
-    // nearest-neighbour downsample + flatten alpha onto white paper
-    let mut rgb = vec![255u8; (sw as usize) * (sh as usize) * 3];
-    for y in 0..sh {
-        let sy = ((y as f32) * (h as f32) / (sh as f32)) as u32;
-        for x in 0..sw {
-            let sx = ((x as f32) * (w as f32) / (sw as f32)) as u32;
-            let si = ((sy * w + sx) as usize) * 4;
-            let di = ((y * sw + x) as usize) * 3;
-            let a = rgba[si + 3] as u32;
-            for c in 0..3 {
-                rgb[di + c] = ((rgba[si + c] as u32 * a + 255 * (255 - a)) / 255) as u8;
-            }
-        }
-    }
-    let mut z =
-        flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-    z.write_all(&rgb).map_err(|e| e.to_string())?;
-    let stream = z.finish().map_err(|e| e.to_string())?;
+    encode_pdf_multi(&[PdfPage {
+        rgba: rgba.to_vec(),
+        w,
+        h,
+        scale,
+    }])
+}
 
-    // A4 portrait in points; image centred and aspect-fitted inside.
+/// One composed page ready for the PDF writer.
+pub struct PdfPage {
+    pub rgba: Vec<u8>,
+    pub w: u32,
+    pub h: u32,
+    pub scale: f32,
+}
+
+/// Multi-page PDF 1.4 writer: one A4 page per section with a flate-compressed
+/// DeviceRGB image XObject flattened onto white. BUG-R3-05: validates inputs
+/// (finite scale, exact buffer length) and uses box-filter (area-average)
+/// downsampling so thin line art survives quality < 1.
+pub fn encode_pdf_multi(pages: &[PdfPage]) -> Result<Vec<u8>, String> {
+    use std::io::Write;
+    if pages.is_empty() {
+        return Err("pdf needs at least one page".into());
+    }
+    // A4 portrait in points; images centred and aspect-fitted inside.
     const PW: f32 = 595.0;
     const PH: f32 = 842.0;
-    let s = (PW / sw as f32).min(PH / sh as f32);
-    let dw = sw as f32 * s;
-    let dh = sh as f32 * s;
-    let dx = (PW - dw) / 2.0;
-    let dy = (PH - dh) / 2.0;
-    let content = format!("q {dw:.2} 0 0 {dh:.2} {dx:.2} {dy:.2} cm /Im0 Do Q
-");
 
     let mut pdf: Vec<u8> = Vec::new();
     let mut offsets: Vec<usize> = Vec::new();
-    pdf.extend_from_slice(b"%PDF-1.4
-");
+    pdf.extend_from_slice(b"%PDF-1.4\n");
     // object 1: catalog
     offsets.push(pdf.len());
-    pdf.extend_from_slice(b"1 0 obj
-<< /Type /Catalog /Pages 2 0 R >>
-endobj
-");
-    // object 2: pages
-    offsets.push(pdf.len());
-    pdf.extend_from_slice(b"2 0 obj
-<< /Type /Pages /Kids [3 0 R] /Count 1 >>
-endobj
-");
-    // object 3: page
-    offsets.push(pdf.len());
-    pdf.extend_from_slice(
-        "3 0 obj
-<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] \
-             /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>
-endobj
-"
-        .as_bytes(),
-    );
-    // object 4: image xobject with binary stream
+    pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    // object 2: pages (page object numbers are 3 + i*3)
+    let mut kids = String::new();
+    for i in 0..pages.len() {
+        if i > 0 {
+            kids.push(' ');
+        }
+        kids.push_str(&format!("{} 0 R", 3 + i * 3));
+    }
     offsets.push(pdf.len());
     pdf.extend_from_slice(
         format!(
-            "4 0 obj
-<< /Type /XObject /Subtype /Image /Width {sw} /Height {sh} \
-             /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode  /Length {} >>
-stream
-",
-            stream.len()
+            "2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count {} >>\nendobj\n",
+            pages.len()
         )
         .as_bytes(),
-    );
-    pdf.extend_from_slice(&stream);
-    pdf.extend_from_slice(b"
-endstream
-endobj
-");
-    // object 5: content stream
-    offsets.push(pdf.len());
-    pdf.extend_from_slice(
-        format!(
-            "5 0 obj
-<< /Length {} >>
-stream
-{content}endstream
-endobj
-",
-            content.len()
-        )
-        .as_bytes(),
-    );
+    );    for (idx, pg) in pages.iter().enumerate() {
+        if !pg.scale.is_finite() || pg.scale <= 0.0 {
+            return Err(format!("page {idx}: scale must be a positive finite number"));
+        }
+        if pg.rgba.len() != pg.w as usize * pg.h as usize * 4 {
+            return Err(format!(
+                "page {idx}: rgba buffer length {} != {}*{}*4",
+                pg.rgba.len(),
+                pg.w,
+                pg.h
+            ));
+        }
+        let scale = pg.scale.clamp(0.1, 1.0);
+        let sw = (((pg.w as f32) * scale) as u32).max(1);
+        let sh = (((pg.h as f32) * scale) as u32).max(1);
+        // box-filter (area average) downsample + flatten onto white paper
+        let mut rgb = vec![255u8; (sw as usize) * (sh as usize) * 3];
+        for y in 0..sh {
+            let sy0 = ((y as u64) * (pg.h as u64) / (sh as u64)) as u32;
+            let sy1 = (((y + 1) as u64) * (pg.h as u64) / (sh as u64))
+                .max((sy0 + 1) as u64)
+                .min(pg.h as u64) as u32;
+            for x in 0..sw {
+                let sx0 = ((x as u64) * (pg.w as u64) / (sw as u64)) as u32;
+                let sx1 = (((x + 1) as u64) * (pg.w as u64) / (sw as u64))
+                    .max((sx0 + 1) as u64)
+                    .min(pg.w as u64) as u32;
+                let mut acc = [0u32; 3];
+                let mut cnt = 0u32;
+                for sy in sy0..sy1 {
+                    for sx in sx0..sx1 {
+                        let si = ((sy * pg.w + sx) as usize) * 4;
+                        let a = pg.rgba[si + 3] as u32;
+                        for c in 0..3 {
+                            acc[c] += (pg.rgba[si + c] as u32 * a + 255 * (255 - a)) / 255;
+                        }
+                        cnt += 1;
+                    }
+                }
+                let di = ((y * sw + x) as usize) * 3;
+                for c in 0..3 {
+                    rgb[di + c] = (acc[c] / cnt) as u8;
+                }
+            }
+        }
+        let mut z =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        z.write_all(&rgb).map_err(|e| e.to_string())?;
+        let stream = z.finish().map_err(|e| e.to_string())?;
+        let s = (PW / sw as f32).min(PH / sh as f32);
+        let dw = sw as f32 * s;
+        let dh = sh as f32 * s;
+        let dx = (PW - dw) / 2.0;
+        let dy = (PH - dh) / 2.0;
+        let content = format!("q {dw:.2} 0 0 {dh:.2} {dx:.2} {dy:.2} cm /Im0 Do Q\n");
+        // page object
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(
+            format!(
+                "{} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] \
+                 /Resources << /XObject << /Im0 {} 0 R >> >> /Contents {} 0 R >>\nendobj\n",
+                3 + idx * 3,
+                4 + idx * 3,
+                5 + idx * 3
+            )
+            .as_bytes(),
+        );
+        // image xobject with binary stream
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(
+            format!(
+                "{} 0 obj\n<< /Type /XObject /Subtype /Image /Width {sw} /Height {sh} \
+                 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>\nstream\n",
+                4 + idx * 3,
+                stream.len()
+            )
+            .as_bytes(),
+        );
+        pdf.extend_from_slice(&stream);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n");
+        // content stream
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(
+            format!(
+                "{} 0 obj\n<< /Length {} >>\nstream\n{content}endstream\nendobj\n",
+                5 + idx * 3,
+                content.len()
+            )
+            .as_bytes(),
+        );
+    }
     let xref = pdf.len();
-    pdf.extend_from_slice(b"xref
-0 6
-0000000000 65535 f 
-");
+    let n_obj = 2 + pages.len() * 3;
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", n_obj + 1).as_bytes());
     for off in &offsets {
-        pdf.extend_from_slice(format!("{off:010} 00000 n 
-").as_bytes());
+        pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
     }
     pdf.extend_from_slice(
         format!(
-            "trailer
-<< /Size 6 /Root 1 0 R >>
-startxref
-{xref}
-%%EOF
-"
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            n_obj + 1
         )
         .as_bytes(),
     );
     Ok(pdf)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,5 +329,52 @@ mod tests {
         assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
         assert_eq!(base64_encode(b"f"), "Zg==");
         assert_eq!(base64_encode(b"fo"), "Zm8=");
+    }
+
+    #[test]
+    fn pdf_multi_page_counts_pages_and_validates_inputs() {
+        let rgba = vec![0u8; 4 * 4 * 4];
+        let one = encode_pdf_multi(&[PdfPage { rgba: rgba.clone(), w: 4, h: 4, scale: 1.0 }]).unwrap();
+        let two = encode_pdf_multi(&[
+            PdfPage { rgba: rgba.clone(), w: 4, h: 4, scale: 1.0 },
+            PdfPage { rgba: rgba.clone(), w: 4, h: 4, scale: 1.0 },
+        ])
+        .unwrap();
+        let s1 = String::from_utf8_lossy(&one);
+        let s2 = String::from_utf8_lossy(&two);
+        assert!(s1.contains("/Count 1"));
+        assert!(s2.contains("/Count 2"), "two sections -> two pages");
+        assert!(encode_pdf_multi(&[]).is_err());
+        assert!(
+            encode_pdf_multi(&[PdfPage { rgba: rgba.clone(), w: 4, h: 4, scale: f32::NAN }]).is_err(),
+            "NaN scale must be rejected, not silently zeroed"
+        );
+        assert!(encode_pdf_multi(&[PdfPage { rgba: vec![0; 3], w: 4, h: 4, scale: 1.0 }]).is_err());
+    }
+
+    /// BUG-R3-05: box filtering keeps a 1px line visible at low quality
+    /// (nearest neighbour can drop it entirely).
+    #[test]
+    fn box_filter_keeps_thin_lines_at_low_quality() {
+        use std::io::Read;
+        let (w, h) = (64u32, 64u32);
+        let mut rgba = vec![255u8; (w * h) as usize * 4];
+        for y in 0..h {
+            let i = ((y * w + 32) as usize) * 4;
+            rgba[i] = 0;
+            rgba[i + 1] = 0;
+            rgba[i + 2] = 0;
+            rgba[i + 3] = 255;
+        }
+        let pdf = encode_pdf(&rgba, w, h, 0.5).unwrap();
+        let s_idx = pdf.windows(7).position(|x| x == b"stream\n").unwrap() + 7;
+        let e_idx = s_idx
+            + pdf[s_idx..].windows(10).position(|x| x == b"\nendstream").unwrap();
+        let mut dec = flate2::read::ZlibDecoder::new(&pdf[s_idx..e_idx]);
+        let mut rgb = Vec::new();
+        dec.read_to_end(&mut rgb).unwrap();
+        assert_eq!(rgb.len(), 32 * 32 * 3);
+        let min = rgb.iter().copied().min().unwrap();
+        assert!(min < 128, "thin line must survive box filtering, min={min}");
     }
 }

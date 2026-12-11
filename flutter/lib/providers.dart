@@ -9,12 +9,19 @@ class ProviderRow {
     required this.label,
     required this.configured,
     required this.available,
+    this.url = '',
+    this.user = '',
+    this.folder = '',
   });
 
   final String kind;
   final String label;
   final bool configured;
   final bool available;
+  /// Non-secret fields for prefilling the form (UX-R3-02).
+  final String url;
+  final String user;
+  final String folder;
 }
 
 /// One sync run's outcome (mirror of the Rust SyncReportDto).
@@ -45,7 +52,7 @@ abstract class ProvidersBackend {
     String folder = '',
   });
   Future<void> setActive(String kind);
-  Future<SyncSummary> sync({String? bookPrefix});
+  Future<SyncSummary> sync({String? bookPrefix, String? kind});
 }
 
 class FfiProvidersBackend implements ProvidersBackend {
@@ -60,6 +67,9 @@ class FfiProvidersBackend implements ProvidersBackend {
               label: r.label,
               configured: r.configured,
               available: r.available,
+              url: r.url,
+              user: r.user,
+              folder: r.folder,
             ))
         .toList();
   }
@@ -91,8 +101,8 @@ class FfiProvidersBackend implements ProvidersBackend {
   Future<void> setActive(String kind) => ffi.providersSetActive(kind: kind);
 
   @override
-  Future<SyncSummary> sync({String? bookPrefix}) async {
-    final r = await ffi.providersSync(bookPrefix: bookPrefix);
+  Future<SyncSummary> sync({String? bookPrefix, String? kind}) async {
+    final r = await ffi.providersSync(bookPrefix: bookPrefix, kind: kind);
     return SyncSummary(
       pushed: r.pushed.toInt(),
       pulled: r.pulled.toInt(),

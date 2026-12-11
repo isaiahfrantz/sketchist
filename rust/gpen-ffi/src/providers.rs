@@ -121,6 +121,11 @@ pub struct ProviderInfoDto {
     pub label: String,
     pub configured: bool,
     pub available: bool,
+    /// Non-secret connection fields for prefilling the picker (UX-R3-02);
+    /// passwords/tokens never cross this DTO.
+    pub url: String,
+    pub user: String,
+    pub folder: String,
 }
 
 /// Sync outcome for the UI.
@@ -158,6 +163,9 @@ pub fn providers_list() -> Vec<ProviderInfoDto> {
                 label: k.label().into(),
                 configured,
                 available,
+                url: cfg.map(|c| c.url.clone()).unwrap_or_default(),
+                user: cfg.map(|c| c.user.clone()).unwrap_or_default(),
+                folder: cfg.map(|c| c.folder.clone()).unwrap_or_default(),
             }
         })
         .collect()
@@ -205,9 +213,18 @@ pub fn providers_active() -> String {
 /// narrows the sync to one subtree (e.g. `books/<id>`); empty syncs everything.
 /// Note: the store lock is held for the duration (single-user sync UX).
 #[frb]
-pub fn providers_sync(book_prefix: Option<String>) -> SyncReportDto {
+pub fn providers_sync(
+    book_prefix: Option<String>,
+    kind: Option<String>,
+) -> SyncReportDto {
     let (active, configs) = load_configs();
-    let key = kind_of(&active).map(kind_key).unwrap_or("local");
+    // UX-R3-02: sync the explicitly requested provider when given, else the
+    // active one.
+    let key = kind
+        .as_deref()
+        .and_then(kind_of)
+        .map(kind_key)
+        .unwrap_or_else(|| kind_of(&active).map(kind_key).unwrap_or("local"));
     let cfg = configs
         .get(key)
         .cloned()
@@ -300,7 +317,7 @@ mod tests {
     #[test]
     fn sync_with_local_active_reports_unavailable() {
         let (root, _guard) = setup();
-        let rep = providers_sync(None);
+        let rep = providers_sync(None, None);
         assert_eq!(rep.pushed, 0);
         assert_eq!(rep.errors.len(), 1);
         let _ = std::fs::remove_dir_all(&root);

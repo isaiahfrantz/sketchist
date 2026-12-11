@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:flutter/gestures.dart' show PointerDeviceKind;
+import 'package:flutter/gestures.dart' show PointerDeviceKind, PointerScrollEvent;
 import 'package:flutter/material.dart';
 
 import 'bridge/cells.dart';
@@ -298,7 +298,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
               final b = books[i];
               return ListTile(
                 title: Text(b.title),
-                subtitle: Text('Updated ${b.updatedAt}'),
+                subtitle: Text(formatUpdatedAt(b.updatedAt)),
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute(
                     builder: (_) =>
@@ -307,9 +307,33 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                 ),
                 trailing: IconButton(
                   icon: const Icon(Icons.delete_outline),
+                  // UX-R3-02: never delete a book (and all its pages) on a
+                  // single unconfirmed tap.
                   onPressed: () async {
-                    await widget.library.deleteBook(b.id);
-                    _load();
+                    final ok = await showDialog<bool>(
+                      context: context,
+                      builder: (context) => AlertDialog(
+                        title: const Text('Delete book?'),
+                        content: Text(
+                          '"${b.title}" and all of its pages will be '
+                          'deleted permanently.',
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.of(context).pop(false),
+                            child: const Text('Cancel'),
+                          ),
+                          FilledButton(
+                            onPressed: () => Navigator.of(context).pop(true),
+                            child: const Text('Delete'),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (ok ?? false) {
+                      await widget.library.deleteBook(b.id);
+                      _load();
+                    }
                   },
                 ),
               );
@@ -543,6 +567,28 @@ class _PageEditorState extends State<PageEditor> {
     super.dispose();
   }
 
+  /// UX-R3-02: confirmation gate for destructive page deletes.
+  Future<bool> _confirmDelete(String title, String body) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(title),
+        content: Text(body),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    return ok ?? false;
+  }
+
   Future<void> _newPage() async {
     final p = await widget.library.addPage(widget.book.id);
     if (p == null || !mounted) return;
@@ -703,6 +749,24 @@ class _PageEditorState extends State<PageEditor> {
                               }
                             }
                           },
+                          onPointerSignal: (e) {
+                            // UX-R3-02: wheel zooms at the cursor; the
+                            // horizontal wheel pans. Desktop parity.
+                            if (e is! PointerScrollEvent) return;
+                            _userTransformed = true;
+                            if (e.scrollDelta.dx != 0) {
+                              vp.panBy(-e.scrollDelta.dx, 0);
+                            }
+                            if (e.scrollDelta.dy != 0) {
+                              final factor =
+                                  e.scrollDelta.dy > 0 ? 0.9 : 1.1;
+                              vp.zoomAt(
+                                  factor,
+                                  e.localPosition.dx,
+                                  e.localPosition.dy,
+                              );
+                            }
+                          },
                           child: GestureDetector(
                             onScaleStart: (_) {
                               _lastScale = 1;
@@ -763,19 +827,31 @@ class _PageEditorState extends State<PageEditor> {
               onPressed: () => setState(() => _eraser = !_eraser),
             ),
             for (final c in _inkColors)
-              InkWell(
-                onTap: () => setState(() => _color = c),
-                child: Container(
-                  width: 22,
-                  height: 22,
-                  decoration: BoxDecoration(
-                    color: c,
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: _color == c
-                          ? Theme.of(context).colorScheme.primary
-                          : Colors.transparent,
-                      width: 2,
+              Semantics(
+                button: true,
+                selected: _color == c,
+                label: 'Ink color ${colorName(c)}',
+                // UX-R3-02: >= 44dp hit box per DESIGN §6.26
+                child: InkWell(
+                  onTap: () => setState(() => _color = c),
+                  child: SizedBox(
+                    width: 44,
+                    height: 44,
+                    child: Center(
+                      child: Container(
+                        width: 22,
+                        height: 22,
+                        decoration: BoxDecoration(
+                          color: c,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: _color == c
+                                ? Theme.of(context).colorScheme.primary
+                                : Colors.white24,
+                            width: 2,
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -800,7 +876,15 @@ class _PageEditorState extends State<PageEditor> {
               icon: const Icon(Icons.delete_outline),
               label: const Text('Delete page'),
               onPressed: _pages.length > 1 && _pageId != null
-                  ? () => _removePage(_pageId!)
+                  ? () async {
+                      if (await _confirmDelete(
+                        'Delete page?',
+                        'Page $_pageId and its raster tiles will be '
+                            'deleted permanently.',
+                      )) {
+                        await _removePage(_pageId!);
+                      }
+                    }
                   : null,
             ),
             FilledButton.tonalIcon(
@@ -821,7 +905,7 @@ class _PageEditorState extends State<PageEditor> {
                       if (s != null && pid != null) {
                         await widget.library.pageSave(s, widget.book.id, pid);
                       }
-                      if (!mounted) return;
+                      if (!context.mounted) return;
                       await showDialog<void>(
                         context: context,
                         builder: (_) => _ExportDialog(
@@ -855,7 +939,20 @@ class _PageEditorState extends State<PageEditor> {
             trailing: _pages.length > 1
                 ? IconButton(
                     icon: const Icon(Icons.close, size: 16),
-                    onPressed: () => _removePage(p.id),
+                    // UX-R3-02: 44dp tap target + confirmation
+                    constraints: const BoxConstraints(
+                      minWidth: 44,
+                      minHeight: 44,
+                    ),
+                    onPressed: () async {
+                      if (await _confirmDelete(
+                        'Delete page?',
+                        'Page ${p.id} and its raster tiles will be '
+                            'deleted permanently.',
+                      )) {
+                        await _removePage(p.id);
+                      }
+                    },
                   )
                 : null,
           );
@@ -973,7 +1070,29 @@ class _StorageDialogState extends State<StorageDialog> {
     });
   }
 
+  /// UX-R3-02: prefill the form from the saved (non-secret) config so users
+  /// never re-type url/user/folder on reopen.
+  void _prefill() {
+    ProviderRow? row;
+    for (final r in _rows) {
+      if (r.kind == _kind) row = r;
+    }
+    if (row == null) return;
+    _url.text = row.url;
+    _user.text = row.user;
+    _folder.text = row.folder;
+  }
+
   Future<void> _save() async {
+    // UX-R3-02: refuse to activate a provider this platform can't serve.
+    ProviderRow? row;
+    for (final r in _rows) {
+      if (r.kind == _kind) row = r;
+    }
+    if (row != null && !row.available && _kind != 'local') {
+      setState(() => _report = '$_kind is unavailable on this platform');
+      return;
+    }
     setState(() => _busy = true);
     try {
       await widget.providers.configure(
@@ -1026,6 +1145,9 @@ class _StorageDialogState extends State<StorageDialog> {
               items: [
                 for (final r in _rows)
                   DropdownMenuItem(
+                    // UX-R3-02: unavailable providers stay selectable for
+                    // viewing but cannot be saved/activated.
+                    enabled: r.available || r.kind == 'local',
                     value: r.kind,
                     child: Text(
                       '${r.label}'
@@ -1034,7 +1156,10 @@ class _StorageDialogState extends State<StorageDialog> {
                     ),
                   ),
               ],
-              onChanged: (v) => setState(() => _kind = v ?? 'local'),
+              onChanged: (v) {
+                setState(() => _kind = v ?? 'local');
+                _prefill();
+              },
             ),
             if (_kind == 'webdav') ...[
               TextField(
@@ -1141,19 +1266,21 @@ class _ExportDialogState extends State<_ExportDialog> {
   Future<void> _save() async {
     setState(() => _busy = true);
     try {
+      // UX-R3-02/BUG-R3-05: exports land in the user's library (exports/),
+      // reachable from a file manager on every platform; remote destinations
+      // additionally sync that provider and surface its errors.
+      final rel = 'exports/${widget.book.id}-${widget.pageId}.$_ext';
+      await widget.exportBackend.save(
+          widget.book.id, widget.pageId, _format, _quality.round(), rel);
       if (_dest == 'local') {
-        final f = await widget.exportBackend.export(
-            widget.book.id, widget.pageId, _format, _quality.round());
-        final path = await writeTempExport(f);
         if (!mounted) return;
-        setState(() => _report = 'Saved to $path');
+        setState(() => _report = 'Saved to library: $rel');
       } else {
-        final rel = 'exports/${widget.book.id}-${widget.pageId}.$_ext';
-        await widget.exportBackend.save(
-            widget.book.id, widget.pageId, _format, _quality.round(), rel);
-        await widget.providers.sync();
+        final r = await widget.providers.sync(kind: _dest);
         if (!mounted) return;
-        setState(() => _report = 'Stored in library and synced to $_dest');
+        setState(() => _report = r.errors.isEmpty
+            ? 'Synced $_dest: pushed ${r.pushed}, pulled ${r.pulled}'
+            : 'Sync errors: ${r.errors.join(", ")}');
       }
     } catch (e) {
       if (!mounted) return;
@@ -1305,4 +1432,33 @@ class _PaperPainter extends CustomPainter {
       old.vp.offsetY != vp.offsetY ||
       old.vp.scale != vp.scale ||
       old.vp.rotation != vp.rotation;
+}
+
+/// UX-R3-02: human-readable timestamp from epoch milliseconds (the shelf
+/// used to print raw epoch ms).
+String formatUpdatedAt(String raw) {
+  final ms = int.tryParse(raw);
+  if (ms == null) return 'Updated $raw';
+  final d = DateTime.fromMillisecondsSinceEpoch(ms);
+  const months = <String>[
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+  return 'Updated ${months[d.month - 1]} ${d.day}, ${d.year}';
+}
+
+/// UX-R3-02: screen-reader-friendly ink names for the swatch Semantics.
+String colorName(Color c) {
+  int hex(Color x) =>
+      ((x.r * 255).round() << 16) |
+      ((x.g * 255).round() << 8) |
+      (x.b * 255).round();
+  const names = <int, String>{
+    0x101014: 'black',
+    0xD32F2F: 'red',
+    0x1976D2: 'blue',
+    0xFFFFFF: 'white',
+  };
+  final v = hex(c);
+  return names[v] ?? '#${v.toRadixString(16).padLeft(6, '0')}';
 }

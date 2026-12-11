@@ -108,9 +108,59 @@ pub fn export_save(
     Ok(rel_path)
 }
 
+/// BUG-R3-05 / DESIGN §5.3: whole-book PDF — one PDF page per book page in
+/// `page_order`, composed the same way as single-page exports.
+pub fn export_book_pdf(book_id: String, quality: i32) -> Result<ExportFileDto, String> {
+    if !gpen_storage::valid_id(&book_id) {
+        return Err(format!("invalid book id: {book_id:?}"));
+    }
+    let sections = with_local_store(|store| {
+        let page_order: Vec<String> = {
+            let mut lib = gpen_storage::LibraryStore::new(store);
+            let Some(file) = lib.load_book(&book_id) else {
+                return Err(format!("no such book: {book_id}"));
+            };
+            file.page_order
+        };
+        let mut sections = Vec::new();
+        for pid in &page_order {
+            let doc_id = page_doc_id(&book_id, pid);
+            let mut grid = TileGrid::new(
+                gpen_core::raster::PageSize {
+                    width: EXPORT_PAGE_W,
+                    height: EXPORT_PAGE_H,
+                },
+                EXPORT_TILE,
+            );
+            PagePersistence::load(&mut grid, store, &doc_id);
+            let rgba = gpen_export::compose_page(
+                &grid,
+                &gpen_core::raster::PageSize {
+                    width: EXPORT_PAGE_W,
+                    height: EXPORT_PAGE_H,
+                },
+            );
+            sections.push(gpen_export::PdfPage {
+                rgba,
+                w: EXPORT_PAGE_W,
+                h: EXPORT_PAGE_H,
+                scale: (quality.clamp(10, 100) as f32) / 100.0,
+            });
+        }
+        Ok::<_, String>(sections)
+    })?;
+    let bytes = gpen_export::encode_pdf_multi(&sections)?;
+    Ok(ExportFileDto {
+        filename: format!("{book_id}-book.pdf"),
+        mime: "application/pdf".into(),
+        bytes,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::library::{library_add_page, library_create_book};
 
     fn setup() -> (std::path::PathBuf, std::sync::MutexGuard<'static, ()>) {
         let _g = crate::library::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -177,6 +227,23 @@ mod tests {
         let (root, _g) = setup();
         assert!(export_page("../evil".into(), "p1".into(), "png".into(), 92).is_err());
         assert!(export_save("b1".into(), "../p".into(), "png".into(), 92, "exports/x.png".into()).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// BUG-R3-05: whole-book PDF carries one page per book page.
+    #[test]
+    fn book_pdf_has_one_page_per_book_page() {
+        let (root, _g) = setup();
+        let book = library_create_book("B".into()).unwrap();
+        library_add_page(book.id.clone()).unwrap();
+        library_add_page(book.id.clone()).unwrap();
+        let dto = export_book_pdf(book.id.clone(), 92).unwrap();
+        let s = String::from_utf8_lossy(&dto.bytes);
+        assert!(dto.bytes.starts_with(b"%PDF-1.4"));
+        assert!(s.contains("/Count 2"), "two book pages -> two PDF pages");
+        assert_eq!(dto.mime, "application/pdf");
+        assert!(dto.filename.ends_with("-book.pdf"));
+        assert!(export_book_pdf("../evil".into(), 92).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

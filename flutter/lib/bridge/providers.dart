@@ -32,8 +32,11 @@ Future<String> providersActive() =>
 /// Two-way sync of the local library against the active remote. `book_prefix`
 /// narrows the sync to one subtree (e.g. `books/<id>`); empty syncs everything.
 /// Note: the store lock is held for the duration (single-user sync UX).
-Future<SyncReportDto> providersSync({String? bookPrefix}) =>
-    RustLib.instance.api.crateProvidersProvidersSync(bookPrefix: bookPrefix);
+Future<SyncReportDto> providersSync({String? bookPrefix, String? kind}) =>
+    RustLib.instance.api.crateProvidersProvidersSync(
+      bookPrefix: bookPrefix,
+      kind: kind,
+    );
 
 /// One row of the storage picker in the UI.
 class ProviderInfoDto {
@@ -42,16 +45,31 @@ class ProviderInfoDto {
   final bool configured;
   final bool available;
 
+  /// Non-secret connection fields for prefilling the picker (UX-R3-02);
+  /// passwords/tokens never cross this DTO.
+  final String url;
+  final String user;
+  final String folder;
+
   const ProviderInfoDto({
     required this.kind,
     required this.label,
     required this.configured,
     required this.available,
+    required this.url,
+    required this.user,
+    required this.folder,
   });
 
   @override
   int get hashCode =>
-      kind.hashCode ^ label.hashCode ^ configured.hashCode ^ available.hashCode;
+      kind.hashCode ^
+      label.hashCode ^
+      configured.hashCode ^
+      available.hashCode ^
+      url.hashCode ^
+      user.hashCode ^
+      folder.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -61,7 +79,10 @@ class ProviderInfoDto {
           kind == other.kind &&
           label == other.label &&
           configured == other.configured &&
-          available == other.available;
+          available == other.available &&
+          url == other.url &&
+          user == other.user &&
+          folder == other.folder;
 }
 
 /// Sync outcome for the UI.
