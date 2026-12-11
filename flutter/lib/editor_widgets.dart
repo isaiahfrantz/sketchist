@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -713,6 +714,123 @@ Future<ui.Image?> capturePageThumbnail({
     return await pic.toImage(thumbW, thumbH);
   } finally {
     pic.dispose();
+  }
+}
+
+/// Format a book's page count for the bookshelf front page ("1 page", "3 pages").
+String formatPageCount(int count) => count == 1 ? '1 page' : '$count pages';
+
+/// Lightweight pure-Dart parser turning stored cell JSON into page-space
+/// outline polylines for bookshelf cover thumbnails (works without FFI).
+List<List<Offset>> cellOutlinesFromJson(List<String> cellJson) {
+  final out = <List<Offset>>[];
+  for (final raw in cellJson) {
+    try {
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      final shape = map['shape'] as Map<String, dynamic>?;
+      if (shape == null) continue;
+      final kind = shape['kind'] as String? ?? 'rect';
+      final pts = <Offset>[];
+      final flat = shape['points'];
+      if (flat is List && flat.length >= 4) {
+        for (var i = 0; i + 1 < flat.length; i += 2) {
+          pts.add(Offset(
+            (flat[i] as num).toDouble(),
+            (flat[i + 1] as num).toDouble(),
+          ));
+        }
+      } else if (shape['x'] != null) {
+        final x = (shape['x'] as num).toDouble();
+        final y = (shape['y'] as num).toDouble();
+        final w = (shape['w'] as num).toDouble();
+        final h = (shape['h'] as num).toDouble();
+        pts.addAll([Offset(x, y), Offset(x + w, y + h)]);
+      }
+      if (pts.length < 2) continue;
+      if (kind == 'rect') {
+        final r = Rect.fromPoints(pts[0], pts[1]);
+        out.add([r.topLeft, r.topRight, r.bottomRight, r.bottomLeft]);
+      } else if (kind == 'ellipse') {
+        final r = Rect.fromPoints(pts[0], pts[1]);
+        final c = r.center;
+        final rx = r.width / 2;
+        final ry = r.height / 2;
+        out.add([
+          for (var i = 0; i < 24; i++)
+            Offset(
+              c.dx + rx * math.cos(2 * math.pi * i / 24),
+              c.dy + ry * math.sin(2 * math.pi * i / 24),
+            ),
+        ]);
+      } else if (pts.length >= 3) {
+        out.add(pts);
+      }
+    } catch (_) {
+      // skip malformed cell json
+    }
+  }
+  return out;
+}
+
+/// Miniature preview of a book's first page for the bookshelf front page:
+/// renders the cream paper sheet, first-page raster artwork (if any), and
+/// panel borders at page aspect ratio.
+class BookCoverThumbnail extends StatelessWidget {
+  const BookCoverThumbnail({
+    super.key,
+    required this.hasPages,
+    this.pageW = 1600,
+    this.pageH = 2200,
+    this.rasterThumb,
+    this.borders = const [],
+  });
+
+  final bool hasPages;
+  final double pageW;
+  final double pageH;
+  final ui.Image? rasterThumb;
+  final List<List<Offset>> borders;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      width: 56,
+      height: 77,
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(5),
+        border: Border.all(color: cs.outlineVariant, width: 1),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.14),
+            blurRadius: 3,
+            offset: const Offset(0, 1),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(4),
+        child: hasPages
+            ? CustomPaint(
+                painter: _PageThumbPainter(
+                  pageW: pageW,
+                  pageH: pageH,
+                  tileSize: 256,
+                  liveTiles: null,
+                  cachedThumb: rasterThumb,
+                  borders: borders,
+                ),
+              )
+            : Center(
+                child: Icon(
+                  Icons.menu_book_outlined,
+                  size: 22,
+                  color: cs.onSurfaceVariant,
+                ),
+              ),
+      ),
+    );
   }
 }
 

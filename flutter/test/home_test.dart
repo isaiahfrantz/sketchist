@@ -451,7 +451,32 @@ void main() {
     await tester.tap(find.text('Create'));
     await tester.pumpAndSettle();
     expect(find.text('Volume One'), findsOneWidget);
+    expect(find.byKey(const Key('book-thumb-b0')), findsOneWidget);
+    expect(find.textContaining('0 pages'), findsOneWidget);
     expect(lib.books.length, 1);
+  });
+
+  testWidgets('shelf displays first-page thumbnail and page count per book',
+      (tester) async {
+    final lib = FakeLibraryBackend(isConfigured: true);
+    final b1 = (await lib.createBook('Single Issue'))!;
+    await lib.addPage(b1.id);
+    final b2 = (await lib.createBook('Three-Pager'))!;
+    await lib.addPage(b2.id);
+    await lib.addPage(b2.id);
+    await lib.addPage(b2.id);
+    await lib.addCell(b2.id, 'p1');
+    final backend = FakeRasterBackend();
+    await tester.pumpWidget(
+      MaterialApp(home: HomeGate(library: lib, backend: backend)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(Key('book-thumb-${b1.id}')), findsOneWidget);
+    expect(find.byKey(Key('book-thumb-${b2.id}')), findsOneWidget);
+    expect(find.textContaining('1 page'), findsOneWidget);
+    expect(find.textContaining('3 pages'), findsOneWidget);
+    // Cover loader opened and closed the first page surfaces cleanly.
+    expect(backend.surfaceTileCalls.length, 2);
   });
 
   testWidgets('create with open-after-creation jumps into the editor',

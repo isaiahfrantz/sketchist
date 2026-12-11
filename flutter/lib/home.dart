@@ -196,8 +196,24 @@ class BookshelfScreen extends StatefulWidget {
   State<BookshelfScreen> createState() => _BookshelfScreenState();
 }
 
+class _BookShelfSummary {
+  _BookShelfSummary({
+    required this.pageCount,
+    this.borders = const [],
+    this.thumb,
+  });
+
+  final int pageCount;
+  final List<List<Offset>> borders;
+  final ui.Image? thumb;
+
+  void dispose() => thumb?.dispose();
+}
+
 class _BookshelfScreenState extends State<BookshelfScreen> {
   List<BookMetaDto>? _books;
+  final Map<String, _BookShelfSummary> _summaries = {};
+  int _loadGen = 0;
 
   @override
   void initState() {
@@ -205,10 +221,72 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
     _load();
   }
 
-  void _load() {
-    widget.library.list().then((b) {
-      if (mounted) setState(() => _books = b);
-    });
+  @override
+  void dispose() {
+    for (final s in _summaries.values) {
+      s.dispose();
+    }
+    _summaries.clear();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    final gen = ++_loadGen;
+    final books = await widget.library.list();
+    if (!mounted || gen != _loadGen) return;
+    setState(() => _books = books);
+    // Load each book's page count + first-page thumbnail (paper + raster + cells).
+    for (final b in books) {
+      if (!mounted || gen != _loadGen) return;
+      final pages = await widget.library.pages(b.id);
+      if (!mounted || gen != _loadGen) return;
+      List<List<Offset>> borders = const [];
+      ui.Image? thumb;
+      if (pages.isNotEmpty) {
+        final firstId = pages.first.id;
+        final cellJson = await widget.library.cells(b.id, firstId);
+        borders = cellOutlinesFromJson(cellJson);
+        try {
+          final surface = await widget.library.pageOpen(b.id, firstId);
+          if (surface > 0) {
+            try {
+              final rawTiles = await widget.backend.surfaceTiles(surface);
+              if (rawTiles.isNotEmpty) {
+                final tileImages = FfiTileImages();
+                try {
+                  await tileImages.uploadDirty(rawTiles, 256);
+                  thumb = await capturePageThumbnail(
+                    tiles: tileImages,
+                    pageW: 1600,
+                    pageH: 2200,
+                    tileSize: 256,
+                    thumbW: 96,
+                  );
+                } finally {
+                  tileImages.dispose();
+                }
+              }
+            } finally {
+              await widget.backend.closeSurface(surface);
+            }
+          }
+        } catch (_) {
+          // Native raster backend absent (widget tests): paper + borders suffice.
+        }
+      }
+      if (!mounted || gen != _loadGen) {
+        thumb?.dispose();
+        return;
+      }
+      setState(() {
+        _summaries[b.id]?.dispose();
+        _summaries[b.id] = _BookShelfSummary(
+          pageCount: pages.length,
+          borders: borders,
+          thumb: thumb,
+        );
+      });
+    }
   }
 
   Future<void> _create() async {
@@ -310,45 +388,98 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
             separatorBuilder: (_, _) => const Divider(height: 1),
             itemBuilder: (context, i) {
               final b = books[i];
-              return ListTile(
-                title: Text(b.title),
-                subtitle: Text(formatUpdatedAt(b.updatedAt)),
-                onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (_) =>
-                        EditorShell(book: b, backend: widget.backend),
-                  ),
-                ),
-                trailing: IconButton(
-                  icon: const Icon(Icons.delete_outline),
-                  // UX-R3-02: never delete a book (and all its pages) on a
-                  // single unconfirmed tap.
-                  onPressed: () async {
-                    final ok = await showDialog<bool>(
-                      context: context,
-                      builder: (context) => AlertDialog(
-                        title: const Text('Delete book?'),
-                        content: Text(
-                          '"${b.title}" and all of its pages will be '
-                          'deleted permanently.',
-                        ),
-                        actions: [
-                          TextButton(
-                            onPressed: () => Navigator.of(context).pop(false),
-                            child: const Text('Cancel'),
-                          ),
-                          FilledButton(
-                            onPressed: () => Navigator.of(context).pop(true),
-                            child: const Text('Delete'),
-                          ),
-                        ],
+              final summary = _summaries[b.id];
+              final pageCount = summary?.pageCount ?? 0;
+              final subtitle = summary == null
+                  ? formatUpdatedAt(b.updatedAt)
+                  : '${formatPageCount(pageCount)} · '
+                      '${formatUpdatedAt(b.updatedAt)}';
+              return InkWell(
+                onTap: () async {
+                  await Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => EditorShell(
+                        book: b,
+                        library: widget.library,
+                        backend: widget.backend,
+                        providers: widget.providers,
                       ),
-                    );
-                    if (ok ?? false) {
-                      await widget.library.deleteBook(b.id);
-                      _load();
-                    }
-                  },
+                    ),
+                  );
+                  if (mounted) _load();
+                },
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                  child: Row(
+                    children: [
+                      BookCoverThumbnail(
+                        key: ValueKey<String>('book-thumb-${b.id}'),
+                        hasPages: pageCount > 0,
+                        rasterThumb: summary?.thumb,
+                        borders: summary?.borders ?? const [],
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              b.title,
+                              style: Theme.of(context).textTheme.titleMedium,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              subtitle,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodySmall
+                                  ?.copyWith(
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onSurfaceVariant,
+                                  ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.delete_outline),
+                        tooltip: 'Delete ${b.title}',
+                        // UX-R3-02: never delete a book (and all its pages) on a
+                        // single unconfirmed tap.
+                        onPressed: () async {
+                          final ok = await showDialog<bool>(
+                            context: context,
+                            builder: (context) => AlertDialog(
+                              title: const Text('Delete book?'),
+                              content: Text(
+                                '"${b.title}" and all of its pages will be '
+                                'deleted permanently.',
+                              ),
+                              actions: [
+                                TextButton(
+                                  onPressed: () =>
+                                      Navigator.of(context).pop(false),
+                                  child: const Text('Cancel'),
+                                ),
+                                FilledButton(
+                                  onPressed: () =>
+                                      Navigator.of(context).pop(true),
+                                  child: const Text('Delete'),
+                                ),
+                              ],
+                            ),
+                          );
+                          if (ok ?? false) {
+                            await widget.library.deleteBook(b.id);
+                            _load();
+                          }
+                        },
+                      ),
+                    ],
+                  ),
                 ),
               );
             },
