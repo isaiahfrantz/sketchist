@@ -250,6 +250,25 @@ pub fn library_create_book(title: String) -> Option<BookMetaDto> {
         .map(|f| to_dto(&f.meta))
 }
 
+/// Rename an existing book on disk and in the shelf index; empty titles and
+/// invalid book ids are refused.
+#[frb]
+pub fn library_rename_book(id: String, title: String) -> Option<BookMetaDto> {
+    if !gpen_storage::valid_id(&id) {
+        return None;
+    }
+    let title = title.trim().to_string();
+    if title.is_empty() {
+        return None;
+    }
+    library(|l| {
+        let mut file = l.load_book(&id)?;
+        file.meta.title = title;
+        l.save_book(&mut file).ok()?;
+        Some(to_dto(&file.meta))
+    })
+}
+
 /// Remove a book from the shelf (and its raster docs).
 #[frb]
 pub fn library_delete_book(id: String) -> bool {
@@ -763,6 +782,28 @@ mod tests {
             })
             .collect();
         assert_eq!(ids, vec!["cell-2".to_string(), "cell-3".to_string()]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rename_book_persists_and_rejects_blank() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("gpen-lib-rename-{nanos}"));
+        set_config_dir_for_test(root.join("cfg"));
+        library_configure_storage(root.to_string_lossy().into_owned());
+        let book = library_create_book("Old Title".into()).unwrap();
+        assert!(library_rename_book(book.id.clone(), "   ".into()).is_none());
+        assert!(library_rename_book("../bad".into(), "New".into()).is_none());
+        let renamed = library_rename_book(book.id.clone(), "  New Title  ".into())
+            .expect("rename must succeed");
+        assert_eq!(renamed.title, "New Title");
+        let list = library_list();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].title, "New Title");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

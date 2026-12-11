@@ -156,6 +156,10 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
                 const SizedBox(height: 16),
                 TextField(
                   controller: _root,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) {
+                    if (!_busy) _configure();
+                  },
                   decoration: const InputDecoration(
                     labelText: 'Storage folder',
                     border: OutlineInputBorder(),
@@ -234,6 +238,11 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
     final gen = ++_loadGen;
     final books = await widget.library.list();
     if (!mounted || gen != _loadGen) return;
+    final ids = {for (final b in books) b.id};
+    final staleIds = _summaries.keys.where((k) => !ids.contains(k)).toList();
+    for (final k in staleIds) {
+      _summaries.remove(k)?.dispose();
+    }
     setState(() => _books = books);
     // Load each book's page count + first-page thumbnail (paper + raster + cells).
     for (final b in books) {
@@ -295,6 +304,11 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
       builder: (context) {
         final controller = TextEditingController();
         var openAfter = true;
+        void submit() {
+          if (controller.text.trim().isEmpty) return;
+          Navigator.of(context).pop((controller.text, openAfter));
+        }
+
         return StatefulBuilder(
           builder: (context, setDialogState) => AlertDialog(
             title: const Text('New book'),
@@ -304,6 +318,8 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                 TextField(
                   controller: controller,
                   autofocus: true,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => submit(),
                   decoration: const InputDecoration(labelText: 'Title'),
                 ),
                 CheckboxListTile(
@@ -321,8 +337,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                 child: const Text('Cancel'),
               ),
               FilledButton(
-                onPressed: () =>
-                    Navigator.of(context).pop((controller.text, openAfter)),
+                onPressed: submit,
                 child: const Text('Create'),
               ),
             ],
@@ -490,8 +505,10 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
   }
 }
 
-/// One book's working canvas: page list + toolbar + raster page.
-class EditorShell extends StatelessWidget {
+/// One book's working canvas: page list + toolbar + raster page, with an
+/// editable book title in the AppBar and a guaranteed page save flush before
+/// returning to the bookshelf so cover thumbnails always reflect edits.
+class EditorShell extends StatefulWidget {
   const EditorShell({
     super.key,
     required this.book,
@@ -529,22 +546,112 @@ class EditorShell extends StatelessWidget {
   final CanvasViewport? viewport;
 
   @override
+  State<EditorShell> createState() => _EditorShellState();
+}
+
+class _EditorShellState extends State<EditorShell> {
+  late String _title = widget.book.title;
+  final GlobalKey<PageEditorState> _editorKey = GlobalKey<PageEditorState>();
+  bool _exiting = false;
+
+  Future<void> _renameBook() async {
+    final controller = TextEditingController(text: _title)
+      ..selection = TextSelection(baseOffset: 0, extentOffset: _title.length);
+    final next = await showDialog<String>(
+      context: context,
+      builder: (context) {
+        void submit() {
+          final v = controller.text.trim();
+          if (v.isEmpty) return;
+          Navigator.of(context).pop(v);
+        }
+
+        return AlertDialog(
+          title: const Text('Rename book'),
+          content: TextField(
+            key: const Key('rename-book-field'),
+            controller: controller,
+            autofocus: true,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => submit(),
+            decoration: const InputDecoration(labelText: 'Title'),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: submit,
+              child: const Text('Save'),
+            ),
+          ],
+        );
+      },
+    );
+    if (next == null || next.trim().isEmpty || next.trim() == _title) return;
+    final updated = await widget.library.renameBook(widget.book.id, next.trim());
+    if (!mounted) return;
+    setState(() => _title = updated?.title ?? next.trim());
+  }
+
+  Future<void> _flushAndPop() async {
+    if (_exiting) return;
+    _exiting = true;
+    await _editorKey.currentState?.flushForExit();
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: Text(book.title)),
-      body: PageEditor(
-        book: book,
-        initialPage: initialPage,
-        backend: backend,
-        library: library,
-        exportBackend: exportBackend,
-        shareBackend: shareBackend,
-        providers: providers,
-        templateLoader: templateLoader,
-        cellShapeLoader: cellShapeLoader,
-        toolLoader: toolLoader,
-        selectionBackend: selectionBackend,
-        viewport: viewport,
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        _flushAndPop();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Tooltip(
+            message: 'Rename book',
+            child: InkWell(
+              key: const Key('editor-book-title'),
+              borderRadius: BorderRadius.circular(6),
+              onTap: _renameBook,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        _title,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    const Icon(Icons.edit, size: 16),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        body: PageEditor(
+          key: _editorKey,
+          book: widget.book,
+          initialPage: widget.initialPage,
+          backend: widget.backend,
+          library: widget.library,
+          exportBackend: widget.exportBackend,
+          shareBackend: widget.shareBackend,
+          providers: widget.providers,
+          templateLoader: widget.templateLoader,
+          cellShapeLoader: widget.cellShapeLoader,
+          toolLoader: widget.toolLoader,
+          selectionBackend: widget.selectionBackend,
+          viewport: widget.viewport,
+        ),
       ),
     );
   }
@@ -592,10 +699,10 @@ class PageEditor extends StatefulWidget {
   final CanvasViewport? viewport;
 
   @override
-  State<PageEditor> createState() => _PageEditorState();
+  State<PageEditor> createState() => PageEditorState();
 }
 
-class _PageEditorState extends State<PageEditor> {
+class PageEditorState extends State<PageEditor> {
   late final CanvasViewport vp = widget.viewport ?? CanvasViewport();
   FfiTileImages tiles = FfiTileImages();
   StrokeController? _ctrl;
@@ -1738,6 +1845,20 @@ class _PageEditorState extends State<PageEditor> {
       }
     }
     return out;
+  }
+
+  /// Flush any active paste, queued stroke samples, and raster page save
+  /// BEFORE popping back to the bookshelf so the shelf's cover thumbnail
+  /// always reads the latest first-page artwork from disk.
+  Future<void> flushForExit() async {
+    await _commitFloatingPaste();
+    final c = _ctrl;
+    if (c != null && _drawing) {
+      _drawing = false;
+      _feedQ = _feedQ.then((_) => c.end());
+    }
+    await _feedQ;
+    await _saveAndCloseCurrent();
   }
 
   Future<void> _saveAndCloseCurrent() async {
@@ -3562,14 +3683,26 @@ class _StorageDialogState extends State<StorageDialog> {
             if (_kind == 'webdav') ...[
               TextField(
                 controller: _url,
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) {
+                  if (!_busy) _save();
+                },
                 decoration: const InputDecoration(labelText: 'URL'),
               ),
               TextField(
                 controller: _user,
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) {
+                  if (!_busy) _save();
+                },
                 decoration: const InputDecoration(labelText: 'User'),
               ),
               TextField(
                 controller: _pass,
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) {
+                  if (!_busy) _save();
+                },
                 decoration: const InputDecoration(labelText: 'Password'),
                 obscureText: true,
               ),
@@ -3577,6 +3710,10 @@ class _StorageDialogState extends State<StorageDialog> {
             if (_kind == 'googleDrive') ...[
               TextField(
                 controller: _token,
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) {
+                  if (!_busy) _save();
+                },
                 decoration: const InputDecoration(
                   labelText: 'Access token',
                   helperText: 'OAuth consent flow deferred; paste a token',
@@ -3585,6 +3722,10 @@ class _StorageDialogState extends State<StorageDialog> {
               ),
               TextField(
                 controller: _folder,
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) {
+                  if (!_busy) _save();
+                },
                 decoration: const InputDecoration(labelText: 'Folder id'),
               ),
             ],

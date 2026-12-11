@@ -146,6 +146,25 @@ class FakeLibraryBackend implements LibraryBackend {
   }
 
   @override
+  Future<BookMetaDto?> renameBook(String id, String title) async {
+    final clean = title.trim();
+    if (clean.isEmpty) return null;
+    for (var i = 0; i < books.length; i++) {
+      if (books[i].id == id) {
+        final updated = BookMetaDto(
+          id: id,
+          title: clean,
+          rtl: books[i].rtl,
+          updatedAt: 'now',
+        );
+        books[i] = updated;
+        return updated;
+      }
+    }
+    return null;
+  }
+
+  @override
   Future<bool> deleteBook(String id) async {
     books.removeWhere((b) => b.id == id);
     return true;
@@ -477,6 +496,69 @@ void main() {
     expect(find.textContaining('3 pages'), findsOneWidget);
     // Cover loader opened and closed the first page surfaces cleanly.
     expect(backend.surfaceTileCalls.length, 2);
+  });
+
+  testWidgets(
+      'pressing Enter in New book dialog creates without clicking Create',
+      (tester) async {
+    final lib = FakeLibraryBackend(isConfigured: true);
+    await tester.pumpWidget(
+      MaterialApp(home: HomeGate(library: lib, backend: FakeRasterBackend())),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('New book'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'Keyboard Issue');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(find.byType(PageEditor), findsOneWidget);
+    expect(find.text('Keyboard Issue'), findsOneWidget);
+    expect(lib.books.single.title, 'Keyboard Issue');
+  });
+
+  testWidgets(
+      'renaming book in editor and returning updates shelf name and '
+      'flushes/refreshes first-page thumbnail', (tester) async {
+    final lib = FakeLibraryBackend(isConfigured: true);
+    final backend = FakeRasterBackend();
+    final b = (await lib.createBook('Draft Title'))!;
+    await lib.addPage(b.id);
+    await tester.pumpWidget(
+      MaterialApp(home: HomeGate(library: lib, backend: backend)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Draft Title'), findsOneWidget);
+    final initialThumbLoads = backend.surfaceTileCalls.length;
+    // Open the book from the shelf
+    await tester.tap(find.text('Draft Title'));
+    await tester.pumpAndSettle();
+    expect(find.byType(PageEditor), findsOneWidget);
+    // Rename the book via the editable AppBar title using Enter
+    await tester.tap(find.byKey(const Key('editor-book-title')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('rename-book-field')),
+      'Final Comic Name',
+    );
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(find.text('Final Comic Name'), findsOneWidget);
+    // Modify first page (add a cell) so the cover changes
+    await tester.tap(find.text('Cells'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add cell'));
+    await tester.pumpAndSettle();
+    // Return to the home shelf: PopScope flushes pageSave before popping,
+    // then shelf reloads the updated book title and refreshed thumbnail.
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.text('Your books'), findsOneWidget);
+    expect(find.text('Final Comic Name'), findsOneWidget);
+    expect(find.text('Draft Title'), findsNothing);
+    expect(lib.savedSurfaces, greaterThan(0),
+        reason: 'page must flush to disk before returning to refresh thumbnail');
+    expect(backend.surfaceTileCalls.length, greaterThan(initialThumbLoads + 1),
+        reason: 'shelf must reload first-page thumbnail after returning');
   });
 
   testWidgets('create with open-after-creation jumps into the editor',

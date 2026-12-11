@@ -12,6 +12,7 @@ abstract class LibraryBackend {
   Future<bool> configureStorage(String root);
   Future<List<BookMetaDto>> list();
   Future<BookMetaDto?> createBook(String title);
+  Future<BookMetaDto?> renameBook(String id, String title);
   Future<bool> deleteBook(String id);
 
   /// Pages of a book, in order.
@@ -72,6 +73,10 @@ class FfiLibraryBackend implements LibraryBackend {
   @override
   Future<BookMetaDto?> createBook(String title) =>
       libraryCreateBook(title: title);
+
+  @override
+  Future<BookMetaDto?> renameBook(String id, String title) =>
+      libraryRenameBook(id: id, title: title);
 
   @override
   Future<bool> deleteBook(String id) => libraryDeleteBook(id: id);

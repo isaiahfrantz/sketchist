@@ -47,6 +47,13 @@ Future<List<BookMetaDto>> libraryList() =>
 Future<BookMetaDto?> libraryCreateBook({required String title}) =>
     RustLib.instance.api.crateLibraryLibraryCreateBook(title: title);
 
+/// Rename an existing book on disk and in the shelf index; empty titles and
+/// invalid book ids are refused.
+Future<BookMetaDto?> libraryRenameBook({
+  required String id,
+  required String title,
+}) => RustLib.instance.api.crateLibraryLibraryRenameBook(id: id, title: title);
+
 /// Remove a book from the shelf (and its raster docs).
 Future<bool> libraryDeleteBook({required String id}) =>
     RustLib.instance.api.crateLibraryLibraryDeleteBook(id: id);
