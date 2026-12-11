@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `apply_config`, `drain_dirty`, `lock`, `registry`, `spec_for`, `stabilize_with`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Session`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Open a stroke session ONTO an existing surface. Returns the session handle
 /// (0 when the surface handle is unknown).
@@ -76,7 +76,11 @@ Future<Uint8List> strokeTilePng({
   ty: ty,
 );
 
-/// Close a session; returns false if the handle was unknown.
+/// Stroke-paintable tools in CORE_PACK order. Fill / magic-wand are excluded
+/// (BUG-RUST-02.2: opening those as a stroke would silently paint black).
+Future<List<ToolDto>> toolsList() =>
+    RustLib.instance.api.crateStrokeToolsList();
+
 Future<bool> strokeClose({required int session}) =>
     RustLib.instance.api.crateStrokeStrokeClose(session: session);
 
@@ -249,4 +253,45 @@ class ToolConfigDto {
           spacing == other.spacing &&
           smoothing == other.smoothing &&
           jitter == other.jitter;
+}
+
+/// Close a session; returns false if the handle was unknown.
+/// Paintable tool metadata for the editor palette.
+class ToolDto {
+  final String id;
+  final String name;
+  final double baseSize;
+  final int colorR;
+  final int colorG;
+  final int colorB;
+
+  const ToolDto({
+    required this.id,
+    required this.name,
+    required this.baseSize,
+    required this.colorR,
+    required this.colorG,
+    required this.colorB,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      name.hashCode ^
+      baseSize.hashCode ^
+      colorR.hashCode ^
+      colorG.hashCode ^
+      colorB.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ToolDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          baseSize == other.baseSize &&
+          colorR == other.colorR &&
+          colorG == other.colorG &&
+          colorB == other.colorB;
 }

@@ -8,6 +8,7 @@ import 'package:gutterpen/home.dart';
 import 'package:gutterpen/library.dart';
 import 'package:gutterpen/providers.dart';
 import 'package:gutterpen/raster_pane.dart';
+import 'package:gutterpen/bridge/stroke.dart';
 
 import 'raster_test.dart' show FakeRasterBackend;
 
@@ -382,6 +383,57 @@ void main() {
     expect(lib.cellsByPage['b1/p1'], hasLength(1));
   });
 
+  testWidgets('tool palette selects the active stroke tool', (tester) async {
+    final backend = FakeRasterBackend();
+    final lib = FakeLibraryBackend(isConfigured: true);
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: backend,
+          library: lib,
+          toolLoader: () async => const [
+            ToolDto(
+              id: 'core.pen',
+              name: 'Pen',
+              baseSize: 8,
+              colorR: 16,
+              colorG: 16,
+              colorB: 20,
+            ),
+            ToolDto(
+              id: 'core.eraser',
+              name: 'Eraser',
+              baseSize: 12,
+              colorR: 255,
+              colorG: 255,
+              colorB: 255,
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Eraser'), findsOneWidget);
+    await tester.tap(find.byTooltip('Eraser'));
+    await tester.pumpAndSettle();
+    final canvas = tester.getRect(find.byType(RasterPane));
+    final gesture = await tester.startGesture(
+      Offset(canvas.left + 60, canvas.top + 60),
+      kind: PointerDeviceKind.mouse,
+    );
+    await gesture.moveTo(Offset(canvas.left + 100, canvas.top + 80));
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(backend.begunTools, ['core.eraser']);
+  });
+
   testWidgets('layout picker applies the chosen template', (tester) async {
     final lib = FakeLibraryBackend(isConfigured: true);
     const book = BookMetaDto(
@@ -492,14 +544,20 @@ void main() {
     // temp-file writes are real IO: they need runAsync under fake async
     await tester.runAsync(() async {
       await tester.tap(find.text('Save export'));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      for (var i = 0; i < 40 && exp.saved.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
     });
     await tester.pumpAndSettle();
     expect(find.textContaining('Saved to library:'), findsOneWidget);
     expect(exp.saved, ['exports/b1-p1.pdf']);
     await tester.runAsync(() async {
       await tester.tap(find.text('Email'));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      // condition-based wait: the share chain includes real temp-file IO, and
+      // a fixed delay races it under full-suite parallel load
+      for (var i = 0; i < 40 && share.shared.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
     });
     await tester.pumpAndSettle();
     expect(share.shared, isNotEmpty);

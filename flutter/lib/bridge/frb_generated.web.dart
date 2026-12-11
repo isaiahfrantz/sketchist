@@ -170,6 +170,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<TemplateDto> dco_decode_list_template_dto(dynamic raw);
 
   @protected
+  List<ToolDto> dco_decode_list_tool_dto(dynamic raw);
+
+  @protected
   String? dco_decode_opt_String(dynamic raw);
 
   @protected
@@ -249,6 +252,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ToolConfigDto dco_decode_tool_config_dto(dynamic raw);
+
+  @protected
+  ToolDto dco_decode_tool_dto(dynamic raw);
 
   @protected
   int dco_decode_u_32(dynamic raw);
@@ -422,6 +428,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<TemplateDto> sse_decode_list_template_dto(SseDeserializer deserializer);
 
   @protected
+  List<ToolDto> sse_decode_list_tool_dto(SseDeserializer deserializer);
+
+  @protected
   String? sse_decode_opt_String(SseDeserializer deserializer);
 
   @protected
@@ -511,6 +520,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ToolConfigDto sse_decode_tool_config_dto(SseDeserializer deserializer);
+
+  @protected
+  ToolDto sse_decode_tool_dto(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_32(SseDeserializer deserializer);
@@ -732,6 +744,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_tool_dto(List<ToolDto> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);
 
   @protected
@@ -838,6 +853,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_tool_config_dto(ToolConfigDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_tool_dto(ToolDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_32(int self, SseSerializer serializer);

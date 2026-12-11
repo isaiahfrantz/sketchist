@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 792016055;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1337158169;
 
 // Section: executor
 
@@ -2461,6 +2461,38 @@ fn wire__crate__surface__surface_tiles_impl(
         },
     )
 }
+fn wire__crate__stroke__tools_list_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "tools_list",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok = Ok::<_, ()>(crate::stroke::tools_list())?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 
 // Section: dart2rust
 
@@ -2844,6 +2876,18 @@ impl SseDecode for Vec<crate::cells::TemplateDto> {
     }
 }
 
+impl SseDecode for Vec<crate::stroke::ToolDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::stroke::ToolDto>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Option<String> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -3207,6 +3251,26 @@ impl SseDecode for crate::stroke::ToolConfigDto {
     }
 }
 
+impl SseDecode for crate::stroke::ToolDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_id = <String>::sse_decode(deserializer);
+        let mut var_name = <String>::sse_decode(deserializer);
+        let mut var_baseSize = <f64>::sse_decode(deserializer);
+        let mut var_colorR = <u8>::sse_decode(deserializer);
+        let mut var_colorG = <u8>::sse_decode(deserializer);
+        let mut var_colorB = <u8>::sse_decode(deserializer);
+        return crate::stroke::ToolDto {
+            id: var_id,
+            name: var_name,
+            base_size: var_baseSize,
+            color_r: var_colorR,
+            color_g: var_colorG,
+            color_b: var_colorB,
+        };
+    }
+}
+
 impl SseDecode for u32 {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -3323,6 +3387,7 @@ fn pde_ffi_dispatcher_primary_impl(
         66 => wire__crate__stroke__surface_flood_fill_impl(port, ptr, rust_vec_len, data_len),
         67 => wire__crate__surface__surface_open_impl(port, ptr, rust_vec_len, data_len),
         68 => wire__crate__surface__surface_tiles_impl(port, ptr, rust_vec_len, data_len),
+        69 => wire__crate__stroke__tools_list_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -3815,6 +3880,26 @@ impl flutter_rust_bridge::IntoIntoDart<crate::stroke::ToolConfigDto>
         self
     }
 }
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::stroke::ToolDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.id.into_into_dart().into_dart(),
+            self.name.into_into_dart().into_dart(),
+            self.base_size.into_into_dart().into_dart(),
+            self.color_r.into_into_dart().into_dart(),
+            self.color_g.into_into_dart().into_dart(),
+            self.color_b.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::stroke::ToolDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::stroke::ToolDto> for crate::stroke::ToolDto {
+    fn into_into_dart(self) -> crate::stroke::ToolDto {
+        self
+    }
+}
 
 impl SseEncode for String {
     // Codec=Sse (Serialization based), see doc to use other codecs
@@ -4115,6 +4200,16 @@ impl SseEncode for Vec<crate::cells::TemplateDto> {
     }
 }
 
+impl SseEncode for Vec<crate::stroke::ToolDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::stroke::ToolDto>::sse_encode(item, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<String> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -4403,6 +4498,18 @@ impl SseEncode for crate::stroke::ToolConfigDto {
         <Option<f64>>::sse_encode(self.spacing, serializer);
         <Option<f64>>::sse_encode(self.smoothing, serializer);
         <Option<f64>>::sse_encode(self.jitter, serializer);
+    }
+}
+
+impl SseEncode for crate::stroke::ToolDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.id, serializer);
+        <String>::sse_encode(self.name, serializer);
+        <f64>::sse_encode(self.base_size, serializer);
+        <u8>::sse_encode(self.color_r, serializer);
+        <u8>::sse_encode(self.color_g, serializer);
+        <u8>::sse_encode(self.color_b, serializer);
     }
 }
 

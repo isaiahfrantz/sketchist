@@ -377,6 +377,36 @@ pub fn stroke_tile_png(surface: u32, tx: u32, ty: u32) -> Vec<u8> {
 }
 
 /// Close a session; returns false if the handle was unknown.
+/// Paintable tool metadata for the editor palette.
+#[frb]
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolDto {
+    pub id: String,
+    pub name: String,
+    pub base_size: f64,
+    pub color_r: u8,
+    pub color_g: u8,
+    pub color_b: u8,
+}
+
+/// Stroke-paintable tools in CORE_PACK order. Fill / magic-wand are excluded
+/// (BUG-RUST-02.2: opening those as a stroke would silently paint black).
+#[frb]
+pub fn tools_list() -> Vec<ToolDto> {
+    CORE_PACK
+        .iter()
+        .filter(|t| t.paints)
+        .map(|t| ToolDto {
+            id: t.id.to_string(),
+            name: t.name.to_string(),
+            base_size: t.base_size,
+            color_r: t.color.0,
+            color_g: t.color.1,
+            color_b: t.color.2,
+        })
+        .collect()
+}
+
 #[frb]
 pub fn stroke_close(session: u32) -> bool {
     let mut reg = lock();
@@ -539,6 +569,17 @@ mod tests {
         assert_ne!(s, 0);
         let tiles = stroke_push(s, vec![sample(20.0, 20.0, 0.0), sample(30.0, 20.0, 8.0)]);
         assert!(!tiles.is_empty());
+    }
+
+    #[test]
+    fn tools_list_excludes_non_paintable() {
+        let tools = tools_list();
+        assert!(tools.iter().any(|t| t.id == "core.pen"));
+        assert!(tools.iter().any(|t| t.id == "core.eraser"));
+        assert!(tools.iter().all(|t| t.base_size > 0.0));
+        // BUG-RUST-02.2 guards: fill / magic-wand must not reach the palette
+        assert!(!tools.iter().any(|t| t.id == "core.fill"));
+        assert!(!tools.iter().any(|t| t.id == "core.magic"));
     }
 
     #[test]

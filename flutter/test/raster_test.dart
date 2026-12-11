@@ -35,6 +35,7 @@ class FakeRasterBackend implements RasterBackend {
   final sessions = <int>[];
   final closedSessions = <int>[];
   final pushes = <int>[];
+  final begunTools = <String>[];
 
   @override
   Future<int> openSurface(int width, int height) async => next++;
@@ -49,6 +50,7 @@ class FakeRasterBackend implements RasterBackend {
   Future<int> beginStroke(int surface, String toolId,
           {ToolConfigDto? config}) async {
     surfaces.add(surface);
+    begunTools.add(toolId);
     final s = next++;
     sessions.add(s);
     return s;

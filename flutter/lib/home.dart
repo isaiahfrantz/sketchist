@@ -358,6 +358,7 @@ class EditorShell extends StatelessWidget {
     this.providers = const FfiProvidersBackend(),
     this.templateLoader = loadStockTemplates,
     this.cellShapeLoader = loadStockTemplateShapes,
+    this.toolLoader = loadStockTools,
   });
 
   final BookMetaDto book;
@@ -368,6 +369,8 @@ class EditorShell extends StatelessWidget {
   /// tests; defaults go through FFI and degrade to empty on failure).
   final Future<List<TemplateDto>> Function() templateLoader;
   final Future<List<CellShapeDto>> Function(String id) cellShapeLoader;
+  /// Paintable-tool palette loader (injectable for widget tests).
+  final Future<List<ToolDto>> Function() toolLoader;
   final LibraryBackend library;
   final ExportBackend exportBackend;
   final ShareBackend shareBackend;
@@ -387,6 +390,7 @@ class EditorShell extends StatelessWidget {
         providers: providers,
         templateLoader: templateLoader,
         cellShapeLoader: cellShapeLoader,
+        toolLoader: toolLoader,
       ),
     );
   }
@@ -408,6 +412,7 @@ class PageEditor extends StatefulWidget {
     this.providers = const FfiProvidersBackend(),
     this.templateLoader = loadStockTemplates,
     this.cellShapeLoader = loadStockTemplateShapes,
+    this.toolLoader = loadStockTools,
   });
 
   final BookMetaDto book;
@@ -418,6 +423,8 @@ class PageEditor extends StatefulWidget {
   /// tests; defaults go through FFI and degrade to empty on failure).
   final Future<List<TemplateDto>> Function() templateLoader;
   final Future<List<CellShapeDto>> Function(String id) cellShapeLoader;
+  /// Paintable-tool palette loader (injectable for widget tests).
+  final Future<List<ToolDto>> Function() toolLoader;
   final LibraryBackend library;
   final ExportBackend exportBackend;
   final ShareBackend shareBackend;
@@ -447,7 +454,8 @@ class _PageEditorState extends State<PageEditor> {
   final List<Offset> _polyPts = [];
 
   bool _drawing = false;
-  bool _eraser = false;
+  List<ToolDto> _tools = const [];
+  String _toolId = 'core.pen';
   Color _color = const Color(0xFF101014);
   double _size = 8;
   PointerDeviceKind? _kind;
@@ -474,6 +482,24 @@ class _PageEditorState extends State<PageEditor> {
   void initState() {
     super.initState();
     _boot();
+    _loadTools();
+  }
+
+  /// Paintable tool palette from `CORE_PACK` (fill/magic-wand excluded in
+  /// core); selecting a tool seeds the size slider with its base size.
+  void _loadTools() {
+    widget.toolLoader().then((ts) {
+      if (!mounted) return;
+      setState(() {
+        _tools = ts;
+        for (final t in ts) {
+          if (t.id == _toolId) {
+            _size = t.baseSize;
+            break;
+          }
+        }
+      });
+    });
   }
 
   Future<void> _boot() async {
@@ -887,10 +913,10 @@ class _PageEditorState extends State<PageEditor> {
                               _clock
                                 ..reset()
                                 ..start();
-                              final tool = (_eraser ||
-                                      e.kind == PointerDeviceKind.invertedStylus)
-                                  ? 'core.eraser'
-                                  : 'core.pen';
+                              final tool =
+                                  e.kind == PointerDeviceKind.invertedStylus
+                                      ? 'core.eraser'
+                                      : _toolId;
                               final c = _ctrl;
                               if (c != null) {
                                 // BUG-R3-04: queue begin + the down sample so
@@ -1057,11 +1083,33 @@ class _PageEditorState extends State<PageEditor> {
           spacing: 8,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            IconButton(
-              tooltip: _eraser ? 'Tool: eraser' : 'Tool: pen',
-              icon: Icon(_eraser ? Icons.cleaning_services : Icons.edit),
-              onPressed: () => setState(() => _eraser = !_eraser),
-            ),
+            // Tool palette (UX-R3-03): paintable CORE_PACK tools; the active
+            // one seeds the size slider, inverted stylus still forces eraser.
+            for (final t in _tools)
+              Semantics(
+                button: true,
+                selected: _toolId == t.id,
+                label: 'Tool: ${t.name}',
+                child: Tooltip(
+                  message: t.name,
+                  // UX-R3-02: >= 44dp hit box per DESIGN §6.26
+                  child: InkWell(
+                    onTap: () => setState(() => _toolId = t.id),
+                    child: SizedBox(
+                      width: 44,
+                      height: 44,
+                      child: Center(
+                        child: Icon(
+                          toolIcon(t.id),
+                          color: _toolId == t.id
+                              ? Theme.of(context).colorScheme.primary
+                              : null,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             for (final c in _inkColors)
               Semantics(
                 button: true,
@@ -1532,6 +1580,30 @@ Future<List<TemplateDto>> loadStockTemplates() async {
     return const [];
   }
 }
+
+/// Paintable tool palette loader (see [loadStockTemplates]).
+Future<List<ToolDto>> loadStockTools() async {
+  try {
+    return await toolsList();
+  } catch (_) {
+    return const [];
+  }
+}
+
+/// Toolbar icon per CORE_PACK tool id (palette falls back for new tools).
+IconData toolIcon(String id) => switch (id) {
+      'core.pen' => Icons.edit,
+      'core.pencil' => Icons.create,
+      'core.brush' => Icons.brush,
+      'core.eraser' => Icons.cleaning_services,
+      'core.pastel' => Icons.palette,
+      'core.chalk' => Icons.gradient,
+      'core.flatbrush' => Icons.format_color_fill,
+      'core.airbrush' => Icons.air,
+      'core.stamp' => Icons.star_border,
+      'core.smudge' => Icons.blur_on,
+      _ => Icons.create,
+    };
 
 Future<List<CellShapeDto>> loadStockTemplateShapes(String id) async {
   try {
