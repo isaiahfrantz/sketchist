@@ -519,6 +519,9 @@ class _PageEditorState extends State<PageEditor> {
   int _antsPhase = 0;
   Timer? _antsTimer;
   final GlobalKey _selectKey = GlobalKey();
+  final GlobalKey _pageBtnKey = GlobalKey();
+  final GlobalKey _cellsBtnKey = GlobalKey();
+  final GlobalKey _zoomBtnKey = GlobalKey();
 
   // Undo/redo stack depths (slice F).
   int _histUndo = 0;
@@ -1206,6 +1209,185 @@ class _PageEditorState extends State<PageEditor> {
     }
   }
 
+  void _fitHeight() {
+    if (_lastVw > 0 && _lastVh > 0) {
+      _userTransformed = true;
+      vp.fitHeight(pageW, pageH, _lastVw, _lastVh);
+    }
+  }
+
+  /// Connected popout positioned directly below [key].
+  RelativeRect _menuBelow(GlobalKey key, {double width = 180}) {
+    final box = key.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null) return const RelativeRect.fromLTRB(0, 48, 180, 0);
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox?;
+    final origin = box.localToGlobal(Offset(0, box.size.height));
+    final size = overlay?.size ?? const Size(1200, 800);
+    return RelativeRect.fromLTRB(
+      origin.dx,
+      origin.dy,
+      math.max(0, size.width - origin.dx - math.max(width, box.size.width)),
+      math.max(0, size.height - origin.dy),
+    );
+  }
+
+  Future<void> _showZoomMenu() async {
+    final choice = await showMenu<String>(
+      context: context,
+      position: _menuBelow(_zoomBtnKey, width: 160),
+      items: const [
+        PopupMenuItem(
+          value: 'fitWidth',
+          child: Row(children: [
+            Icon(Icons.fit_screen, size: 18),
+            SizedBox(width: 8),
+            Text('Fit width'),
+          ]),
+        ),
+        PopupMenuItem(
+          value: 'fitHeight',
+          child: Row(children: [
+            Icon(Icons.height, size: 18),
+            SizedBox(width: 8),
+            Text('Fit height'),
+          ]),
+        ),
+      ],
+    );
+    if (!mounted) return;
+    if (choice == 'fitWidth') {
+      _fitPage();
+    } else if (choice == 'fitHeight') {
+      _fitHeight();
+    }
+  }
+
+  Future<void> _clearPage() async {
+    _discardFloatingPaste();
+    _selClear();
+    final s = _surface;
+    if (s == null) return;
+    final mask = await widget.selectionBackend
+        .shape(s, 'rect', 0, 0, pageW.round() - 1, pageH.round() - 1);
+    if (mask == null) return;
+    final dirty = await widget.selectionBackend.erase(s, mask);
+    if (dirty.isNotEmpty) await tiles.uploadDirty(dirty, tileSize);
+    await _refreshHistory();
+  }
+
+  Future<void> _showPageMenu() async {
+    final canDelete = _pages.length > 1 && _pageId != null;
+    final hasPage = _pageId != null;
+    final choice = await showMenu<String>(
+      context: context,
+      position: _menuBelow(_pageBtnKey, width: 160),
+      items: [
+        const PopupMenuItem(
+          value: 'new',
+          child: Row(children: [
+            Icon(Icons.note_add, size: 18),
+            SizedBox(width: 8),
+            Text('New'),
+          ]),
+        ),
+        PopupMenuItem(
+          value: 'delete',
+          enabled: canDelete,
+          child: const Row(children: [
+            Icon(Icons.delete_outline, size: 18),
+            SizedBox(width: 8),
+            Text('Delete'),
+          ]),
+        ),
+        PopupMenuItem(
+          value: 'clear',
+          enabled: hasPage,
+          child: const Row(children: [
+            Icon(Icons.layers_clear, size: 18),
+            SizedBox(width: 8),
+            Text('Clear'),
+          ]),
+        ),
+      ],
+    );
+    if (!mounted || choice == null) return;
+    if (choice == 'new') {
+      await _newPage();
+    } else if (choice == 'delete' && _pageId != null) {
+      if (await _confirmDelete(
+        'Delete page?',
+        'Page $_pageId and its raster tiles will be deleted permanently.',
+      )) {
+        await _removePage(_pageId!);
+      }
+    } else if (choice == 'clear' && _pageId != null) {
+      if (await _confirmDelete(
+        'Clear page?',
+        'Erase all drawn artwork on page $_pageId?',
+        confirmLabel: 'Clear',
+      )) {
+        await _clearPage();
+      }
+    }
+  }
+
+  Future<void> _showCellsMenu() async {
+    if (_pageId == null) return;
+    final choice = await showMenu<String>(
+      context: context,
+      position: _menuBelow(_cellsBtnKey, width: 170),
+      items: [
+        const PopupMenuItem(
+          value: 'add',
+          child: Row(children: [
+            Icon(Icons.crop_square, size: 18),
+            SizedBox(width: 8),
+            Text('Add cell'),
+          ]),
+        ),
+        const PopupMenuItem(
+          value: 'layout',
+          child: Row(children: [
+            Icon(Icons.grid_view, size: 18),
+            SizedBox(width: 8),
+            Text('Layout'),
+          ]),
+        ),
+        const PopupMenuItem(
+          value: 'grid',
+          child: Row(children: [
+            Icon(Icons.grid_on, size: 18),
+            SizedBox(width: 8),
+            Text('Grid'),
+          ]),
+        ),
+        PopupMenuItem(
+          value: 'polygon',
+          child: Row(children: [
+            Icon(Icons.polyline, size: 18),
+            const SizedBox(width: 8),
+            Text(_polyMode ? 'Polygon (active)' : 'Polygon'),
+          ]),
+        ),
+      ],
+    );
+    if (!mounted || choice == null) return;
+    switch (choice) {
+      case 'add':
+        await _addCell();
+      case 'layout':
+        await _pickLayout();
+      case 'grid':
+        await _pickGrid();
+      case 'polygon':
+        setState(() {
+          _polyMode = !_polyMode;
+          _polyPts.clear();
+        });
+    }
+  }
+
   void _runAction(String action) {
     switch (action) {
       case 'undo':
@@ -1485,8 +1667,12 @@ class _PageEditorState extends State<PageEditor> {
     super.dispose();
   }
 
-  /// UX-R3-02: confirmation gate for destructive page deletes.
-  Future<bool> _confirmDelete(String title, String body) async {
+  /// UX-R3-02: confirmation gate for destructive page deletes/clears.
+  Future<bool> _confirmDelete(
+    String title,
+    String body, {
+    String confirmLabel = 'Delete',
+  }) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -1499,7 +1685,7 @@ class _PageEditorState extends State<PageEditor> {
           ),
           FilledButton(
             onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Delete'),
+            child: Text(confirmLabel),
           ),
         ],
       ),
@@ -2322,14 +2508,27 @@ class _PageEditorState extends State<PageEditor> {
             ListenableBuilder(
               listenable: vp,
               builder: (context, _) => Tooltip(
-                message: 'Fit page width (Ctrl+0)',
-                child: TextButton(
-                  onPressed: _fitPage,
-                  style: TextButton.styleFrom(
-                    minimumSize: const Size(52, 44),
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                message: 'Fit page width (Ctrl+0) — long-press for fit options',
+                child: InkWell(
+                  key: _zoomBtnKey,
+                  borderRadius: BorderRadius.circular(20),
+                  onTap: _fitPage,
+                  onLongPress: _showZoomMenu,
+                  onSecondaryTap: _showZoomMenu,
+                  child: Container(
+                    constraints: const BoxConstraints(
+                      minWidth: 52,
+                      minHeight: 44,
+                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    alignment: Alignment.center,
+                    child: Text(
+                      '${(vp.scale * 100).round()}%',
+                      style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                            color: Theme.of(context).colorScheme.primary,
+                          ),
+                    ),
                   ),
-                  child: Text('${(vp.scale * 100).round()}%'),
                 ),
               ),
             ),
@@ -2517,49 +2716,28 @@ class _PageEditorState extends State<PageEditor> {
             ),
             Text('${_size.toStringAsFixed(0)}px'),
             FilledButton.tonalIcon(
-              icon: const Icon(Icons.note_add),
-              label: const Text('New page'),
-              onPressed: _newPage,
-            ),
-            OutlinedButton.icon(
-              icon: const Icon(Icons.delete_outline),
-              label: const Text('Delete page'),
-              onPressed: _pages.length > 1 && _pageId != null
-                  ? () async {
-                      if (await _confirmDelete(
-                        'Delete page?',
-                        'Page $_pageId and its raster tiles will be '
-                            'deleted permanently.',
-                      )) {
-                        await _removePage(_pageId!);
-                      }
-                    }
-                  : null,
+              key: _pageBtnKey,
+              icon: const Icon(Icons.description_outlined),
+              label: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('Page'),
+                  Icon(Icons.arrow_drop_down, size: 18),
+                ],
+              ),
+              onPressed: _showPageMenu,
             ),
             FilledButton.tonalIcon(
-              icon: const Icon(Icons.crop_square),
-              label: const Text('Add cell'),
-              onPressed: _pageId == null ? null : _addCell,
-            ),
-            FilledButton.tonalIcon(
+              key: _cellsBtnKey,
               icon: const Icon(Icons.grid_view),
-              label: const Text('Layout'),
-              onPressed: _pageId == null ? null : _pickLayout,
-            ),
-            FilledButton.tonalIcon(
-              icon: const Icon(Icons.grid_on),
-              label: const Text('Grid'),
-              onPressed: _pageId == null ? null : _pickGrid,
-            ),
-            FilledButton.tonalIcon(
-              icon: const Icon(Icons.polyline),
-              label: const Text('Polygon'),
-              onPressed: _pageId == null
-                  ? null
-                  : () => setState(() {
-                        _polyMode = !_polyMode;
-                        _polyPts.clear();
-                      }),
+              label: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('Cells'),
+                  Icon(Icons.arrow_drop_down, size: 18),
+                ],
+              ),
+              onPressed: _pageId == null ? null : _showCellsMenu,
             ),
             FilledButton.tonalIcon(
               icon: const Icon(Icons.file_download_outlined),

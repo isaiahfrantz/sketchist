@@ -161,6 +161,28 @@ class CanvasViewport extends ChangeNotifier {
     if (notify) notifyListeners();
   }
 
+  /// Fit a [w]x[h] page to the viewport HEIGHT, centered with [margin].
+  void fitHeight(
+    double w,
+    double h,
+    double vw,
+    double vh, {
+    double margin = 20,
+    bool notify = true,
+  }) {
+    rotation = 0;
+    boundW = vw;
+    boundH = vh;
+    boundPageW = w;
+    boundPageH = h;
+    final double usableH = math.max(vh - margin * 2, 1);
+    scale = (usableH / h).clamp(minScale, maxScale);
+    offsetX = (vw - w * scale) / 2;
+    offsetY = (vh - h * scale) / 2;
+    _clampOffsets();
+    if (notify) notifyListeners();
+  }
+
   /// Trigger listeners (used post-frame after a silent build-time [fit]).
   void notify() => notifyListeners();
 }

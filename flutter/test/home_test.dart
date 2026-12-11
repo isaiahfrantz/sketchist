@@ -269,6 +269,7 @@ class FakeSelectionBackend implements SelectionBackend {
   final shapeCalls = <String>[];
   final floodCalls = <int>[];
   final extractCalls = <int>[];
+  final eraseCalls = <int>[];
   final pasteCalls = <List<int>>[];
   final pastedClips = <ClipDto>[];
   final flipCalls = <bool>[];
@@ -333,7 +334,10 @@ class FakeSelectionBackend implements SelectionBackend {
   }
 
   @override
-  Future<List<DirtyTile>> erase(int page, SelMaskDto mask) async => const [];
+  Future<List<DirtyTile>> erase(int page, SelMaskDto mask) async {
+    eraseCalls.add(page);
+    return const [];
+  }
 
   @override
   Future<List<DirtyTile>> recolor(int page, SelMaskDto mask, int r, int g, int b) async =>
@@ -466,7 +470,8 @@ void main() {
     expect(lib.pagesByBook['b0'], isNotEmpty,
         reason: 'first page is auto-created on open');
     expect(find.text('p1'), findsOneWidget);
-    expect(find.text('Add cell'), findsOneWidget);
+    expect(find.text('Page'), findsOneWidget);
+    expect(find.text('Cells'), findsOneWidget);
   });
 
   testWidgets('editor routes mouse strokes into the raster backend',
@@ -518,6 +523,7 @@ void main() {
   testWidgets('editor exposes page and cell controls', (tester) async {
     final backend = FakeRasterBackend();
     final lib = FakeLibraryBackend(isConfigured: true);
+    final sel = FakeSelectionBackend();
     const book = BookMetaDto(
       id: 'b1',
       title: 'T',
@@ -526,13 +532,18 @@ void main() {
     );
     await tester.pumpWidget(
       MaterialApp(
-        home: EditorShell(book: book, backend: backend, library: lib),
+        home: EditorShell(
+          book: book,
+          backend: backend,
+          library: lib,
+          selectionBackend: sel,
+        ),
       ),
     );
     await tester.pumpAndSettle();
     expect(find.text('p1'), findsOneWidget);
-    expect(find.text('New page'), findsOneWidget);
-    expect(find.text('Add cell'), findsOneWidget);
+    expect(find.text('Page'), findsOneWidget);
+    expect(find.text('Cells'), findsOneWidget);
     // undo/redo icons exist but start disabled (no strokes on a fresh page)
     expect(find.byTooltip('Undo'), findsOneWidget);
     expect(find.byTooltip('Redo'), findsOneWidget);
@@ -542,10 +553,30 @@ void main() {
           .onPressed,
       isNull,
     );
+    // Cells connected popout exposes Add cell, Layout, Grid, Polygon
+    await tester.tap(find.text('Cells'));
+    await tester.pumpAndSettle();
+    expect(find.text('Add cell'), findsOneWidget);
+    expect(find.text('Layout'), findsOneWidget);
+    expect(find.text('Grid'), findsOneWidget);
+    expect(find.text('Polygon'), findsOneWidget);
     await tester.tap(find.text('Add cell'));
     await tester.pumpAndSettle();
     expect(find.text('cell-1'), findsOneWidget);
-    await tester.tap(find.text('New page'));
+    // Page connected popout exposes New, Delete, Clear
+    await tester.tap(find.text('Page'));
+    await tester.pumpAndSettle();
+    expect(find.text('New'), findsOneWidget);
+    expect(find.text('Delete'), findsOneWidget);
+    expect(find.text('Clear'), findsOneWidget);
+    await tester.tap(find.text('Clear'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Clear'));
+    await tester.pumpAndSettle();
+    expect(sel.eraseCalls, hasLength(1), reason: 'Clear erases full page');
+    await tester.tap(find.text('Page'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('New'));
     await tester.pumpAndSettle();
     expect(find.text('p2'), findsOneWidget);
     expect(lib.cellsByPage['b1/p1'], hasLength(1));
@@ -1075,9 +1106,26 @@ void main() {
     await tester.tap(find.byTooltip('Zoom in (Ctrl+=)'));
     await tester.pump();
     expect(vp.scale, closeTo(fitScale * 1.25, 0.01));
-    // Toolbar Fit button (percentage chip) resets to fit-width
-    await tester.tap(find.byTooltip('Fit page width (Ctrl+0)'));
+    // Toolbar Fit button (percentage chip) resets to fit-width on tap,
+    // and long-press opens a connected popout with Fit width / Fit height.
+    final zoomPctFinder =
+        find.byTooltip('Fit page width (Ctrl+0) — long-press for fit options');
+    await tester.tap(zoomPctFinder);
     await tester.pump();
+    expect(vp.scale, closeTo(fitScale, 0.01));
+    await tester.longPress(zoomPctFinder);
+    await tester.pumpAndSettle();
+    expect(find.text('Fit width'), findsOneWidget);
+    expect(find.text('Fit height'), findsOneWidget);
+    await tester.tap(find.text('Fit height'));
+    await tester.pumpAndSettle();
+    final fitHeightScale = vp.scale;
+    expect(fitHeightScale, lessThan(fitScale),
+        reason: 'on landscape window, fit-height scale is smaller than fit-width');
+    await tester.longPress(zoomPctFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Fit width'));
+    await tester.pumpAndSettle();
     expect(vp.scale, closeTo(fitScale, 0.01));
     // Keyboard Ctrl+= zooms in, Ctrl+- zooms out, Ctrl+0 resets
     await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
@@ -1184,8 +1232,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('page-thumbnail-sidebar')), findsOneWidget);
     expect(find.byKey(const Key('page-thumb-p1')), findsOneWidget);
-    // Add a cell: it appears in a collapsible list under the p1 thumbnail,
-    // not as an InputChip strip in the drawing area.
+    // Add a cell via Cells popout: it appears in a collapsible list under the
+    // p1 thumbnail, not as an InputChip strip in the drawing area.
+    await tester.tap(find.text('Cells'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Add cell'));
     await tester.pumpAndSettle();
     expect(find.byType(InputChip), findsNothing);
@@ -1421,6 +1471,8 @@ void main() {
         ),
       ),
     );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cells'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Layout'));
     await tester.pumpAndSettle();
