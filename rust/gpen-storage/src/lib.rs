@@ -24,6 +24,25 @@ pub struct PageVector {
     pub background: PageBackground,
     pub cells: Vec<serde_json::Value>,
     pub objects: Vec<serde_json::Value>,
+    /// Page-level layout settings (slice J): gutter between cells and cell
+    /// border thickness; serde-defaulted so old books load unchanged.
+    #[serde(default = "default_page_setup")]
+    pub setup: PageSetup,
+}
+
+/// Gutter / border thickness pair stored per page (slice J).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageSetup {
+    pub gutter: f64,
+    pub border_width: f64,
+}
+
+fn default_page_setup() -> PageSetup {
+    PageSetup {
+        gutter: 20.0,
+        border_width: 2.0,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -731,6 +750,7 @@ mod tests {
             background: PageBackground::Template { template_id: "grid-2".to_string() },
             cells: Vec::new(),
             objects: Vec::new(),
+            setup: super::default_page_setup(),
         }
     }
 

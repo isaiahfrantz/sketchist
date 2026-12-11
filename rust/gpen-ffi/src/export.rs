@@ -39,21 +39,29 @@ fn ext_of(format: &str) -> Result<&'static str, String> {
 }
 
 /// Cell border polylines (flat [x,y,...] per closed stroke) for a page's
-/// cells, using the same default border/seed the editor overlay uses.
-fn cell_polylines(store: &mut dyn PageStore, book_id: &str, page_id: &str) -> Vec<Vec<f64>> {
+/// cells, using the editor's default border/seed; the second element is the
+/// page setup's border thickness (slice J).
+fn cell_polylines(
+    store: &mut dyn PageStore,
+    book_id: &str,
+    page_id: &str,
+) -> (Vec<Vec<f64>>, f64) {
     let mut out = Vec::new();
     let Some(file) = gpen_storage::LibraryStore::new(store).load_book(book_id) else {
-        return out;
+        return (out, 2.0);
     };
     let Some(page) = file.pages.get(page_id) else {
-        return out;
+        return (out, 2.0);
     };
+    let border_w = page.setup.border_width;
+    let mut border = default_border();
+    border.width = border_w;
     for cell in &page.cells {
         let Some(shape) = cell.get("shape") else { continue };
         let Some(shape_t) = crate::cells::parse_cell_shape(shape) else {
             continue;
         };
-        for pl in border_polylines(&shape_t, &default_border(), 7) {
+        for pl in border_polylines(&shape_t, &border, 7) {
             let mut flat = Vec::with_capacity(pl.len() * 2);
             for p in pl {
                 flat.push(p.x);
@@ -62,7 +70,7 @@ fn cell_polylines(store: &mut dyn PageStore, book_id: &str, page_id: &str) -> Ve
             out.push(flat);
         }
     }
-    out
+    (out, border_w)
 }
 
 /// Encode `book/page` into (bytes, mime) for `format` / `quality`.
@@ -87,6 +95,7 @@ fn encode_page(
         // Export compositor v1: paper background, print bleed margin and cell
         // borders (gutter/trim conventions from the layout research).
         let borders = cell_polylines(store, book_id, page_id);
+        let (borders, border_w) = borders;
         let (final_rgba, ow, oh) = if paper || bleed || !borders.is_empty() {
             let b = if bleed { gpen_export::BLEED_PX } else { 0 };
             (
@@ -96,6 +105,7 @@ fn encode_page(
                     page.height,
                     &borders,
                     [0x10, 0x10, 0x14],
+                    border_w,
                     paper,
                     bleed,
                 ),

@@ -97,6 +97,10 @@ class FakeLibraryBackend implements LibraryBackend {
   final Map<String, List<PageRefDto>> pagesByBook = {};
   final Map<String, List<String>> cellsByPage = {};
   final List<String> appliedTemplates = [];
+
+  // slice J: per-page setup state + applied calls
+  PageSetupDto pageSetupValue = const PageSetupDto(gutter: 20, borderWidth: 2);
+  final List<(String, String, double, double)> setupCalls = [];
   int nextSurface = 100;
   int savedSurfaces = 0;
 
@@ -224,6 +228,22 @@ class FakeLibraryBackend implements LibraryBackend {
     double y,
   ) async =>
       true;
+
+  @override
+  Future<PageSetupDto?> fetchPageSetup(String bookId, String pageId) async =>
+      pageSetupValue;
+
+  @override
+  Future<bool> applyPageSetup(
+    String bookId,
+    String pageId,
+    double gutter,
+    double borderWidth,
+  ) async {
+    setupCalls.add((bookId, pageId, gutter, borderWidth));
+    pageSetupValue = PageSetupDto(gutter: gutter, borderWidth: borderWidth);
+    return true;
+  }
 
   @override
   Future<int> pageOpen(String bookId, String pageId) async => nextSurface++;
@@ -717,6 +737,44 @@ void main() {
     await tester.tap(find.text('2 panels (stacked)'));
     await tester.pumpAndSettle();
     expect(lib.appliedTemplates, ['b1/p1/grid-2']);
+  });
+
+  testWidgets('page setup dialog adjusts gutter and border width',
+      (tester) async {
+    final lib = FakeLibraryBackend(isConfigured: true);
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Page setup'));
+    await tester.pumpAndSettle();
+    expect(find.text('Page setup'), findsOneWidget);
+    expect(find.text('Gutter: 20'), findsOneWidget);
+    expect(find.text('Border: 2.0'), findsOneWidget);
+    // drag the border slider (second one) right to raise the width
+    await tester.drag(find.byType(Slider).last, const Offset(60, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('Border: 2.0'), findsNothing);
+    await tester.tap(find.text('Apply'));
+    await tester.pumpAndSettle();
+    expect(lib.setupCalls, hasLength(1));
+    final call = lib.setupCalls.single;
+    expect(call.$1, 'b1');
+    expect(call.$2, 'p1');
+    expect(call.$3, 20, reason: 'gutter untouched');
+    expect(call.$4, greaterThan(2), reason: 'border slider moved right');
   });
 
   testWidgets('storage dialog configures a provider and syncs',

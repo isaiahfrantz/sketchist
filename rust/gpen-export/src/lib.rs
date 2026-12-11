@@ -411,6 +411,7 @@ fn stamp_polyline(
     pts: &[f64],
     rgb: [u8; 3],
     closed: bool,
+    half: i64,
 ) {
     let verts: Vec<(f64, f64)> = pts
         .as_chunks::<2>()
@@ -434,8 +435,8 @@ fn stamp_polyline(
             let t = i as f64 / steps as f64;
             let x = (a.0 + dx * t).round() as i64;
             let y = (a.1 + dy * t).round() as i64;
-            for ox in -1..=0 {
-                for oy in -1..=0 {
+            for ox in -half..half {
+                for oy in -half..half {
                     let px = x + ox;
                     let py = y + oy;
                     if px < 0 || py < 0 || px >= ow as i64 || py >= oh as i64 {
@@ -456,12 +457,14 @@ fn stamp_polyline(
 /// raster + cell-border polylines (flat [x,y,...] per closed stroke).
 /// Returns straight-alpha RGBA of `(w + 2b) x (h + 2b)`, `b = BLEED_PX` when
 /// `bleed`. This is the export compositor v1 (cell-canvas rasters come later).
+#[allow(clippy::too_many_arguments)]
 pub fn compose_composite(
     page: &[u8],
     w: u32,
     h: u32,
     polylines: &[Vec<f64>],
     border_rgb: [u8; 3],
+    border_w: f64,
     paper: bool,
     bleed: bool,
 ) -> Vec<u8> {
@@ -485,7 +488,8 @@ pub fn compose_composite(
         }
     }
     for pl in polylines {
-        stamp_polyline(&mut out, ow, oh, pl, border_rgb, true);
+        let half = ((border_w / 2.0).ceil().max(1.0)) as i64;
+        stamp_polyline(&mut out, ow, oh, pl, border_rgb, true, half);
     }
     out
 }
@@ -499,7 +503,7 @@ mod composite_tests {
         let w = 64u32;
         let h = 32u32;
         let page = vec![0u8; (w * h * 4) as usize]; // fully transparent raster
-        let out = compose_composite(&page, w, h, &[], [0, 0, 0], true, true);
+        let out = compose_composite(&page, w, h, &[], [0, 0, 0], 2.0, true, true);
         assert_eq!(out.len() as u32, (w + 2 * BLEED_PX) * (h + 2 * BLEED_PX) * 4);
         // margin pixel is paper, opaque
         assert_eq!(&out[0..4], &[PAPER_RGB[0], PAPER_RGB[1], PAPER_RGB[2], 255]);
@@ -510,7 +514,7 @@ mod composite_tests {
         let w = 8u32;
         let h = 8u32;
         let page = vec![0u8; (w * h * 4) as usize];
-        let out = compose_composite(&page, w, h, &[], [0, 0, 0], false, false);
+        let out = compose_composite(&page, w, h, &[], [0, 0, 0], 2.0, false, false);
         assert_eq!(out.len(), (w * h * 4) as usize);
         assert!(out.as_chunks::<4>().0.iter().all(|p| p[3] == 0), "clear stays clear");
     }
@@ -525,7 +529,7 @@ mod composite_tests {
         page[s] = 255;
         page[s + 3] = 255;
         let border = vec![0.0, 0.0, 15.0, 0.0, 15.0, 15.0, 0.0, 15.0];
-        let out = compose_composite(&page, w, h, &[border], [16, 16, 20], false, false);
+        let out = compose_composite(&page, w, h, &[border], [16, 16, 20], 2.0, false, false);
         let at = |x: u32, y: u32| {
             let d = ((y * w + x) * 4) as usize;
             (out[d], out[d + 1], out[d + 2], out[d + 3])

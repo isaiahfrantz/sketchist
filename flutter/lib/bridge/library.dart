@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `cell`, `config_dir`, `config_path`, `configured_root`, `default_root`, `is_dangerous_root`, `library`, `next_cell_index`, `purge_doc_tree`, `read_settings`, `settings_path`, `to_dto`, `with_local_store`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `StoreCell`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `eq`, `eq`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`
 
 /// All persisted app settings as a flat string map (slice H: shortcut
 /// overrides live under one namespaced key).
@@ -78,6 +78,24 @@ Future<List<String>> libraryCells({
 }) => RustLib.instance.api.crateLibraryLibraryCells(
   bookId: bookId,
   pageId: pageId,
+);
+
+Future<PageSetupDto?> pageSetup({
+  required String bookId,
+  required String pageId,
+}) =>
+    RustLib.instance.api.crateLibraryPageSetup(bookId: bookId, pageId: pageId);
+
+Future<bool> pageSetSetup({
+  required String bookId,
+  required String pageId,
+  required double gutter,
+  required double borderWidth,
+}) => RustLib.instance.api.crateLibraryPageSetSetup(
+  bookId: bookId,
+  pageId: pageId,
+  gutter: gutter,
+  borderWidth: borderWidth,
 );
 
 /// Place a default rectangular cell on a page; returns its id.
@@ -164,4 +182,23 @@ class PageRefDto {
           runtimeType == other.runtimeType &&
           id == other.id &&
           docId == other.docId;
+}
+
+/// Per-page layout setup (slice J): gutter between cells + border thickness.
+class PageSetupDto {
+  final double gutter;
+  final double borderWidth;
+
+  const PageSetupDto({required this.gutter, required this.borderWidth});
+
+  @override
+  int get hashCode => gutter.hashCode ^ borderWidth.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PageSetupDto &&
+          runtimeType == other.runtimeType &&
+          gutter == other.gutter &&
+          borderWidth == other.borderWidth;
 }

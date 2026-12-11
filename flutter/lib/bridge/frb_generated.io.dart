@@ -72,6 +72,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PageRefDto dco_decode_box_autoadd_page_ref_dto(dynamic raw);
 
   @protected
+  PageSetupDto dco_decode_box_autoadd_page_setup_dto(dynamic raw);
+
+  @protected
   RepeatSpecDto dco_decode_box_autoadd_repeat_spec_dto(dynamic raw);
 
   @protected
@@ -201,6 +204,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PageRefDto? dco_decode_opt_box_autoadd_page_ref_dto(dynamic raw);
 
   @protected
+  PageSetupDto? dco_decode_opt_box_autoadd_page_setup_dto(dynamic raw);
+
+  @protected
   SelEditDto? dco_decode_opt_box_autoadd_sel_edit_dto(dynamic raw);
 
   @protected
@@ -223,6 +229,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PageRefDto dco_decode_page_ref_dto(dynamic raw);
+
+  @protected
+  PageSetupDto dco_decode_page_setup_dto(dynamic raw);
 
   @protected
   Point dco_decode_point(dynamic raw);
@@ -332,6 +341,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PageRefDto sse_decode_box_autoadd_page_ref_dto(SseDeserializer deserializer);
+
+  @protected
+  PageSetupDto sse_decode_box_autoadd_page_setup_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   RepeatSpecDto sse_decode_box_autoadd_repeat_spec_dto(
@@ -479,6 +493,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  PageSetupDto? sse_decode_opt_box_autoadd_page_setup_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SelEditDto? sse_decode_opt_box_autoadd_sel_edit_dto(
     SseDeserializer deserializer,
   );
@@ -507,6 +526,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PageRefDto sse_decode_page_ref_dto(SseDeserializer deserializer);
+
+  @protected
+  PageSetupDto sse_decode_page_setup_dto(SseDeserializer deserializer);
 
   @protected
   Point sse_decode_point(SseDeserializer deserializer);
@@ -627,6 +649,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_page_ref_dto(
     PageRefDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_page_setup_dto(
+    PageSetupDto self,
     SseSerializer serializer,
   );
 
@@ -820,6 +848,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_page_setup_dto(
+    PageSetupDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_sel_edit_dto(
     SelEditDto? self,
     SseSerializer serializer,
@@ -854,6 +888,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_page_ref_dto(PageRefDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_page_setup_dto(PageSetupDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_point(Point self, SseSerializer serializer);

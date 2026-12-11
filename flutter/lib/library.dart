@@ -38,6 +38,13 @@ abstract class LibraryBackend {
   /// Drag-edit: move one vertex of a cell shape (clamped to the page by core).
   Future<bool> moveVertex(String bookId, String pageId, String cellId, int index, double x, double y);
 
+  /// Per-page layout setup (gutter + border thickness, slice J). Named
+  /// fetch/apply to avoid colliding with the generated bridge functions.
+  Future<PageSetupDto?> fetchPageSetup(String bookId, String pageId);
+
+  Future<bool> applyPageSetup(
+      String bookId, String pageId, double gutter, double borderWidth);
+
   /// Open a page's raster doc into a surface; persist it back.
   Future<int> pageOpen(String bookId, String pageId);
   Future<bool> pageSave(int surface, String bookId, String pageId);
@@ -131,6 +138,24 @@ class FfiLibraryBackend implements LibraryBackend {
   ) =>
       cellsMoveVertex(
           bookId: bookId, pageId: pageId, cellId: cellId, index: index, x: x, y: y);
+
+  @override
+  Future<PageSetupDto?> fetchPageSetup(String bookId, String pageId) =>
+      pageSetup(bookId: bookId, pageId: pageId);
+
+  @override
+  Future<bool> applyPageSetup(
+    String bookId,
+    String pageId,
+    double gutter,
+    double borderWidth,
+  ) =>
+      pageSetSetup(
+        bookId: bookId,
+        pageId: pageId,
+        gutter: gutter,
+        borderWidth: borderWidth,
+      );
 
   @override
   Future<int> pageOpen(String bookId, String pageId) =>

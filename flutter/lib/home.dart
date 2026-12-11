@@ -490,6 +490,10 @@ class _PageEditorState extends State<PageEditor> {
   // Slice H: configurable keyboard shortcuts + the focus that receives keys.
   final FocusNode _keyFocus = FocusNode(debugLabel: 'editor');
   Map<String, ShortcutBinding> _shortcuts = defaultShortcuts();
+
+  // Slice J: per-page layout setup (gutter + border thickness).
+  double _setupGutter = 20;
+  double _borderWidth = 2;
   Color _color = const Color(0xFF101014);
   double _size = 8;
   PointerDeviceKind? _kind;
@@ -868,6 +872,25 @@ class _PageEditorState extends State<PageEditor> {
     }
   }
 
+  /// Slice J: per-page gutter + border thickness dialog.
+  Future<void> _openPageSetup() async {
+    final pid = _pageId;
+    if (pid == null) return;
+    final res = await showDialog<(double, double)>(
+      context: context,
+      builder: (context) =>
+          _PageSetupDialog(gutter: _setupGutter, border: _borderWidth),
+    );
+    if (res == null) return;
+    await widget.library
+        .applyPageSetup(widget.book.id, pid, res.$1, res.$2);
+    setState(() {
+      _setupGutter = res.$1;
+      _borderWidth = res.$2;
+    });
+    await _refreshCells();
+  }
+
   Future<void> _openHelp() async {
     await showDialog<void>(
       context: context,
@@ -921,6 +944,12 @@ class _PageEditorState extends State<PageEditor> {
     );
     _surface = surface;
     _pageId = id;
+    // slice J: page setup (gutter + border thickness) precedes border render
+    final st = await widget.library.fetchPageSetup(widget.book.id, id);
+    if (st != null) {
+      _setupGutter = st.gutter;
+      _borderWidth = st.borderWidth;
+    }
     final cellJson = await widget.library.cells(widget.book.id, id);
     final borders = await _bordersFor(cellJson);
     if (!mounted) return;
@@ -971,8 +1000,10 @@ class _PageEditorState extends State<PageEditor> {
         if (pts.length < 2) continue;
         final lines = await cellBorderPolylines(
           shape: CellShapeDto(kind: kind, points: pts),
-          border: const CellBorderDto(
-              style: BorderStyleDto.solid, width: 2, texture: false),
+          border: CellBorderDto(
+              style: BorderStyleDto.solid,
+              width: _borderWidth,
+              texture: false),
           seed: 7,
         );
         for (final flat in lines) {
@@ -1112,7 +1143,8 @@ class _PageEditorState extends State<PageEditor> {
     if (pid == null) return;
     final res = await showDialog<(int, int, double)>(
       context: context,
-      builder: (context) => const _GridDialog(),
+      builder: (context) =>
+          _GridDialog(initialGutter: _setupGutter),
     );
     if (res == null) return;
     await widget.library.addGrid(widget.book.id, pid, res.$1, res.$2, res.$3);
@@ -1603,6 +1635,11 @@ class _PageEditorState extends State<PageEditor> {
               onPressed: _openHelp,
               icon: const Icon(Icons.help_outline),
             ),
+            IconButton(
+              tooltip: 'Page setup',
+              onPressed: _pageId == null ? null : _openPageSetup,
+              icon: const Icon(Icons.tune),
+            ),
             // Tool palette (UX-R3-03): paintable CORE_PACK tools; the active
             // one seeds the size slider, inverted stylus still forces eraser.
             for (final t in _tools)
@@ -1984,10 +2021,85 @@ class _AntsHostPainter extends CustomPainter {
   bool shouldRepaint(_AntsHostPainter old) => old.ants != ants;
 }
 
+/// Slice J: per-page gutter + border thickness dialog.
+class _PageSetupDialog extends StatefulWidget {
+  const _PageSetupDialog({required this.gutter, required this.border});
+
+  final double gutter;
+  final double border;
+
+  @override
+  State<_PageSetupDialog> createState() => _PageSetupDialogState();
+}
+
+class _PageSetupDialogState extends State<_PageSetupDialog> {
+  late double _gutter = widget.gutter.clamp(0, 80);
+  late double _border = widget.border.clamp(0, 12);
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Page setup'),
+      content: SizedBox(
+        width: 340,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                SizedBox(width: 110, child: Text('Gutter: ${_gutter.round()}')),
+                Expanded(
+                  child: Slider(
+                    min: 0,
+                    max: 80,
+                    value: _gutter,
+                    divisions: 80,
+                    label: '${_gutter.round()}',
+                    onChanged: (v) => setState(() => _gutter = v),
+                  ),
+                ),
+              ],
+            ),
+            Row(
+              children: [
+                SizedBox(
+                    width: 110, child: Text('Border: ${_border.toStringAsFixed(1)}')),
+                Expanded(
+                  child: Slider(
+                    min: 0,
+                    max: 12,
+                    value: _border,
+                    divisions: 24,
+                    label: _border.toStringAsFixed(1),
+                    onChanged: (v) => setState(() => _border = v),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, (_gutter, _border)),
+          child: const Text('Apply'),
+        ),
+      ],
+    );
+  }
+}
+
 /// Custom panel grid builder: rows/cols + one consistent gutter; the core
 /// endpoint enforces the safe content box and uniform cell sizes.
 class _GridDialog extends StatefulWidget {
-  const _GridDialog();
+  const _GridDialog({this.initialGutter = 20});
+
+  /// Seeded from the page setup gutter (slice J).
+  final double initialGutter;
 
   @override
   State<_GridDialog> createState() => _GridDialogState();
@@ -1996,7 +2108,13 @@ class _GridDialog extends StatefulWidget {
 class _GridDialogState extends State<_GridDialog> {
   double _rows = 3;
   double _cols = 2;
-  double _gutter = 20;
+  late double _gutter;
+
+  @override
+  void initState() {
+    super.initState();
+    _gutter = widget.initialGutter.clamp(0, 60);
+  }
 
   @override
   Widget build(BuildContext context) {

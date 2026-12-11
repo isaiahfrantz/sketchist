@@ -307,6 +307,10 @@ pub fn library_add_page(book_id: String) -> Option<PageRefDto> {
                 background: PageBackground::Blank,
                 cells: Vec::new(),
                 objects: Vec::new(),
+                setup: gpen_storage::PageSetup {
+                    gutter: 20.0,
+                    border_width: 2.0,
+                },
             },
         );
         l.save_book(&mut file).ok()?;
@@ -387,6 +391,52 @@ pub fn library_cells(book_id: String, page_id: String) -> Vec<String> {
             .map(|p| p.cells.iter().map(|c| c.to_string()).collect())
             .unwrap_or_default()
     })
+}
+
+/// Per-page layout setup (slice J): gutter between cells + border thickness.
+#[frb]
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageSetupDto {
+    pub gutter: f64,
+    pub border_width: f64,
+}
+
+#[frb]
+pub fn page_setup(book_id: String, page_id: String) -> Option<PageSetupDto> {
+    if !gpen_storage::valid_id(&book_id) || !gpen_storage::valid_id(&page_id) {
+        return None;
+    }
+    library(|l| {
+        let file = l.load_book(&book_id)?;
+        let page = file.pages.get(&page_id)?;
+        Some(PageSetupDto {
+            gutter: page.setup.gutter,
+            border_width: page.setup.border_width,
+        })
+    })
+}
+
+#[frb]
+pub fn page_set_setup(
+    book_id: String,
+    page_id: String,
+    gutter: f64,
+    border_width: f64,
+) -> bool {
+    if !gpen_storage::valid_id(&book_id) || !gpen_storage::valid_id(&page_id) {
+        return false;
+    }
+    library(|l| {
+        let mut file = l.load_book(&book_id)?;
+        let page = file.pages.get_mut(&page_id)?;
+        page.setup = gpen_storage::PageSetup {
+            gutter: gutter.clamp(0.0, 200.0),
+            border_width: border_width.clamp(0.0, 24.0),
+        };
+        l.save_book(&mut file).ok()?;
+        Some(true)
+    })
+    .unwrap_or(false)
 }
 
 /// Next free cell index: max(count, highest numeric suffix). Ids must stay
@@ -535,6 +585,34 @@ mod tests {
         assert!(app_settings_write("sc.redo".to_string(), "KeyY".to_string()));
         assert_eq!(app_settings_all().len(), 2);
         let _ = std::fs::remove_dir_all(&conf);
+    }
+
+    #[test]
+    fn page_setup_round_trip_with_defaults_and_clamps() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let conf = std::env::temp_dir().join(format!(
+            "gpen-setup-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let root = std::env::temp_dir().join(format!("gpen-setup-root-{}", std::process::id()));
+        set_config_dir_for_test(conf.clone());
+        assert!(library_configure_storage(root.to_string_lossy().into_owned()));
+        let book = library_create_book("Setup".to_string()).unwrap();
+        let page = library_add_page(book.id.clone()).unwrap();
+        let d = page_setup(book.id.clone(), page.id.clone()).unwrap();
+        assert_eq!((d.gutter, d.border_width), (20.0, 2.0), "defaults");
+        assert!(page_set_setup(book.id.clone(), page.id.clone(), 30.0, 4.0));
+        let d = page_setup(book.id.clone(), page.id.clone()).unwrap();
+        assert_eq!((d.gutter, d.border_width), (30.0, 4.0));
+        // out-of-range values clamp instead of corrupting layout
+        assert!(page_set_setup(book.id.clone(), page.id.clone(), 999.0, -5.0));
+        let d = page_setup(book.id.clone(), page.id.clone()).unwrap();
+        assert_eq!((d.gutter, d.border_width), (200.0, 0.0));
+        let _ = std::fs::remove_dir_all(&conf);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
