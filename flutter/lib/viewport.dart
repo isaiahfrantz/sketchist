@@ -138,8 +138,16 @@ class CanvasViewport extends ChangeNotifier {
   /// Fit a [w]x[h] page to the viewport WIDTH, top-aligned with [margin]
   /// (DESIGN §6.29 default open view; UX-04.2). Tiny constraints clamp
   /// instead of producing negative scales (UX-04.1). [h]/[vh] are accepted
-  /// for API stability; width-bound is the contract.
-  void fit(double w, double h, double vw, double vh, {double margin = 20}) {
+  /// for API stability; width-bound is the contract. Pass [notify] = false
+  /// when calling from a LayoutBuilder during build, then notify post-frame.
+  void fit(
+    double w,
+    double h,
+    double vw,
+    double vh, {
+    double margin = 20,
+    bool notify = true,
+  }) {
     rotation = 0;
     boundW = vw;
     boundH = vh;
@@ -150,6 +158,9 @@ class CanvasViewport extends ChangeNotifier {
     offsetX = (vw - w * scale) / 2;
     offsetY = margin;
     _clampOffsets();
-    notifyListeners();
+    if (notify) notifyListeners();
   }
+
+  /// Trigger listeners (used post-frame after a silent build-time [fit]).
+  void notify() => notifyListeners();
 }

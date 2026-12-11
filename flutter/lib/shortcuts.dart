@@ -56,6 +56,12 @@ final List<ShortcutDef> kShortcuts = <ShortcutDef>[
       ShortcutBinding(LogicalKeyboardKey.keyV.keyId, 'V', false, false)),
   ShortcutDef('rotate', 'Rotate 90',
       ShortcutBinding(LogicalKeyboardKey.keyR.keyId, 'R', false, false)),
+  ShortcutDef('zoomIn', 'Zoom in',
+      ShortcutBinding(LogicalKeyboardKey.equal.keyId, '=', true, false)),
+  ShortcutDef('zoomOut', 'Zoom out',
+      ShortcutBinding(LogicalKeyboardKey.minus.keyId, '-', true, false)),
+  ShortcutDef('zoomReset', 'Fit page width',
+      ShortcutBinding(LogicalKeyboardKey.digit0.keyId, '0', true, false)),
   ShortcutDef('help', 'Shortcuts & settings',
       ShortcutBinding(LogicalKeyboardKey.slash.keyId, '?', false, true)),
 ];

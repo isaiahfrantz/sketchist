@@ -3,6 +3,9 @@ import 'dart:typed_data';
 import 'package:flutter/gestures.dart'
     show
         PointerDeviceKind,
+        PointerPanZoomEndEvent,
+        PointerPanZoomStartEvent,
+        PointerPanZoomUpdateEvent,
         PointerScrollEvent,
         PointerScaleEvent,
         kMiddleMouseButton;
@@ -928,6 +931,152 @@ void main() {
     expect(vp.offsetY + 2200 * vp.scale,
         greaterThanOrEqualTo(CanvasViewport.keepVisible - 0.01),
         reason: 'the page cannot leave the pane upwards either');
+  });
+
+  testWidgets(
+      'canvas pane is wrapped in ClipRect so zoomed page cannot paint over bars',
+      (tester) async {
+    final vp = CanvasViewport();
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: FakeLibraryBackend(isConfigured: true),
+          viewport: vp,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final clipFinder = find.ancestor(
+      of: find.byType(RasterPane),
+      matching: find.byType(ClipRect),
+    );
+    expect(clipFinder, findsWidgets,
+        reason: 'CustomPaint does not clip; canvas pane needs ClipRect');
+    final clipRect = tester.getRect(clipFinder.first);
+    final canvasRect = tester.getRect(find.byType(RasterPane));
+    expect(clipRect, equals(canvasRect),
+        reason: 'ClipRect must tightly bound the canvas pane');
+    // Toolbar sits above the clip rect; page list sits to its left.
+    final zoomInRect = tester.getRect(find.byTooltip('Zoom in (Ctrl+=)'));
+    expect(zoomInRect.bottom, lessThanOrEqualTo(clipRect.top + 0.1));
+  });
+
+  testWidgets('native trackpad PanZoom pinch zooms even after a mouse click',
+      (tester) async {
+    // Regression: on desktop (Linux/macOS/Windows), trackpad pinch delivers
+    // PointerPanZoom* without firing onPointerDown. A prior mouse click left
+    // _kind == mouse and caused GestureDetector.onScaleUpdate to drop pinch.
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final vp = CanvasViewport();
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: FakeLibraryBackend(isConfigured: true),
+          viewport: vp,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final canvas = tester.getRect(find.byType(RasterPane));
+    // Simulate a normal mouse click/stroke first so _kind becomes mouse.
+    final click = await tester.startGesture(
+      canvas.center,
+      kind: PointerDeviceKind.mouse,
+    );
+    await click.up();
+    await tester.pump();
+    final s0 = vp.scale;
+    // Now perform a native desktop trackpad two-finger pinch-out (1.5x).
+    await tester.sendEventToBinding(PointerPanZoomStartEvent(
+      device: 7,
+      position: canvas.center,
+    ));
+    await tester.sendEventToBinding(PointerPanZoomUpdateEvent(
+      device: 7,
+      position: canvas.center,
+      pan: const Offset(20, -10),
+      panDelta: const Offset(20, -10),
+      scale: 1.5,
+      rotation: 0.0,
+    ));
+    await tester.sendEventToBinding(PointerPanZoomEndEvent(
+      device: 7,
+      position: canvas.center,
+    ));
+    await tester.pump();
+    // Exact ~1.5x (neither dropped to 1.0x nor double-applied to 2.25x).
+    expect(vp.scale / s0, closeTo(1.5, 0.02),
+        reason: 'trackpad PanZoom pinch must zoom once without double-apply');
+  });
+
+  testWidgets('toolbar zoom controls and Ctrl+=/Ctrl+-/Ctrl+0 zoom and fit',
+      (tester) async {
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final vp = CanvasViewport();
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: FakeLibraryBackend(isConfigured: true),
+          viewport: vp,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final fitScale = vp.scale;
+    // Toolbar Zoom in button
+    await tester.tap(find.byTooltip('Zoom in (Ctrl+=)'));
+    await tester.pump();
+    expect(vp.scale, closeTo(fitScale * 1.25, 0.01));
+    // Toolbar Fit button (percentage chip) resets to fit-width
+    await tester.tap(find.byTooltip('Fit page width (Ctrl+0)'));
+    await tester.pump();
+    expect(vp.scale, closeTo(fitScale, 0.01));
+    // Keyboard Ctrl+= zooms in, Ctrl+- zooms out, Ctrl+0 resets
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.equal);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.equal);
+    await tester.pump();
+    expect(vp.scale, greaterThan(fitScale));
+    final zoomedIn = vp.scale;
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.minus);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.minus);
+    await tester.pump();
+    expect(vp.scale, lessThan(zoomedIn));
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.digit0);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.digit0);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    expect(vp.scale, closeTo(fitScale, 0.01));
   });
 
   testWidgets('shape select drag builds a mask and the bar copies it',

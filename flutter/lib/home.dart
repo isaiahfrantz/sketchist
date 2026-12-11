@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart'
     show
@@ -9,7 +10,7 @@ import 'package:flutter/gestures.dart'
         kMiddleMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'
-    show HardwareKeyboard, KeyEvent, KeyDownEvent;
+    show HardwareKeyboard, KeyEvent, KeyDownEvent, LogicalKeyboardKey;
 
 import 'bridge/cells.dart';
 import 'bridge/library.dart';
@@ -517,6 +518,10 @@ class _PageEditorState extends State<PageEditor> {
   double _lastVh = -1;
   double _lastScale = 1;
   double _lastRot = 0;
+  // native desktop trackpad pan/zoom state (PointerPanZoomStart/Update/End)
+  bool _trackpadPanZoom = false;
+  double _lastTrackpadScale = 1;
+  double _lastTrackpadRot = 0;
   // middle-button drag pans the page (desktop parity with the old web app)
   bool _panDrag = false;
   Offset? _panLast;
@@ -842,14 +847,47 @@ class _PageEditorState extends State<PageEditor> {
     final hw = HardwareKeyboard.instance;
     final ctrl = hw.isControlPressed || hw.isMetaPressed;
     final shift = hw.isShiftPressed;
+    final key = event.logicalKey;
+    // Handle common keyboard aliases for Ctrl++ / numpad zoom chords even when
+    // Shift is held to type '+' on US layouts.
+    if (ctrl) {
+      if (key == LogicalKeyboardKey.add ||
+          key == LogicalKeyboardKey.numpadAdd ||
+          (shift && key == LogicalKeyboardKey.equal)) {
+        _runAction('zoomIn');
+        return;
+      }
+      if (key == LogicalKeyboardKey.numpadSubtract) {
+        _runAction('zoomOut');
+        return;
+      }
+      if (key == LogicalKeyboardKey.numpad0) {
+        _runAction('zoomReset');
+        return;
+      }
+    }
     for (final e in _shortcuts.entries) {
       final b = e.value;
-      if (b.keyId == event.logicalKey.keyId &&
+      if (b.keyId == key.keyId &&
           b.ctrl == ctrl &&
           b.shift == shift) {
         _runAction(e.key);
         return;
       }
+    }
+  }
+
+  void _zoomStep(double factor) {
+    final cx = _lastVw > 0 ? _lastVw / 2 : 400.0;
+    final cy = _lastVh > 0 ? _lastVh / 2 : 300.0;
+    _userTransformed = true;
+    vp.zoomAt(factor, cx, cy);
+  }
+
+  void _fitPage() {
+    if (_lastVw > 0 && _lastVh > 0) {
+      _userTransformed = false;
+      vp.fit(pageW, pageH, _lastVw, _lastVh);
     }
   }
 
@@ -891,6 +929,12 @@ class _PageEditorState extends State<PageEditor> {
         _selFlip(false);
       case 'rotate':
         _selRotate();
+      case 'zoomIn':
+        _zoomStep(1.25);
+      case 'zoomOut':
+        _zoomStep(1 / 1.25);
+      case 'zoomReset':
+        _fitPage();
       case 'help':
         _openHelp();
     }
@@ -1330,15 +1374,19 @@ class _PageEditorState extends State<PageEditor> {
                       if (!_fitted ||
                           (!_userTransformed &&
                               (vw != _lastVw || vh != _lastVh))) {
-                        vp.fit(pageW, pageH, vw, vh);
+                        vp.fit(pageW, pageH, vw, vh, notify: false);
                         _fitted = true;
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (mounted) vp.notify();
+                        });
                       }
                       _lastVw = vw;
                       _lastVh = vh;
                     }
-                    return Stack(
-                      fit: StackFit.expand,
-                      children: [
+                    return ClipRect(
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
                         // UX-R3-01: comic-paper sheet under the raster so
                         // dark ink stays visible; repaints on vp transforms.
                         CustomPaint(
@@ -1477,37 +1525,81 @@ class _PageEditorState extends State<PageEditor> {
                               }
                             }
                           },
+                          onPointerPanZoomStart: (e) {
+                            // Native desktop (Linux/macOS/Windows) trackpads
+                            // deliver two-finger pan/pinch via PanZoom events
+                            // without firing onPointerDown — handle them here
+                            // so a prior mouse click never leaves _kind stuck
+                            // on mouse and drops trackpad pinch zoom.
+                            _kind = e.kind;
+                            _trackpadPanZoom = true;
+                            _lastTrackpadScale = 1.0;
+                            _lastTrackpadRot = 0.0;
+                          },
+                          onPointerPanZoomUpdate: (e) {
+                            _userTransformed = true;
+                            if (e.panDelta != Offset.zero) {
+                              vp.panBy(e.panDelta.dx, e.panDelta.dy);
+                            }
+                            if (e.scale.isFinite &&
+                                e.scale > 0 &&
+                                _lastTrackpadScale > 0 &&
+                                e.scale != _lastTrackpadScale) {
+                              vp.zoomAt(
+                                e.scale / _lastTrackpadScale,
+                                e.localPosition.dx,
+                                e.localPosition.dy,
+                              );
+                            }
+                            if (e.rotation.isFinite &&
+                                e.rotation != _lastTrackpadRot) {
+                              vp.rotateAt(
+                                e.rotation - _lastTrackpadRot,
+                                e.localPosition.dx,
+                                e.localPosition.dy,
+                              );
+                            }
+                            _lastTrackpadScale =
+                                e.scale.isFinite && e.scale > 0 ? e.scale : 1.0;
+                            _lastTrackpadRot =
+                                e.rotation.isFinite ? e.rotation : 0.0;
+                          },
+                          onPointerPanZoomEnd: (_) {
+                            _trackpadPanZoom = false;
+                            _lastTrackpadScale = 1.0;
+                            _lastTrackpadRot = 0.0;
+                          },
                           onPointerSignal: (e) {
                             _userTransformed = true;
                             if (e is PointerScaleEvent) {
-                              // User report: ctrl+two-finger didn't zoom —
-                              // the web engine converts trackpad pinch and
-                              // ctrl+wheel into a SCALE signal (browsers
-                              // synthesise ctrl+wheel for pinch), which is
-                              // not a PointerScrollEvent. InteractiveViewer
-                              // convention: `scale` is the per-event
-                              // multiplicative factor.
-                              vp.zoomAt(
+                              // Web engine converts trackpad pinch and
+                              // ctrl+wheel into a SCALE signal; InteractiveViewer
+                              // convention: `scale` is the per-event factor.
+                              if (e.scale.isFinite && e.scale > 0) {
+                                vp.zoomAt(
                                   e.scale,
                                   e.localPosition.dx,
                                   e.localPosition.dy,
-                              );
+                                );
+                              }
                               return;
                             }
                             if (e is! PointerScrollEvent) return;
                             // Browser convention: a plain wheel / two-finger
                             // trackpad scroll PANS the page; Ctrl/Cmd+wheel
-                            // zooms at the cursor. (Supersedes UX-R3-02's
-                            // wheel-zooms-everything decision.)
+                            // zooms smoothly at the cursor.
                             final hw = HardwareKeyboard.instance;
                             if (hw.isControlPressed || hw.isMetaPressed) {
-                              final factor =
-                                  e.scrollDelta.dy > 0 ? 0.9 : 1.1;
-                              vp.zoomAt(
+                              if (e.scrollDelta.dy != 0) {
+                                final factor = math
+                                    .exp(-e.scrollDelta.dy * 0.002)
+                                    .clamp(0.5, 2.0);
+                                vp.zoomAt(
                                   factor,
                                   e.localPosition.dx,
                                   e.localPosition.dy,
-                              );
+                                );
+                              }
                             } else {
                               vp.panBy(-e.scrollDelta.dx, -e.scrollDelta.dy);
                             }
@@ -1518,6 +1610,13 @@ class _PageEditorState extends State<PageEditor> {
                               _lastRot = 0;
                             },
                             onScaleUpdate: (s) {
+                              // Trackpad pan/pinch is already applied by
+                              // Listener.onPointerPanZoomUpdate; avoid double
+                              // scaling/panning.
+                              if (_trackpadPanZoom ||
+                                  _kind == PointerDeviceKind.trackpad) {
+                                return;
+                              }
                               if (_polyMode || _mode == 'select') {
                                 return; // taps/drag place corners + shapes
                               }
@@ -1526,11 +1625,15 @@ class _PageEditorState extends State<PageEditor> {
                               _userTransformed = true;
                               vp.panBy(
                                   s.focalPointDelta.dx, s.focalPointDelta.dy);
-                              vp.zoomAt(s.scale / _lastScale,
-                                  s.localFocalPoint.dx, s.localFocalPoint.dy);
-                              vp.rotateAt(s.rotation - _lastRot,
-                                  s.localFocalPoint.dx, s.localFocalPoint.dy);
-                              _lastScale = s.scale;
+                              if (_lastScale > 0 && s.scale != _lastScale) {
+                                vp.zoomAt(s.scale / _lastScale,
+                                    s.localFocalPoint.dx, s.localFocalPoint.dy);
+                              }
+                              if (s.rotation != _lastRot) {
+                                vp.rotateAt(s.rotation - _lastRot,
+                                    s.localFocalPoint.dx, s.localFocalPoint.dy);
+                              }
+                              _lastScale = s.scale > 0 ? s.scale : 1;
                               _lastRot = s.rotation;
                             },
                             child: RepaintBoundary(
@@ -1666,6 +1769,7 @@ class _PageEditorState extends State<PageEditor> {
                             ),
                           ),
                       ],
+                      ),
                     );
                   },
                 ),
@@ -1707,6 +1811,30 @@ class _PageEditorState extends State<PageEditor> {
               tooltip: 'Page setup',
               onPressed: _pageId == null ? null : _openPageSetup,
               icon: const Icon(Icons.tune),
+            ),
+            IconButton(
+              tooltip: 'Zoom out (Ctrl+-)',
+              onPressed: () => _zoomStep(1 / 1.25),
+              icon: const Icon(Icons.zoom_out),
+            ),
+            ListenableBuilder(
+              listenable: vp,
+              builder: (context, _) => Tooltip(
+                message: 'Fit page width (Ctrl+0)',
+                child: TextButton(
+                  onPressed: _fitPage,
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(52, 44),
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                  ),
+                  child: Text('${(vp.scale * 100).round()}%'),
+                ),
+              ),
+            ),
+            IconButton(
+              tooltip: 'Zoom in (Ctrl+=)',
+              onPressed: () => _zoomStep(1.25),
+              icon: const Icon(Icons.zoom_in),
             ),
             // Tool palette (UX-R3-03): paintable CORE_PACK tools; the active
             // one seeds the size slider, inverted stylus still forces eraser.
@@ -2011,6 +2139,7 @@ class _CellOverlayPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final s = vp.scale == 0 ? 1.0 : vp.scale;
     canvas.save();
+    canvas.clipRect(Offset.zero & size);
     canvas.translate(vp.offsetX, vp.offsetY);
     if (vp.rotation != 0) canvas.rotate(vp.rotation);
     canvas.scale(s);
@@ -2083,6 +2212,7 @@ class _AntsHostPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     canvas.save();
+    canvas.clipRect(Offset.zero & size);
     canvas.translate(vp.offsetX, vp.offsetY);
     if (vp.rotation != 0) canvas.rotate(vp.rotation);
     canvas.scale(vp.scale);
@@ -2821,6 +2951,7 @@ class _PaperPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     canvas.save();
+    canvas.clipRect(Offset.zero & size);
     canvas.translate(vp.offsetX, vp.offsetY);
     if (vp.rotation != 0) canvas.rotate(vp.rotation);
     canvas.scale(vp.scale);

@@ -57,6 +57,7 @@ class RasterPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     canvas.save();
+    canvas.clipRect(Offset.zero & size);
     final vp = viewport;
     if (vp != null) {
       canvas.translate(vp.offsetX, vp.offsetY);
