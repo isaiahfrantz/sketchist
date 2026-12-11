@@ -2646,18 +2646,23 @@ class _PageEditorState extends State<PageEditor> {
                   onTap: _fitPage,
                   onLongPress: _showZoomMenu,
                   onSecondaryTap: _showZoomMenu,
-                  child: Container(
+                  child: ConstrainedBox(
                     constraints: const BoxConstraints(
-                      minWidth: 52,
+                      minWidth: 48,
                       minHeight: 44,
                     ),
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    alignment: Alignment.center,
-                    child: Text(
-                      '${(vp.scale * 100).round()}%',
-                      style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                            color: Theme.of(context).colorScheme.primary,
-                          ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      child: Center(
+                        widthFactor: 1,
+                        heightFactor: 1,
+                        child: Text(
+                          '${(vp.scale * 100).round()}%',
+                          style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                                color: Theme.of(context).colorScheme.primary,
+                              ),
+                        ),
+                      ),
                     ),
                   ),
                 ),

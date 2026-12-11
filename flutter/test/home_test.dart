@@ -1135,6 +1135,8 @@ void main() {
     // and long-press opens a connected popout with Fit width / Fit height.
     final zoomPctFinder =
         find.byTooltip('Fit page width (Ctrl+0) — long-press for fit options');
+    expect(tester.getRect(zoomPctFinder).width, lessThan(90),
+        reason: 'zoom percent button must stay compact inside Wrap toolbar');
     await tester.tap(zoomPctFinder);
     await tester.pump();
     expect(vp.scale, closeTo(fitScale, 0.01));
