@@ -7,8 +7,8 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_config`, `apply_step`, `dirty_from_images`, `dirty_from`, `drain_dirty`, `forget_history`, `lock`, `registry`, `spec_for`, `stabilize_with`, `stroke_history`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Session`, `StrokeHistory`
+// These functions are ignored because they are not marked as `pub`: `apply_config`, `apply_step`, `build_fill_region`, `contains`, `dirty_from_images`, `dirty_from`, `drain_dirty`, `forget_history`, `lock`, `registry`, `spec_for`, `stabilize_with`, `stroke_history`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `FillRegion`, `Session`, `StrokeHistory`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Open a stroke session ONTO an existing surface. Returns the session handle
@@ -122,6 +122,12 @@ class DirtyTile {
 /// Flood-fill a region of a surface with a flat colour (review
 /// BUG-RUST-02.1: `core.fill` was a silent no-op over FFI because stamp_dab
 /// exits early at radius 0). Returns the tiles that changed.
+///
+/// User report (post slice J): with `book`/`page` set the fill is confined to
+/// the cell under the tap — or, when the tap lands outside every cell, to the
+/// background — because cell borders are overlay strokes, not ink, and an
+/// unbounded fill used to leak through them into every other cell. The fill
+/// also joins the per-surface undo stack, so Undo reverts it like a stroke.
 class FloodFillDto {
   final int surface;
   final double x;
@@ -132,6 +138,10 @@ class FloodFillDto {
   final double? tolerance;
   final bool? contiguous;
 
+  /// Page context for cell-confined fill; `None` fills the whole surface.
+  final String? book;
+  final String? page;
+
   const FloodFillDto({
     required this.surface,
     required this.x,
@@ -141,6 +151,8 @@ class FloodFillDto {
     required this.b,
     this.tolerance,
     this.contiguous,
+    this.book,
+    this.page,
   });
 
   @override
@@ -152,7 +164,9 @@ class FloodFillDto {
       g.hashCode ^
       b.hashCode ^
       tolerance.hashCode ^
-      contiguous.hashCode;
+      contiguous.hashCode ^
+      book.hashCode ^
+      page.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -166,7 +180,9 @@ class FloodFillDto {
           g == other.g &&
           b == other.b &&
           tolerance == other.tolerance &&
-          contiguous == other.contiguous;
+          contiguous == other.contiguous &&
+          book == other.book &&
+          page == other.page;
 }
 
 /// Undo/redo stack depths for a surface (toolbar icon state).

@@ -659,6 +659,56 @@ void main() {
     expect(backend.floodCalls, isNotEmpty);
   });
 
+  testWidgets('selecting a palette tool exits fill mode', (tester) async {
+    // user report: fill stayed active after picking another tool, so canvas
+    // taps kept flooding instead of drawing
+    final backend = FakeRasterBackend();
+    final lib = FakeLibraryBackend(isConfigured: true);
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: backend,
+          library: lib,
+          toolLoader: () async => const [
+            ToolDto(
+              id: 'core.pencil',
+              name: 'Pencil',
+              baseSize: 6,
+              colorR: 16,
+              colorG: 16,
+              colorB: 20,
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final canvas = tester.getRect(find.byType(RasterPane));
+    await tester.tap(find.byTooltip('Fill'));
+    await tester.pumpAndSettle();
+    await tester.tapAt(Offset(canvas.left + 60, canvas.top + 60));
+    await tester.pumpAndSettle();
+    expect(backend.floodCalls, isNotEmpty);
+    await tester.tap(find.byTooltip('Pencil'));
+    await tester.pumpAndSettle();
+    // mouse kind: `_isDrawKind` accepts stylus/mouse/inverted-stylus only
+    final gesture = await tester.startGesture(
+      Offset(canvas.left + 80, canvas.top + 80),
+      kind: PointerDeviceKind.mouse,
+    );
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(backend.floodCalls, hasLength(1), reason: 'no flood after switch');
+    expect(backend.begunTools, contains('core.pencil'));
+  });
+
   testWidgets('shape select drag builds a mask and the bar copies it',
       (tester) async {
     final sel = FakeSelectionBackend();

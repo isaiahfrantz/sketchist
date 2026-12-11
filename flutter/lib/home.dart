@@ -549,8 +549,15 @@ class _PageEditorState extends State<PageEditor> {
       b: (_color.b * 255).round(),
       tolerance: 32,
       contiguous: true,
+      // User report: a fill must not leak across cell borders — the core
+      // confines it to the tapped cell (or the background) when given the
+      // page context.
+      book: widget.book.id,
+      page: _pageId,
     ));
     if (dirty.isNotEmpty) await tiles.uploadDirty(dirty, tileSize);
+    // Fills join the undo stack; refresh the toolbar Undo/Redo state.
+    await _refreshHistory();
   }
 
   Future<void> _magicSelect(Offset page) async {
@@ -1651,7 +1658,12 @@ class _PageEditorState extends State<PageEditor> {
                   message: t.name,
                   // UX-R3-02: >= 44dp hit box per DESIGN §6.26
                   child: InkWell(
-                    onTap: () => setState(() => _toolId = t.id),
+                    onTap: () => setState(() {
+                      _toolId = t.id;
+                      // User report: picking a palette tool must exit fill/
+                      // select mode, otherwise the canvas keeps flooding.
+                      _mode = 'draw';
+                    }),
                     child: SizedBox(
                       width: 44,
                       height: 44,

@@ -3280,8 +3280,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   FloodFillDto dco_decode_flood_fill_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 8)
-      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
     return FloodFillDto(
       surface: dco_decode_u_32(arr[0]),
       x: dco_decode_f_64(arr[1]),
@@ -3291,6 +3291,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       b: dco_decode_u_8(arr[5]),
       tolerance: dco_decode_opt_box_autoadd_f_64(arr[6]),
       contiguous: dco_decode_opt_box_autoadd_bool(arr[7]),
+      book: dco_decode_opt_String(arr[8]),
+      page: dco_decode_opt_String(arr[9]),
     );
   }
 
@@ -4016,6 +4018,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_b = sse_decode_u_8(deserializer);
     var var_tolerance = sse_decode_opt_box_autoadd_f_64(deserializer);
     var var_contiguous = sse_decode_opt_box_autoadd_bool(deserializer);
+    var var_book = sse_decode_opt_String(deserializer);
+    var var_page = sse_decode_opt_String(deserializer);
     return FloodFillDto(
       surface: var_surface,
       x: var_x,
@@ -4025,6 +4029,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       b: var_b,
       tolerance: var_tolerance,
       contiguous: var_contiguous,
+      book: var_book,
+      page: var_page,
     );
   }
 
@@ -4923,6 +4929,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_8(self.b, serializer);
     sse_encode_opt_box_autoadd_f_64(self.tolerance, serializer);
     sse_encode_opt_box_autoadd_bool(self.contiguous, serializer);
+    sse_encode_opt_String(self.book, serializer);
+    sse_encode_opt_String(self.page, serializer);
   }
 
   @protected

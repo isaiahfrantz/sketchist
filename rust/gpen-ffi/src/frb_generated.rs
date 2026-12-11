@@ -3040,6 +3040,8 @@ impl SseDecode for crate::stroke::FloodFillDto {
         let mut var_b = <u8>::sse_decode(deserializer);
         let mut var_tolerance = <Option<f64>>::sse_decode(deserializer);
         let mut var_contiguous = <Option<bool>>::sse_decode(deserializer);
+        let mut var_book = <Option<String>>::sse_decode(deserializer);
+        let mut var_page = <Option<String>>::sse_decode(deserializer);
         return crate::stroke::FloodFillDto {
             surface: var_surface,
             x: var_x,
@@ -3049,6 +3051,8 @@ impl SseDecode for crate::stroke::FloodFillDto {
             b: var_b,
             tolerance: var_tolerance,
             contiguous: var_contiguous,
+            book: var_book,
+            page: var_page,
         };
     }
 }
@@ -4025,6 +4029,8 @@ impl flutter_rust_bridge::IntoDart for crate::stroke::FloodFillDto {
             self.b.into_into_dart().into_dart(),
             self.tolerance.into_into_dart().into_dart(),
             self.contiguous.into_into_dart().into_dart(),
+            self.book.into_into_dart().into_dart(),
+            self.page.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -4517,6 +4523,8 @@ impl SseEncode for crate::stroke::FloodFillDto {
         <u8>::sse_encode(self.b, serializer);
         <Option<f64>>::sse_encode(self.tolerance, serializer);
         <Option<bool>>::sse_encode(self.contiguous, serializer);
+        <Option<String>>::sse_encode(self.book, serializer);
+        <Option<String>>::sse_encode(self.page, serializer);
     }
 }
 

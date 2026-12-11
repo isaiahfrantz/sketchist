@@ -274,8 +274,14 @@ pub fn stroke_set_stamp_mask(session: u32, png: Vec<u8>) -> bool {
 /// Flood-fill a region of a surface with a flat colour (review
 /// BUG-RUST-02.1: `core.fill` was a silent no-op over FFI because stamp_dab
 /// exits early at radius 0). Returns the tiles that changed.
+///
+/// User report (post slice J): with `book`/`page` set the fill is confined to
+/// the cell under the tap — or, when the tap lands outside every cell, to the
+/// background — because cell borders are overlay strokes, not ink, and an
+/// unbounded fill used to leak through them into every other cell. The fill
+/// also joins the per-surface undo stack, so Undo reverts it like a stroke.
 #[frb]
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FloodFillDto {
     pub surface: u32,
     pub x: f64,
@@ -285,11 +291,106 @@ pub struct FloodFillDto {
     pub b: u8,
     pub tolerance: Option<f64>,
     pub contiguous: Option<bool>,
+    /// Page context for cell-confined fill; `None` fills the whole surface.
+    pub book: Option<String>,
+    pub page: Option<String>,
+}
+
+/// Cell-confined fill region: pixel ids of the page's cells (0 = background).
+/// The fill may only touch pixels whose id equals `target` — the cell under
+/// the tap, or the background when the tap landed outside every cell.
+struct FillRegion {
+    ids: Vec<u32>,
+    w: usize,
+    target: u32,
+}
+
+impl FillRegion {
+    fn contains(&self, x: f64, y: f64) -> bool {
+        let ix = x.floor();
+        let iy = y.floor();
+        let h = self.ids.len() / self.w;
+        if !(0.0..self.w as f64).contains(&ix) || !(0.0..h as f64).contains(&iy) {
+            return false;
+        }
+        self.ids[iy as usize * self.w + ix as usize] == self.target
+    }
+}
+
+/// Build the fill region from the page's stored cell shapes. Returns `None`
+/// when there is no page context, the page has no cells, or the tap is off
+/// grid — the fill then runs unbounded, exactly as before.
+fn build_fill_region(
+    w: usize,
+    h: usize,
+    book: Option<&str>,
+    page: Option<&str>,
+    x: f64,
+    y: f64,
+) -> Option<FillRegion> {
+    let (book, page) = (book?, page?);
+    if !gpen_storage::valid_id(book) || !gpen_storage::valid_id(page) {
+        return None;
+    }
+    let shapes: Vec<gpen_core::cells::types::CellShape> = crate::library::library(|l| {
+        let Some(file) = l.load_book(book) else {
+            return Vec::new();
+        };
+        let Some(pg) = file.pages.get(page) else {
+            return Vec::new();
+        };
+        pg.cells
+            .iter()
+            .filter_map(|c| c.get("shape").and_then(crate::cells::parse_cell_shape))
+            .collect()
+    });
+    if shapes.is_empty() || w == 0 || h == 0 {
+        return None;
+    }
+    // One id pass per cell: rasterize into a scratch buffer and stamp the
+    // cell id where the shape covers a pixel (later cells win = topmost,
+    // matching paint order). Same rasterizer + solid-edge convention as the
+    // gutter clip (slice I).
+    let mut ids = vec![0u32; w * h];
+    let mut scratch = vec![0u8; w * h * 4];
+    for (i, shape) in shapes.iter().enumerate() {
+        scratch.fill(0);
+        gpen_core::cells::geometry::rasterize_shape_to_buffer(
+            shape, &mut scratch, w, h, None, 0.0,
+        );
+        for (p, px) in scratch.chunks(4).enumerate() {
+            if px[3] != 0 {
+                ids[p] = (i + 1) as u32;
+            }
+        }
+    }
+    let tx = x.floor() as i64;
+    let ty = y.floor() as i64;
+    if tx < 0 || ty < 0 || tx >= w as i64 || ty >= h as i64 {
+        return None;
+    }
+    let target = ids[ty as usize * w + tx as usize];
+    Some(FillRegion { ids, w, target })
 }
 
 #[frb]
 pub fn surface_flood_fill(opts: FloodFillDto) -> Vec<DirtyTile> {
     crate::surface::with_grid(opts.surface, |grid| {
+        let w = grid.size.width as usize;
+        let h = grid.size.height as usize;
+        // User report: confine the fill to the tapped cell (or background)
+        // and make it undoable like any other stroke.
+        let region = build_fill_region(
+            w,
+            h,
+            opts.book.as_deref(),
+            opts.page.as_deref(),
+            opts.x,
+            opts.y,
+        );
+        // Undo contract (same as stroke_open/close): the batch captures the
+        // before-image of every tile the fill touches.
+        grid.begin_batch();
         let mut spec = spec_for("core.fill");
         spec.color = (opts.r, opts.g, opts.b);
         if let Some(t) = opts.tolerance {
@@ -314,7 +415,30 @@ pub fn surface_flood_fill(opts: FloodFillDto) -> Vec<DirtyTile> {
             buttons: 0,
             is_primary: true,
         };
-        gpen_core::raster::stroke::fill_at(grid, &spec, Some(&at), None);
+        let n = match &region {
+            Some(r) => {
+                let pred = |px: f64, py: f64| r.contains(px, py);
+                gpen_core::raster::stroke::fill_at(grid, &spec, Some(&at), Some(&pred))
+            }
+            None => gpen_core::raster::stroke::fill_at(grid, &spec, Some(&at), None),
+        };
+        if let Some((before, keys)) = grid.end_batch() {
+            // Only a fill that actually painted joins the undo stack, so the
+            // toolbar Undo never enables on a no-op tap.
+            if n > 0 && !keys.is_empty() {
+                let after = grid.snapshot_tiles(&keys);
+                let mut hist = stroke_history().write().unwrap();
+                let h = hist
+                    .entry(opts.surface)
+                    .or_insert_with(|| StrokeHistory {
+                        undo: Vec::new(),
+                        redo: Vec::new(),
+                    });
+                h.undo
+                    .push((before.into_iter().collect(), after.into_iter().collect()));
+                h.redo.clear();
+            }
+        }
         drain_dirty(grid)
     })
     .unwrap_or_default()
@@ -771,12 +895,116 @@ mod tests {
             b: 0,
             tolerance: None,
             contiguous: None,
+            book: None,
+            page: None,
         });
         assert!(!tiles.is_empty(), "fill must dirty tiles");
         crate::surface::with_grid_ro(surf, |g| {
             assert_eq!(g.get_pixel(40, 40), Some([255, 0, 0, 255]));
             assert_eq!(g.get_pixel(5, 5), Some([0, 0, 0, 0]), "outside stays clear");
         });
+    }
+
+    #[test]
+    fn flood_fill_is_cell_confined_and_undoable() {
+        // User report: filling inside a cell used to flood the whole page
+        // (cell borders are overlay strokes, not ink) and could not be undone.
+        let _guard = crate::library::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let conf = std::env::temp_dir().join(format!(
+            "gpen-fill-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let root =
+            std::env::temp_dir().join(format!("gpen-fill-root-{}", std::process::id()));
+        crate::library::set_config_dir_for_test(conf.clone());
+        assert!(crate::library::library_configure_storage(
+            root.to_string_lossy().into_owned()
+        ));
+        let book = crate::library::library_create_book("Fill".to_string()).unwrap();
+        let page = crate::library::library_add_page(book.id.clone()).unwrap();
+        // two side-by-side rect cells
+        assert!(crate::cells::cells_add_shape(
+            book.id.clone(),
+            page.id.clone(),
+            "rect".to_string(),
+            vec![100.0, 100.0, 700.0, 700.0]
+        )
+        .is_some());
+        assert!(crate::cells::cells_add_shape(
+            book.id.clone(),
+            page.id.clone(),
+            "rect".to_string(),
+            vec![900.0, 100.0, 1500.0, 700.0]
+        )
+        .is_some());
+        let surf = crate::surface::surface_open(1600, 2200);
+        let fill = |x: f64, y: f64| {
+            surface_flood_fill(FloodFillDto {
+                surface: surf,
+                x,
+                y,
+                r: 255,
+                g: 0,
+                b: 0,
+                tolerance: Some(32.0),
+                contiguous: Some(true),
+                book: Some(book.id.clone()),
+                page: Some(page.id.clone()),
+            })
+        };
+        // fill inside cell 1 stays inside cell 1
+        assert!(!fill(400.0, 400.0).is_empty());
+        assert_eq!(
+            crate::selection::page_pixel(surf, 400, 400),
+            Some(vec![255, 0, 0, 255])
+        );
+        assert_eq!(
+            crate::selection::page_pixel(surf, 690, 690),
+            Some(vec![255, 0, 0, 255]),
+            "cell 1 fills up to its border"
+        );
+        // cell 2, the gutter between cells, and the background stay clear
+        assert_eq!(
+            crate::selection::page_pixel(surf, 1200, 400),
+            Some(vec![0, 0, 0, 0]),
+            "other cells are not filled"
+        );
+        assert_eq!(
+            crate::selection::page_pixel(surf, 800, 400),
+            Some(vec![0, 0, 0, 0]),
+            "the gutter is not filled"
+        );
+        assert_eq!(
+            crate::selection::page_pixel(surf, 50, 1500),
+            Some(vec![0, 0, 0, 0])
+        );
+        // the fill joined the undo stack
+        assert_eq!(surface_history(surf).undo, 1);
+        assert!(!surface_undo(surf).is_empty());
+        assert_eq!(
+            crate::selection::page_pixel(surf, 400, 400),
+            Some(vec![0, 0, 0, 0]),
+            "undo reverts the fill"
+        );
+        // a background tap fills the background but never cell interiors
+        assert!(!fill(50.0, 1500.0).is_empty());
+        assert_eq!(
+            crate::selection::page_pixel(surf, 50, 1500),
+            Some(vec![255, 0, 0, 255])
+        );
+        assert_eq!(
+            crate::selection::page_pixel(surf, 400, 400),
+            Some(vec![0, 0, 0, 0]),
+            "cell interiors stay clear"
+        );
+        crate::surface::surface_close(surf);
+        let _ = std::fs::remove_dir_all(&conf);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
