@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/gestures.dart' show PointerDeviceKind, PointerScrollEvent;
+import 'package:flutter/gestures.dart'
+    show PointerDeviceKind, PointerScrollEvent, kMiddleMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'
     show HardwareKeyboard, KeyEvent, KeyDownEvent;
@@ -366,6 +367,7 @@ class EditorShell extends StatelessWidget {
     this.cellShapeLoader = loadStockTemplateShapes,
     this.toolLoader = loadStockTools,
     this.selectionBackend = const FfiSelectionBackend(),
+    this.viewport,
   });
 
   final BookMetaDto book;
@@ -385,6 +387,9 @@ class EditorShell extends StatelessWidget {
   final ShareBackend shareBackend;
   final ProvidersBackend providers;
 
+  /// Injectable viewport (widget tests assert pan/zoom on it).
+  final CanvasViewport? viewport;
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -401,6 +406,7 @@ class EditorShell extends StatelessWidget {
         cellShapeLoader: cellShapeLoader,
         toolLoader: toolLoader,
         selectionBackend: selectionBackend,
+        viewport: viewport,
       ),
     );
   }
@@ -424,6 +430,7 @@ class PageEditor extends StatefulWidget {
     this.cellShapeLoader = loadStockTemplateShapes,
     this.toolLoader = loadStockTools,
     this.selectionBackend = const FfiSelectionBackend(),
+    this.viewport,
   });
 
   final BookMetaDto book;
@@ -443,12 +450,15 @@ class PageEditor extends StatefulWidget {
   final ShareBackend shareBackend;
   final ProvidersBackend providers;
 
+  /// Injectable viewport (widget tests assert pan/zoom on it).
+  final CanvasViewport? viewport;
+
   @override
   State<PageEditor> createState() => _PageEditorState();
 }
 
 class _PageEditorState extends State<PageEditor> {
-  final CanvasViewport vp = CanvasViewport();
+  late final CanvasViewport vp = widget.viewport ?? CanvasViewport();
   FfiTileImages tiles = FfiTileImages();
   StrokeController? _ctrl;
   int? _surface;
@@ -503,6 +513,9 @@ class _PageEditorState extends State<PageEditor> {
   double _lastVh = -1;
   double _lastScale = 1;
   double _lastRot = 0;
+  // middle-button drag pans the page (desktop parity with the old web app)
+  bool _panDrag = false;
+  Offset? _panLast;
   final Stopwatch _clock = Stopwatch();
   Future<void> _feedQ = Future<void>.value();
 
@@ -1327,6 +1340,13 @@ class _PageEditorState extends State<PageEditor> {
                         Listener(
                           onPointerDown: (e) {
                             _kind = e.kind;
+                            if (e.buttons == kMiddleMouseButton) {
+                              // Desktop parity (old web app): middle-drag
+                              // pans the page in any mode, never strokes.
+                              _panDrag = true;
+                              _panLast = e.position;
+                              return;
+                            }
                             if (_polyMode) {
                               // polygon placement: every tap is a corner
                               _polyPts.add(vp.screenToPage(e.localPosition));
@@ -1380,6 +1400,15 @@ class _PageEditorState extends State<PageEditor> {
                             }
                           },
                           onPointerMove: (e) {
+                            if (_panDrag) {
+                              final last = _panLast;
+                              if (last != null) {
+                                vp.panBy(e.position.dx - last.dx,
+                                    e.position.dy - last.dy);
+                              }
+                              _panLast = e.position;
+                              return;
+                            }
                             if (_selDragStart != null) {
                               setState(() => _selDragNow =
                                   vp.screenToPage(e.localPosition));
@@ -1393,6 +1422,11 @@ class _PageEditorState extends State<PageEditor> {
                             if (_drawing) _feedSample(e);
                           },
                           onPointerUp: (_) {
+                            if (_panDrag) {
+                              _panDrag = false;
+                              _panLast = null;
+                              return;
+                            }
                             if (_selDragStart != null) {
                               _commitShapeDrag();
                               return;
@@ -1423,6 +1457,8 @@ class _PageEditorState extends State<PageEditor> {
                           onPointerCancel: (_) {
                             // BUG-R3-04: palm rejection / system takeover must
                             // not leave the stroke session open.
+                            _panDrag = false;
+                            _panLast = null;
                             if (_drawing) {
                               _drawing = false;
                               final c = _ctrl;
@@ -1434,14 +1470,14 @@ class _PageEditorState extends State<PageEditor> {
                             }
                           },
                           onPointerSignal: (e) {
-                            // UX-R3-02: wheel zooms at the cursor; the
-                            // horizontal wheel pans. Desktop parity.
                             if (e is! PointerScrollEvent) return;
                             _userTransformed = true;
-                            if (e.scrollDelta.dx != 0) {
-                              vp.panBy(-e.scrollDelta.dx, 0);
-                            }
-                            if (e.scrollDelta.dy != 0) {
+                            // User report + browser convention: a plain wheel
+                            // / two-finger trackpad scroll PANS the page;
+                            // Ctrl/Cmd+wheel zooms at the cursor. (Supersedes
+                            // UX-R3-02's wheel-zooms-everything decision.)
+                            final hw = HardwareKeyboard.instance;
+                            if (hw.isControlPressed || hw.isMetaPressed) {
                               final factor =
                                   e.scrollDelta.dy > 0 ? 0.9 : 1.1;
                               vp.zoomAt(
@@ -1449,6 +1485,8 @@ class _PageEditorState extends State<PageEditor> {
                                   e.localPosition.dx,
                                   e.localPosition.dy,
                               );
+                            } else {
+                              vp.panBy(-e.scrollDelta.dx, -e.scrollDelta.dy);
                             }
                           },
                           child: GestureDetector(

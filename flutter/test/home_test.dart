@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
-import 'package:flutter/gestures.dart' show PointerDeviceKind;
+import 'package:flutter/gestures.dart'
+    show PointerDeviceKind, PointerScrollEvent, kMiddleMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
@@ -14,6 +15,7 @@ import 'package:gutterpen/providers.dart';
 import 'package:gutterpen/raster_pane.dart';
 import 'package:gutterpen/bridge/stroke.dart';
 import 'package:gutterpen/selection.dart';
+import 'package:gutterpen/viewport.dart';
 
 import 'raster_test.dart' show FakeRasterBackend;
 
@@ -707,6 +709,137 @@ void main() {
     await tester.pumpAndSettle();
     expect(backend.floodCalls, hasLength(1), reason: 'no flood after switch');
     expect(backend.begunTools, contains('core.pencil'));
+  });
+
+  testWidgets('touch drag pans and pinch zooms the canvas', (tester) async {
+    // user report: scrolling + pinch zoom "isn't working" — lock the touch
+    // gesture paths (one-finger pan via the scale recognizer, two-finger
+    // pinch zoom) with an injected viewport we can assert on.
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final vp = CanvasViewport();
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: FakeLibraryBackend(isConfigured: true),
+          viewport: vp,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final canvas = tester.getRect(find.byType(RasterPane));
+    final center = canvas.center;
+    // one-finger touch drag pans the page
+    final before = Offset(vp.offsetX, vp.offsetY);
+    final pan = await tester.startGesture(center);
+    await pan.moveBy(const Offset(40, 30));
+    await pan.moveBy(const Offset(40, 30));
+    await pan.up();
+    await tester.pump();
+    expect(vp.offsetX - before.dx, closeTo(80, 2),
+        reason: 'drag right pans the page right');
+    expect(vp.offsetY - before.dy, closeTo(60, 2));
+    // two-finger pinch zooms in
+    final s0 = vp.scale;
+    final p1 =
+        await tester.startGesture(center + const Offset(-60, 0));
+    final p2 =
+        await tester.startGesture(center + const Offset(60, 0));
+    await p1.moveBy(const Offset(-40, 0));
+    await p2.moveBy(const Offset(40, 0));
+    await p1.up();
+    await p2.up();
+    await tester.pump();
+    expect(vp.scale, greaterThan(s0), reason: 'pinch out zooms in');
+  });
+
+  testWidgets('wheel pans the page; ctrl+wheel zooms at the cursor',
+      (tester) async {
+    final vp = CanvasViewport();
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: FakeLibraryBackend(isConfigured: true),
+          viewport: vp,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final canvas = tester.getRect(find.byType(RasterPane));
+    final center = canvas.center;
+    final beforeY = vp.offsetY;
+    final s0 = vp.scale;
+    // plain wheel scrolls the page and never zooms
+    await tester.sendEventToBinding(PointerScrollEvent(
+      position: center,
+      scrollDelta: const Offset(0, 50),
+    ));
+    await tester.pump();
+    expect(vp.offsetY - beforeY, closeTo(-50, 0.5),
+        reason: 'scroll down moves the page up');
+    expect(vp.scale, s0, reason: 'plain wheel never zooms');
+    // ctrl+wheel zooms in at the cursor
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendEventToBinding(PointerScrollEvent(
+      position: center,
+      scrollDelta: const Offset(0, -50),
+    ));
+    await tester.pump();
+    expect(vp.scale, greaterThan(s0), reason: 'ctrl+wheel zooms');
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+  });
+
+  testWidgets('middle-button drag pans without starting a stroke',
+      (tester) async {
+    final backend = FakeRasterBackend();
+    final vp = CanvasViewport();
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: backend,
+          library: FakeLibraryBackend(isConfigured: true),
+          viewport: vp,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final canvas = tester.getRect(find.byType(RasterPane));
+    final beforeX = vp.offsetX;
+    final g = await tester.startGesture(
+      canvas.center,
+      kind: PointerDeviceKind.mouse,
+      buttons: kMiddleMouseButton,
+    );
+    await g.moveBy(const Offset(50, 20));
+    await g.up();
+    await tester.pump();
+    expect(vp.offsetX - beforeX, closeTo(50, 2));
+    expect(backend.begunTools, isEmpty, reason: 'middle-drag must not stroke');
   });
 
   testWidgets('shape select drag builds a mask and the bar copies it',
