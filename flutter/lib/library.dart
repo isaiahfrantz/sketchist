@@ -39,12 +39,28 @@ abstract class LibraryBackend {
   /// Drag-edit: move one vertex of a cell shape (clamped to the page by core).
   Future<bool> moveVertex(String bookId, String pageId, String cellId, int index, double x, double y);
 
-  /// Per-page layout setup (gutter + border thickness, slice J). Named
+  /// Per-page layout setup (gutter + border thickness + border color). Named
   /// fetch/apply to avoid colliding with the generated bridge functions.
   Future<PageSetupDto?> fetchPageSetup(String bookId, String pageId);
 
   Future<bool> applyPageSetup(
-      String bookId, String pageId, double gutter, double borderWidth);
+    String bookId,
+    String pageId,
+    double gutter,
+    double borderWidth,
+    String borderColor,
+  );
+
+  /// Update per-cell border style and gutter/overlap behavior.
+  Future<bool> setCellStyle(
+    String bookId,
+    String pageId,
+    String cellId, {
+    double? borderWidth,
+    String? borderColor,
+    required bool gutterEnabled,
+    required bool onTop,
+  });
 
   /// Open a page's raster doc into a surface; persist it back.
   Future<int> pageOpen(String bookId, String pageId);
@@ -154,12 +170,34 @@ class FfiLibraryBackend implements LibraryBackend {
     String pageId,
     double gutter,
     double borderWidth,
+    String borderColor,
   ) =>
       pageSetSetup(
         bookId: bookId,
         pageId: pageId,
         gutter: gutter,
         borderWidth: borderWidth,
+        borderColor: borderColor,
+      );
+
+  @override
+  Future<bool> setCellStyle(
+    String bookId,
+    String pageId,
+    String cellId, {
+    double? borderWidth,
+    String? borderColor,
+    required bool gutterEnabled,
+    required bool onTop,
+  }) =>
+      cellsSetStyle(
+        bookId: bookId,
+        pageId: pageId,
+        cellId: cellId,
+        borderWidth: borderWidth,
+        borderColor: borderColor,
+        gutterEnabled: gutterEnabled,
+        onTop: onTop,
       );
 
   @override

@@ -711,6 +711,7 @@ class PageEditorState extends State<PageEditor> {
   List<PageRefDto> _pages = const [];
   List<String> _cellJson = const [];
   List<List<Offset>> _cellBorders = const [];
+  List<_StyledCellBorder> _cellRenders = const [];
 
   // Sidebar thumbnails, per-page cell lists, and collapsible chrome state.
   bool _sidebarExpanded = true;
@@ -769,9 +770,10 @@ class PageEditorState extends State<PageEditor> {
   final FocusNode _keyFocus = FocusNode(debugLabel: 'editor');
   Map<String, ShortcutBinding> _shortcuts = defaultShortcuts();
 
-  // Slice J: per-page layout setup (gutter + border thickness).
+  // Slice J: per-page layout setup (gutter + border thickness + border color).
   double _setupGutter = 20;
   double _borderWidth = 2;
+  Color _borderColor = const Color(0xFF101014);
   Color _color = const Color(0xFF101014);
   double _size = 8;
   PointerDeviceKind? _kind;
@@ -1681,22 +1683,85 @@ class PageEditorState extends State<PageEditor> {
     }
   }
 
-  /// Slice J: per-page gutter + border thickness dialog.
+  /// Slice J: per-page gutter + border thickness + border color dialog.
   Future<void> _openPageSetup() async {
     final pid = _pageId;
     if (pid == null) return;
-    final res = await showDialog<(double, double)>(
+    final res = await showDialog<(double, double, Color)>(
       context: context,
-      builder: (context) =>
-          _PageSetupDialog(gutter: _setupGutter, border: _borderWidth),
+      builder: (context) => _PageSetupDialog(
+        gutter: _setupGutter,
+        border: _borderWidth,
+        borderColor: _borderColor,
+      ),
     );
     if (res == null) return;
-    await widget.library
-        .applyPageSetup(widget.book.id, pid, res.$1, res.$2);
+    await widget.library.applyPageSetup(
+      widget.book.id,
+      pid,
+      res.$1,
+      res.$2,
+      colorToHex(res.$3),
+    );
     setState(() {
       _setupGutter = res.$1;
       _borderWidth = res.$2;
+      _borderColor = res.$3;
     });
+    await _refreshCells();
+  }
+
+  /// Per-cell styling dialog: border thickness & color overrides, gutter
+  /// on/off (allow overlap), and on-top / on-bottom stacking when gutter is off.
+  Future<void> _openCellStyle(String cellId) async {
+    final pid = _pageId;
+    if (pid == null) return;
+    double? bw;
+    Color? bc;
+    var gutterEnabled = true;
+    var onTop = true;
+    for (final raw in _cellJson) {
+      if (_cellId(raw) != cellId) continue;
+      try {
+        final map = jsonDecode(raw) as Map<String, dynamic>;
+        if (map['borderWidth'] is num) {
+          bw = (map['borderWidth'] as num).toDouble();
+        }
+        if (map['borderColor'] is String) {
+          bc = parseHexColor(map['borderColor'] as String,
+              fallback: _borderColor);
+        }
+        if (map['gutterEnabled'] is bool) {
+          gutterEnabled = map['gutterEnabled'] as bool;
+        }
+        if (map['onTop'] is bool) {
+          onTop = map['onTop'] as bool;
+        }
+      } catch (_) {}
+      break;
+    }
+    final res = await showDialog<_CellStyleResult>(
+      context: context,
+      builder: (context) => _CellStyleDialog(
+        cellId: cellId,
+        pageBorderWidth: _borderWidth,
+        pageBorderColor: _borderColor,
+        borderWidth: bw,
+        borderColor: bc,
+        gutterEnabled: gutterEnabled,
+        onTop: onTop,
+      ),
+    );
+    if (res == null) return;
+    await widget.library.setCellStyle(
+      widget.book.id,
+      pid,
+      cellId,
+      borderWidth: res.borderWidth,
+      borderColor: res.borderColor == null ? null : colorToHex(res.borderColor!),
+      gutterEnabled: res.gutterEnabled,
+      onTop: res.onTop,
+    );
     await _refreshCells();
   }
 
@@ -1766,17 +1831,20 @@ class PageEditorState extends State<PageEditor> {
     );
     _surface = surface;
     _pageId = id;
-    // slice J: page setup (gutter + border thickness) precedes border render
+    // slice J: page setup (gutter + border thickness + border color) precedes border render
     final st = await widget.library.fetchPageSetup(widget.book.id, id);
     if (st != null) {
       _setupGutter = st.gutter;
       _borderWidth = st.borderWidth;
+      _borderColor = parseHexColor(st.borderColor);
     }
     final cellJson = await widget.library.cells(widget.book.id, id);
-    final borders = await _bordersFor(cellJson);
+    final renders = await _styledBordersFor(cellJson);
+    final borders = [for (final r in renders) ...r.polygons];
     if (!mounted) return;
     setState(() {
       _cellJson = cellJson;
+      _cellRenders = renders;
       _cellBorders = borders;
       _cellsByPage[id] = cellJson;
       _bordersByPage[id] = borders;
@@ -1788,17 +1856,28 @@ class PageEditorState extends State<PageEditor> {
     await _clipGutters();
   }
 
-  /// Cell JSON -> border polylines over FFI. Shape schema (unified with
-  /// `gpen-core::cells`): `{kind, points: [flat x,y,...]}` where rect/ellipse
-  /// carry two diagonal corners and polygon/freehand a vertex list; the
-  /// legacy `{x,y,w,h}` rect form from `library_add_cell` is still accepted.
-  Future<List<List<Offset>>> _bordersFor(List<String> cellJson) async {
-    final out = <List<Offset>>[];
+  /// Cell JSON -> styled border records (width, color, gutter/overlap flags,
+  /// and polylines). Uses Rust `cellBorderPolylines` when available and falls
+  /// back to pure-Dart outlines when the native library is absent (e.g., tests).
+  Future<List<_StyledCellBorder>> _styledBordersFor(
+      List<String> cellJson) async {
+    final out = <_StyledCellBorder>[];
     for (final raw in cellJson) {
       try {
         final map = jsonDecode(raw) as Map<String, dynamic>;
+        final id = map['id'] as String? ?? 'cell';
         final shape = map['shape'] as Map<String, dynamic>?;
         if (shape == null) continue;
+        final effWidth = map['borderWidth'] is num
+            ? (map['borderWidth'] as num).toDouble().clamp(0.0, 24.0)
+            : _borderWidth;
+        final effColor = map['borderColor'] is String
+            ? parseHexColor(map['borderColor'] as String,
+                fallback: _borderColor)
+            : _borderColor;
+        final gutterEnabled =
+            map['gutterEnabled'] is bool ? map['gutterEnabled'] as bool : true;
+        final onTop = map['onTop'] is bool ? map['onTop'] as bool : true;
         final kind = switch (shape['kind'] as String?) {
           'ellipse' => CellKindDto.ellipse,
           'polygon' => CellKindDto.polygon,
@@ -1825,26 +1904,46 @@ class PageEditorState extends State<PageEditor> {
           continue;
         }
         if (pts.length < 2) continue;
-        final lines = await cellBorderPolylines(
-          shape: CellShapeDto(kind: kind, points: pts),
-          border: CellBorderDto(
-              style: BorderStyleDto.solid,
-              width: _borderWidth,
-              texture: false),
-          seed: 7,
-        );
-        for (final flat in lines) {
-          final poly = <Offset>[];
-          for (var i = 0; i + 1 < flat.length; i += 2) {
-            poly.add(Offset(flat[i], flat[i + 1]));
+        final polys = <List<Offset>>[];
+        try {
+          final lines = await cellBorderPolylines(
+            shape: CellShapeDto(kind: kind, points: pts),
+            border: CellBorderDto(
+                style: BorderStyleDto.solid,
+                width: effWidth,
+                texture: false),
+            seed: 7,
+          );
+          for (final flatLine in lines) {
+            final poly = <Offset>[];
+            for (var i = 0; i + 1 < flatLine.length; i += 2) {
+              poly.add(Offset(flatLine[i], flatLine[i + 1]));
+            }
+            if (poly.length >= 2) polys.add(poly);
           }
-          if (poly.length >= 2) out.add(poly);
+        } catch (_) {
+          polys.addAll(cellOutlinesFromJson([raw]));
+        }
+        if (polys.isNotEmpty) {
+          out.add(_StyledCellBorder(
+            id: id,
+            polygons: polys,
+            borderWidth: effWidth,
+            borderColor: effColor,
+            gutterEnabled: gutterEnabled,
+            onTop: onTop,
+          ));
         }
       } catch (_) {
         // foreign cell json: skip rather than crash the editor
       }
     }
     return out;
+  }
+
+  Future<List<List<Offset>>> _bordersFor(List<String> cellJson) async {
+    final renders = await _styledBordersFor(cellJson);
+    return [for (final r in renders) ...r.polygons];
   }
 
   /// Flush any active paste, queued stroke samples, and raster page save
@@ -1967,14 +2066,21 @@ class PageEditorState extends State<PageEditor> {
     final pid = _pageId;
     if (pid == null) return;
     final cellJson = await widget.library.cells(widget.book.id, pid);
-    final borders = await _bordersFor(cellJson);
+    final renders = await _styledBordersFor(cellJson);
+    final borders = [for (final r in renders) ...r.polygons];
     if (!mounted) return;
+    final ids = {for (final raw in cellJson) _cellId(raw)};
     setState(() {
       _cellJson = cellJson;
+      _cellRenders = renders;
       _cellBorders = borders;
       _cellsByPage[pid] = cellJson;
       _bordersByPage[pid] = borders;
       if (cellJson.isNotEmpty) _expandedCellPages.add(pid);
+      if (_selectedCellId != null && !ids.contains(_selectedCellId)) {
+        _selectedCellId = null;
+        _vertexEdit = false;
+      }
     });
     await _clipGutters();
   }
@@ -2038,6 +2144,8 @@ class PageEditorState extends State<PageEditor> {
   }
 
   /// Page-space vertices of the selected cell (for the drag-edit overlay).
+  /// Rect cells expand to all 4 corners `[TL, TR, BR, BL]` so every corner
+  /// gets an interactive handle (matching Rust `cells_move_vertex` promotion).
   List<Offset>? get _selectedVertices {
     final id = _selectedCellId;
     if (id == null) return null;
@@ -2046,7 +2154,40 @@ class PageEditorState extends State<PageEditor> {
       try {
         final map = jsonDecode(raw) as Map<String, dynamic>;
         final shape = map['shape'] as Map<String, dynamic>?;
-        final flat = shape?['points'];
+        if (shape == null) return const [];
+        final kind = shape['kind'] as String? ?? 'rect';
+        final flat = shape['points'];
+        if (kind == 'rect') {
+          if (flat is List && flat.length >= 4) {
+            final x0 = (flat[0] as num).toDouble();
+            final y0 = (flat[1] as num).toDouble();
+            final x1 = (flat[2] as num).toDouble();
+            final y1 = (flat[3] as num).toDouble();
+            final minX = math.min(x0, x1);
+            final maxX = math.max(x0, x1);
+            final minY = math.min(y0, y1);
+            final maxY = math.max(y0, y1);
+            return [
+              Offset(minX, minY),
+              Offset(maxX, minY),
+              Offset(maxX, maxY),
+              Offset(minX, maxY),
+            ];
+          }
+          if (shape['x'] != null) {
+            final x = (shape['x'] as num).toDouble();
+            final y = (shape['y'] as num).toDouble();
+            final w = (shape['w'] as num).toDouble();
+            final h = (shape['h'] as num).toDouble();
+            return [
+              Offset(x, y),
+              Offset(x + w, y),
+              Offset(x + w, y + h),
+              Offset(x, y + h),
+            ];
+          }
+          return const [];
+        }
         if (flat is! List) return const [];
         return [
           for (var i = 0; i + 1 < flat.length; i += 2)
@@ -2075,12 +2216,12 @@ class PageEditorState extends State<PageEditor> {
     ];
   }
 
-  /// Nearest vertex handle to a screen point, within 16px, or null.
+  /// Nearest vertex handle to a screen point, within 18px, or null.
   int? _nearestVertex(Offset local) {
     final pts = _selectedVertices;
     if (!_vertexEdit || pts == null) return null;
     int best = -1;
-    var bestD = 16.0;
+    var bestD = 18.0;
     for (var i = 0; i < pts.length; i++) {
       final d = (vp.pageToScreen(pts[i]) - local).distance;
       if (d < bestD) {
@@ -2214,6 +2355,19 @@ class PageEditorState extends State<PageEditor> {
                             setState(() {});
                             return;
                           }
+                          // Vertex handle editing takes precedence over
+                          // select/fill/eyedropper/draw so handles are always
+                          // clickable even when the Select tool is active.
+                          if (_vertexEdit && _isDrawKind(e.kind)) {
+                            final idx = _nearestVertex(e.localPosition);
+                            if (idx != null) {
+                              setState(() {
+                                _dragVertex = idx;
+                                _dragPos = vp.screenToPage(e.localPosition);
+                              });
+                              return;
+                            }
+                          }
                           if (_mode == 'eyedropper') {
                             _pickColorAt(vp.screenToPage(e.localPosition));
                             return;
@@ -2254,16 +2408,6 @@ class PageEditorState extends State<PageEditor> {
                               });
                             }
                             return;
-                          }
-                          if (_vertexEdit && _isDrawKind(e.kind)) {
-                            final idx = _nearestVertex(e.localPosition);
-                            if (idx != null) {
-                              setState(() {
-                                _dragVertex = idx;
-                                _dragPos = vp.screenToPage(e.localPosition);
-                              });
-                              return;
-                            }
                           }
                           if (_isDrawKind(e.kind)) {
                             _drawing = true;
@@ -2365,6 +2509,8 @@ class PageEditorState extends State<PageEditor> {
                           _floatingHandle = null;
                           _floatingDragStartPage = null;
                           _floatingStartRect = null;
+                          _dragVertex = null;
+                          _dragPos = null;
                           // BUG-R3-04: palm rejection / system takeover must
                           // not leave the stroke session open.
                           _panDrag = false;
@@ -2496,9 +2642,12 @@ class PageEditorState extends State<PageEditor> {
                       ),
                       IgnorePointer(
                         child: CustomPaint(
+                          key: const Key('cell-overlay-paint'),
                           painter: _CellOverlayPainter(
-                            _cellBorders,
+                            _cellRenders,
                             vp,
+                            selectedCellId: _selectedCellId,
+                            draggingVertex: _dragVertex != null,
                             polyPts: _polyPts,
                             handles: _vertexHandles(),
                             selRect: _selDragStart != null &&
@@ -2657,6 +2806,70 @@ class PageEditorState extends State<PageEditor> {
                                     _selBtn(
                                         'Deselect', Icons.close, _selClear),
                                   ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        )
+                      else if (_selectedCellId != null)
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          bottom: 8,
+                          child: Center(
+                            child: Material(
+                              key: const Key('selected-cell-bar'),
+                              elevation: 4,
+                              borderRadius: BorderRadius.circular(10),
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .surfaceContainer,
+                              child: Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 8),
+                                child: SingleChildScrollView(
+                                  scrollDirection: Axis.horizontal,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        _selectedCellId!,
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .labelMedium,
+                                      ),
+                                      const SizedBox(width: 4),
+                                      _selBtn(
+                                        _vertexEdit
+                                            ? 'Done editing vertices'
+                                            : 'Edit vertices',
+                                        _vertexEdit
+                                            ? Icons.check
+                                            : Icons.edit_attributes,
+                                        () => setState(
+                                            () => _vertexEdit = !_vertexEdit),
+                                      ),
+                                      _selBtn(
+                                        'Cell style',
+                                        Icons.tune,
+                                        () =>
+                                            _openCellStyle(_selectedCellId!),
+                                      ),
+                                      _selBtn(
+                                        'Delete cell',
+                                        Icons.delete_outline,
+                                        () => _deleteCell(_selectedCellId!),
+                                      ),
+                                      _selBtn(
+                                        'Deselect cell',
+                                        Icons.close,
+                                        () => setState(() {
+                                          _selectedCellId = null;
+                                          _vertexEdit = false;
+                                        }),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
                             ),
@@ -3100,6 +3313,13 @@ class PageEditorState extends State<PageEditor> {
             },
             onToggleVertexEdit: () =>
                 setState(() => _vertexEdit = !_vertexEdit),
+            onStyleCell: (cid) async {
+              if (!isCurrent) {
+                await _openPage(p.id);
+                if (!mounted) return;
+              }
+              await _openCellStyle(cid);
+            },
             onDeleteCell: (cid) async {
               if (!isCurrent) {
                 await _openPage(p.id);
@@ -3123,18 +3343,45 @@ class PageEditorState extends State<PageEditor> {
   }
 }
 
+/// Render metadata for one comic panel cell on the page overlay.
+class _StyledCellBorder {
+  const _StyledCellBorder({
+    required this.id,
+    required this.polygons,
+    required this.borderWidth,
+    required this.borderColor,
+    required this.gutterEnabled,
+    required this.onTop,
+  });
+
+  final String id;
+  final List<List<Offset>> polygons;
+  final double borderWidth;
+  final Color borderColor;
+  final bool gutterEnabled;
+  final bool onTop;
+
+  /// Layer order: 0 = on bottom (gutter off), 1 = normal (gutter on),
+  /// 2 = on top (gutter off).
+  int get layer => gutterEnabled ? 1 : (onTop ? 2 : 0);
+}
+
 /// Cell borders over the raster, under the same viewport transform.
 class _CellOverlayPainter extends CustomPainter {
   _CellOverlayPainter(
-    this.borders,
+    this.cells,
     this.vp, {
+    this.selectedCellId,
+    this.draggingVertex = false,
     this.polyPts = const [],
     this.handles = const [],
     this.selRect,
   }) : super(repaint: vp);
 
-  final List<List<Offset>> borders;
+  final List<_StyledCellBorder> cells;
   final CanvasViewport vp;
+  final String? selectedCellId;
+  final bool draggingVertex;
 
   /// In-progress polygon placement (page space).
   final List<Offset> polyPts;
@@ -3145,6 +3392,15 @@ class _CellOverlayPainter extends CustomPainter {
   /// In-progress shape-selection drag box (page space).
   final Rect? selRect;
 
+  static Path _pathFor(List<List<Offset>> polygons) {
+    final p = Path();
+    for (final poly in polygons) {
+      if (poly.length < 2) continue;
+      p.addPolygon(poly, true);
+    }
+    return p;
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
     final s = vp.scale == 0 ? 1.0 : vp.scale;
@@ -3153,43 +3409,102 @@ class _CellOverlayPainter extends CustomPainter {
     canvas.translate(vp.offsetX, vp.offsetY);
     if (vp.rotation != 0) canvas.rotate(vp.rotation);
     canvas.scale(s);
-    if (borders.isNotEmpty) {
-      final paint = Paint()
-        ..color = const Color(0xFF101014)
-        ..style = PaintingStyle.stroke
-        // Constant on-screen width: the canvas is scaled by vp.scale, so divide
-        // the desired screen width back out (same trick as _PaperPainter).
-        ..strokeWidth = 2 / s;
-      for (final poly in borders) {
-        if (poly.length < 2) continue;
-        canvas.drawPath(Path()..addPolygon(poly, true), paint);
+
+    if (cells.isNotEmpty) {
+      final sorted = List<_StyledCellBorder>.of(cells)
+        ..sort((a, b) => a.layer.compareTo(b.layer));
+
+      // Precompute filled paths per layer so lower-layer cells clip cleanly
+      // behind overlapping higher-layer cells when gutter is disabled.
+      final layerPaths = <int, Path>{};
+      for (final cell in sorted) {
+        final cellPath = _pathFor(cell.polygons);
+        final prev = layerPaths[cell.layer];
+        layerPaths[cell.layer] = prev == null
+            ? cellPath
+            : Path.combine(PathOperation.union, prev, cellPath);
+      }
+
+      final pageBoundsPath = Path()
+        ..addRect(const Rect.fromLTWH(-4096, -4096, 16384, 16384));
+
+      for (final cell in sorted) {
+        final cellPath = _pathFor(cell.polygons);
+        // Combine all cells strictly above this cell's layer.
+        Path? higherUnion;
+        for (final entry in layerPaths.entries) {
+          if (entry.key <= cell.layer) continue;
+          higherUnion = higherUnion == null
+              ? entry.value
+              : Path.combine(PathOperation.union, higherUnion, entry.value);
+        }
+
+        canvas.save();
+        if (higherUnion != null) {
+          canvas.clipPath(
+            Path.combine(PathOperation.difference, pageBoundsPath, higherUnion),
+          );
+        }
+        if (cell.id == selectedCellId) {
+          canvas.drawPath(
+            cellPath,
+            Paint()
+              ..color = const Color(0x661E88E5)
+              ..style = PaintingStyle.stroke
+              ..strokeJoin = StrokeJoin.miter
+              ..strokeWidth = (math.max(cell.borderWidth, 1.5) + 4) / s,
+          );
+        }
+        if (cell.borderWidth > 0) {
+          canvas.drawPath(
+            cellPath,
+            Paint()
+              ..color = cell.borderColor
+              ..style = PaintingStyle.stroke
+              ..strokeJoin = StrokeJoin.miter
+              ..strokeCap = StrokeCap.square
+              ..strokeWidth = cell.borderWidth / s,
+          );
+        }
+        canvas.restore();
       }
     }
+
     if (polyPts.length >= 2) {
       final paint = Paint()
         ..color = const Color(0xFF1E88E5)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 2 / s;
-      final path = Path()
-        ..moveTo(polyPts.first.dx, polyPts.first.dy);
+      final path = Path()..moveTo(polyPts.first.dx, polyPts.first.dy);
       for (final p in polyPts.skip(1)) {
         path.lineTo(p.dx, p.dy);
       }
       canvas.drawPath(path, paint);
     }
+
     if (handles.isNotEmpty) {
+      if (draggingVertex && handles.length >= 3) {
+        canvas.drawPath(
+          Path()..addPolygon(handles, true),
+          Paint()
+            ..color = const Color(0xFF1E88E5)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2 / s,
+        );
+      }
       final dot = Paint()
         ..color = Colors.white
         ..style = PaintingStyle.fill;
       final ring = Paint()
-        ..color = const Color(0xFF101014)
+        ..color = const Color(0xFF1E88E5)
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.5 / s;
+        ..strokeWidth = 2 / s;
       for (final h in handles) {
         canvas.drawCircle(h, 6 / s, dot);
         canvas.drawCircle(h, 6 / s, ring);
       }
     }
+
     final sel = selRect;
     if (sel != null) {
       canvas.drawRect(
@@ -3205,7 +3520,9 @@ class _CellOverlayPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_CellOverlayPainter old) =>
-      old.borders != borders ||
+      old.cells != cells ||
+      old.selectedCellId != selectedCellId ||
+      old.draggingVertex != draggingVertex ||
       old.polyPts != polyPts ||
       old.handles != handles ||
       old.selRect != selRect;
@@ -3234,12 +3551,17 @@ class _AntsHostPainter extends CustomPainter {
   bool shouldRepaint(_AntsHostPainter old) => old.ants != ants;
 }
 
-/// Slice J: per-page gutter + border thickness dialog.
+/// Slice J: per-page gutter + border thickness + page-wide border color dialog.
 class _PageSetupDialog extends StatefulWidget {
-  const _PageSetupDialog({required this.gutter, required this.border});
+  const _PageSetupDialog({
+    required this.gutter,
+    required this.border,
+    required this.borderColor,
+  });
 
   final double gutter;
   final double border;
+  final Color borderColor;
 
   @override
   State<_PageSetupDialog> createState() => _PageSetupDialogState();
@@ -3248,48 +3570,104 @@ class _PageSetupDialog extends StatefulWidget {
 class _PageSetupDialogState extends State<_PageSetupDialog> {
   late double _gutter = widget.gutter.clamp(0, 80);
   late double _border = widget.border.clamp(0, 12);
+  late Color _borderColor = widget.borderColor;
 
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
     return AlertDialog(
       title: const Text('Page setup'),
       content: SizedBox(
-        width: 340,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              children: [
-                SizedBox(width: 110, child: Text('Gutter: ${_gutter.round()}')),
-                Expanded(
-                  child: Slider(
-                    min: 0,
-                    max: 80,
-                    value: _gutter,
-                    divisions: 80,
-                    label: '${_gutter.round()}',
-                    onChanged: (v) => setState(() => _gutter = v),
+        width: 360,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  SizedBox(width: 110, child: Text('Gutter: ${_gutter.round()}')),
+                  Expanded(
+                    child: Slider(
+                      min: 0,
+                      max: 80,
+                      value: _gutter,
+                      divisions: 80,
+                      label: '${_gutter.round()}',
+                      onChanged: (v) => setState(() => _gutter = v),
+                    ),
                   ),
-                ),
-              ],
-            ),
-            Row(
-              children: [
-                SizedBox(
-                    width: 110, child: Text('Border: ${_border.toStringAsFixed(1)}')),
-                Expanded(
-                  child: Slider(
-                    min: 0,
-                    max: 12,
-                    value: _border,
-                    divisions: 24,
-                    label: _border.toStringAsFixed(1),
-                    onChanged: (v) => setState(() => _border = v),
+                ],
+              ),
+              Row(
+                children: [
+                  SizedBox(
+                      width: 110,
+                      child: Text('Border: ${_border.toStringAsFixed(1)}')),
+                  Expanded(
+                    child: Slider(
+                      min: 0,
+                      max: 12,
+                      value: _border,
+                      divisions: 24,
+                      label: _border.toStringAsFixed(1),
+                      onChanged: (v) => setState(() => _border = v),
+                    ),
                   ),
-                ),
-              ],
-            ),
-          ],
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Text('Border color: ${colorName(_borderColor)}'),
+                  const SizedBox(width: 8),
+                  Container(
+                    width: 18,
+                    height: 18,
+                    decoration: BoxDecoration(
+                      color: _borderColor,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: cs.outline),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final sw in kInkSwatches.take(12))
+                    Tooltip(
+                      message: 'Border color: ${sw.$1}',
+                      child: InkWell(
+                        key: ValueKey<String>('page-border-color-${sw.$1}'),
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () => setState(() => _borderColor = sw.$2),
+                        child: Container(
+                          width: 24,
+                          height: 24,
+                          decoration: BoxDecoration(
+                            color: sw.$2,
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: colorToHex(_borderColor) ==
+                                      colorToHex(sw.$2)
+                                  ? cs.primary
+                                  : cs.outlineVariant,
+                              width: colorToHex(_borderColor) ==
+                                      colorToHex(sw.$2)
+                                  ? 2.5
+                                  : 1,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
       actions: [
@@ -3298,7 +3676,193 @@ class _PageSetupDialogState extends State<_PageSetupDialog> {
           child: const Text('Cancel'),
         ),
         FilledButton(
-          onPressed: () => Navigator.pop(context, (_gutter, _border)),
+          onPressed: () =>
+              Navigator.pop(context, (_gutter, _border, _borderColor)),
+          child: const Text('Apply'),
+        ),
+      ],
+    );
+  }
+}
+
+class _CellStyleResult {
+  const _CellStyleResult({
+    required this.borderWidth,
+    required this.borderColor,
+    required this.gutterEnabled,
+    required this.onTop,
+  });
+
+  final double? borderWidth;
+  final Color? borderColor;
+  final bool gutterEnabled;
+  final bool onTop;
+}
+
+/// Per-cell style & overlap dialog: border thickness/color overrides, gutter
+/// on/off (allow overlap), and on-top / on-bottom stacking when gutter is off.
+class _CellStyleDialog extends StatefulWidget {
+  const _CellStyleDialog({
+    required this.cellId,
+    required this.pageBorderWidth,
+    required this.pageBorderColor,
+    required this.borderWidth,
+    required this.borderColor,
+    required this.gutterEnabled,
+    required this.onTop,
+  });
+
+  final String cellId;
+  final double pageBorderWidth;
+  final Color pageBorderColor;
+  final double? borderWidth;
+  final Color? borderColor;
+  final bool gutterEnabled;
+  final bool onTop;
+
+  @override
+  State<_CellStyleDialog> createState() => _CellStyleDialogState();
+}
+
+class _CellStyleDialogState extends State<_CellStyleDialog> {
+  late bool _customWidth = widget.borderWidth != null;
+  late double _width =
+      (widget.borderWidth ?? widget.pageBorderWidth).clamp(0, 12);
+  late bool _customColor = widget.borderColor != null;
+  late Color _color = widget.borderColor ?? widget.pageBorderColor;
+  late bool _gutterEnabled = widget.gutterEnabled;
+  late bool _onTop = widget.onTop;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return AlertDialog(
+      title: Text('Cell style — ${widget.cellId}'),
+      content: SizedBox(
+        width: 360,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SwitchListTile(
+                key: const Key('cell-custom-width-switch'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Custom border thickness'),
+                subtitle: Text(_customWidth
+                    ? '${_width.toStringAsFixed(1)} px'
+                    : 'Using page default (${widget.pageBorderWidth.toStringAsFixed(1)} px)'),
+                value: _customWidth,
+                onChanged: (v) => setState(() => _customWidth = v),
+              ),
+              if (_customWidth)
+                Slider(
+                  key: const Key('cell-border-width-slider'),
+                  min: 0,
+                  max: 12,
+                  divisions: 24,
+                  value: _width,
+                  label: _width.toStringAsFixed(1),
+                  onChanged: (v) => setState(() => _width = v),
+                ),
+              const Divider(height: 16),
+              SwitchListTile(
+                key: const Key('cell-custom-color-switch'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Custom border color'),
+                subtitle: Text(_customColor
+                    ? colorName(_color)
+                    : 'Using page default (${colorName(widget.pageBorderColor)})'),
+                value: _customColor,
+                onChanged: (v) => setState(() => _customColor = v),
+              ),
+              if (_customColor) ...[
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final sw in kInkSwatches.take(12))
+                      Tooltip(
+                        message: 'Cell border color: ${sw.$1}',
+                        child: InkWell(
+                          key: ValueKey<String>('cell-border-color-${sw.$1}'),
+                          borderRadius: BorderRadius.circular(14),
+                          onTap: () => setState(() => _color = sw.$2),
+                          child: Container(
+                            width: 24,
+                            height: 24,
+                            decoration: BoxDecoration(
+                              color: sw.$2,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: colorToHex(_color) == colorToHex(sw.$2)
+                                    ? cs.primary
+                                    : cs.outlineVariant,
+                                width: colorToHex(_color) == colorToHex(sw.$2)
+                                    ? 2.5
+                                    : 1,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+              const Divider(height: 16),
+              SwitchListTile(
+                key: const Key('cell-gutter-switch'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Gutter'),
+                subtitle: Text(_gutterEnabled
+                    ? 'Other cells reform around this cell with page gutter'
+                    : 'Gutter off — other cells can overlap this cell'),
+                value: _gutterEnabled,
+                onChanged: (v) => setState(() => _gutterEnabled = v),
+              ),
+              if (!_gutterEnabled) ...[
+                const SizedBox(height: 8),
+                const Text('Overlap stacking'),
+                const SizedBox(height: 6),
+                SegmentedButton<bool>(
+                  key: const Key('cell-stacking-segmented'),
+                  segments: const [
+                    ButtonSegment<bool>(
+                      value: true,
+                      label: Text('On top'),
+                      icon: Icon(Icons.flip_to_front, size: 16),
+                    ),
+                    ButtonSegment<bool>(
+                      value: false,
+                      label: Text('On bottom'),
+                      icon: Icon(Icons.flip_to_back, size: 16),
+                    ),
+                  ],
+                  selected: {_onTop},
+                  onSelectionChanged: (s) =>
+                      setState(() => _onTop = s.first),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(
+            context,
+            _CellStyleResult(
+              borderWidth: _customWidth ? _width : null,
+              borderColor: _customColor ? _color : null,
+              gutterEnabled: _gutterEnabled,
+              onTop: _onTop,
+            ),
+          ),
           child: const Text('Apply'),
         ),
       ],
@@ -4312,6 +4876,26 @@ const List<(String, Color)> kInkSwatches = <(String, Color)>[
   ('paper gray', Color(0xFFE0E0E0)),
   ('skin', Color(0xFFE8B88A)),
 ];
+
+String colorToHex(Color c) {
+  final r = (c.r * 255).round().clamp(0, 255);
+  final g = (c.g * 255).round().clamp(0, 255);
+  final b = (c.b * 255).round().clamp(0, 255);
+  final v = (r << 16) | (g << 8) | b;
+  return '#${v.toRadixString(16).padLeft(6, '0').toUpperCase()}';
+}
+
+Color parseHexColor(
+  String? raw, {
+  Color fallback = const Color(0xFF101014),
+}) {
+  if (raw == null) return fallback;
+  final s = raw.trim().replaceFirst('#', '');
+  if (s.length != 6) return fallback;
+  final rgb = int.tryParse(s, radix: 16);
+  if (rgb == null) return fallback;
+  return Color(0xFF000000 | rgb);
+}
 
 String colorName(Color c) {
   int hex(Color x) =>

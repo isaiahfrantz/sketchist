@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart'
@@ -108,8 +109,24 @@ class FakeLibraryBackend implements LibraryBackend {
   final List<String> appliedTemplates = [];
 
   // slice J: per-page setup state + applied calls
-  PageSetupDto pageSetupValue = const PageSetupDto(gutter: 20, borderWidth: 2);
-  final List<(String, String, double, double)> setupCalls = [];
+  PageSetupDto pageSetupValue = const PageSetupDto(
+    gutter: 20,
+    borderWidth: 2,
+    borderColor: '#101014',
+  );
+  final List<(String, String, double, double, String)> setupCalls = [];
+  final List<(String, String, String, int, double, double)> moveVertexCalls =
+      [];
+  final List<
+      ({
+        String bookId,
+        String pageId,
+        String cellId,
+        double? borderWidth,
+        String? borderColor,
+        bool gutterEnabled,
+        bool onTop,
+      })> cellStyleCalls = [];
   int nextSurface = 100;
   int savedSurfaces = 0;
 
@@ -254,8 +271,10 @@ class FakeLibraryBackend implements LibraryBackend {
     int index,
     double x,
     double y,
-  ) async =>
-      true;
+  ) async {
+    moveVertexCalls.add((bookId, pageId, cellId, index, x, y));
+    return true;
+  }
 
   @override
   Future<PageSetupDto?> fetchPageSetup(String bookId, String pageId) async =>
@@ -267,9 +286,58 @@ class FakeLibraryBackend implements LibraryBackend {
     String pageId,
     double gutter,
     double borderWidth,
+    String borderColor,
   ) async {
-    setupCalls.add((bookId, pageId, gutter, borderWidth));
-    pageSetupValue = PageSetupDto(gutter: gutter, borderWidth: borderWidth);
+    setupCalls.add((bookId, pageId, gutter, borderWidth, borderColor));
+    pageSetupValue = PageSetupDto(
+      gutter: gutter,
+      borderWidth: borderWidth,
+      borderColor: borderColor,
+    );
+    return true;
+  }
+
+  @override
+  Future<bool> setCellStyle(
+    String bookId,
+    String pageId,
+    String cellId, {
+    double? borderWidth,
+    String? borderColor,
+    required bool gutterEnabled,
+    required bool onTop,
+  }) async {
+    cellStyleCalls.add((
+      bookId: bookId,
+      pageId: pageId,
+      cellId: cellId,
+      borderWidth: borderWidth,
+      borderColor: borderColor,
+      gutterEnabled: gutterEnabled,
+      onTop: onTop,
+    ));
+    final list = cellsByPage['$bookId/$pageId'];
+    if (list != null) {
+      for (var i = 0; i < list.length; i++) {
+        final map = jsonDecode(list[i]) as Map<String, dynamic>;
+        if (map['id'] == cellId) {
+          if (borderWidth != null) {
+            map['borderWidth'] = borderWidth;
+          } else {
+            map.remove('borderWidth');
+          }
+          if (borderColor != null) {
+            map['borderColor'] = borderColor;
+          } else {
+            map.remove('borderColor');
+          }
+          map['gutterEnabled'] = gutterEnabled;
+          map['onTop'] = onTop;
+          list[i] = jsonEncode(map);
+          break;
+        }
+      }
+    }
     return true;
   }
 
@@ -1612,10 +1680,15 @@ void main() {
     expect(find.text('Page setup'), findsOneWidget);
     expect(find.text('Gutter: 20'), findsOneWidget);
     expect(find.text('Border: 2.0'), findsOneWidget);
+    expect(find.text('Border color: black'), findsOneWidget);
     // drag the border slider (second one) right to raise the width
     await tester.drag(find.byType(Slider).last, const Offset(60, 0));
     await tester.pumpAndSettle();
     expect(find.text('Border: 2.0'), findsNothing);
+    // pick red for the page-wide border line color
+    await tester.tap(find.byKey(const ValueKey<String>('page-border-color-red')));
+    await tester.pumpAndSettle();
+    expect(find.text('Border color: red'), findsOneWidget);
     await tester.tap(find.text('Apply'));
     await tester.pumpAndSettle();
     expect(lib.setupCalls, hasLength(1));
@@ -1624,6 +1697,150 @@ void main() {
     expect(call.$2, 'p1');
     expect(call.$3, 20, reason: 'gutter untouched');
     expect(call.$4, greaterThan(2), reason: 'border slider moved right');
+    expect(call.$5, '#D32F2F', reason: 'border color saved as hex');
+  });
+
+  testWidgets(
+      'vertex editing exposes all 4 rect corners and drags without select box',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final lib = FakeLibraryBackend(isConfigured: true);
+    lib.pagesByBook['b1'] = [const PageRefDto(id: 'p1', docId: 'b1--p1')];
+    lib.cellsByPage['b1/p1'] = [
+      '{"id":"cell-1","shape":{"kind":"rect","points":[200,200,800,600]}}',
+    ];
+    final sel = FakeSelectionBackend();
+    final vp = CanvasViewport();
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          selectionBackend: sel,
+          viewport: vp,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Select cell-1 in the left sidebar and enter vertex-edit mode while the
+    // default Select tool is still active.
+    await tester.tap(find.text('cell-1'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('selected-cell-bar')), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Edit vertices of cell-1'));
+    await tester.pumpAndSettle();
+
+    // Verify the overlay painter receives all 4 corners of the rect cell.
+    final overlayWidget = tester.widget<CustomPaint>(
+      find.byKey(const Key('cell-overlay-paint')),
+    );
+    final dynamic painter = overlayWidget.painter;
+    expect((painter.handles as List<Offset>).length, 4,
+        reason: 'rect cells must expose handles on all 4 corners');
+
+    // Drag the top-right corner (index 1: page (800, 200)) to the right using
+    // a mouse gesture — must drag the vertex instead of drawing a select box.
+    final paneBox = tester.getTopLeft(find.byKey(const Key('cell-overlay-paint')));
+    final handleScreen = paneBox + vp.pageToScreen(const Offset(800, 200));
+    final targetScreen = handleScreen + const Offset(40, 20);
+    final gesture = await tester.startGesture(
+      handleScreen,
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump();
+    await gesture.moveTo(targetScreen);
+    await tester.pump();
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    expect(sel.shapeCalls, isEmpty,
+        reason: 'dragging a vertex handle must not draw a selection box');
+    expect(lib.moveVertexCalls, hasLength(1));
+    final mv = lib.moveVertexCalls.single;
+    expect(mv.$3, 'cell-1');
+    expect(mv.$4, 1, reason: 'index 1 corresponds to the top-right corner');
+    expect(mv.$5, greaterThan(800));
+  });
+
+  testWidgets(
+      'cell style dialog sets custom border, disables gutter, and toggles on top/bottom',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final lib = FakeLibraryBackend(isConfigured: true);
+    lib.pagesByBook['b1'] = [const PageRefDto(id: 'p1', docId: 'b1--p1')];
+    lib.cellsByPage['b1/p1'] = [
+      '{"id":"cell-1","shape":{"kind":"rect","points":[100,100,600,500]}}',
+    ];
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('cell-1'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Cell style'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Cell style — cell-1'), findsOneWidget);
+    // Enable custom thickness & custom color.
+    await tester.tap(find.byKey(const Key('cell-custom-width-switch')));
+    await tester.pumpAndSettle();
+    await tester.drag(
+      find.byKey(const Key('cell-border-width-slider')),
+      const Offset(80, 0),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('cell-custom-color-switch')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey<String>('cell-border-color-blue')));
+    await tester.pumpAndSettle();
+
+    // Stacking control only appears once Gutter is turned off.
+    expect(find.byKey(const Key('cell-stacking-segmented')), findsNothing);
+    await tester.tap(find.byKey(const Key('cell-gutter-switch')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('cell-stacking-segmented')), findsOneWidget);
+
+    await tester.tap(find.text('On bottom'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Apply'));
+    await tester.pumpAndSettle();
+
+    expect(lib.cellStyleCalls, hasLength(1));
+    final st = lib.cellStyleCalls.single;
+    expect(st.cellId, 'cell-1');
+    expect(st.borderWidth, greaterThan(2.0));
+    expect(st.borderColor, '#1976D2');
+    expect(st.gutterEnabled, isFalse);
+    expect(st.onTop, isFalse);
   });
 
   testWidgets('storage dialog configures a provider and syncs',

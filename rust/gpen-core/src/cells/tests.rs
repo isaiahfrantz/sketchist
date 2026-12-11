@@ -736,3 +736,55 @@ fn degenerate_shapes_do_not_panic() {
     assert!(!point_in_polygon(pt(0.0, 0.0), &[]));
     assert!(nearest_point_on_polygon(pt(0.0, 0.0), &[]).is_none());
 }
+
+#[test]
+fn subtract_polygon_reforms_corner_bite_into_l_shape_with_gutter() {
+    let big = vec![pt(64.0, 88.0), pt(1536.0, 88.0), pt(1536.0, 2112.0), pt(64.0, 2112.0)];
+    let inset = vec![pt(64.0, 88.0), pt(500.0, 88.0), pt(500.0, 500.0), pt(64.0, 500.0)];
+    let obstacle = inflate_polygon_miter(&inset, 20.0);
+    let reformed = subtract_polygon(&big, &obstacle).expect("must reform");
+    assert_eq!(reformed.len(), 6, "L-shape has 6 crisp corners: {reformed:?}");
+    // Point inside the corner inset (and its 20px gutter) must now be outside.
+    assert!(!point_in_polygon(pt(200.0, 200.0), &reformed));
+    assert!(!point_in_polygon(pt(510.0, 200.0), &reformed));
+    // Point past the 20px gutter stays inside.
+    assert!(point_in_polygon(pt(530.0, 200.0), &reformed));
+    assert!(point_in_polygon(pt(200.0, 530.0), &reformed));
+}
+
+#[test]
+fn subtract_polygon_handles_disjoint_swallowed_and_interior_island() {
+    let a = vec![pt(100.0, 100.0), pt(500.0, 100.0), pt(500.0, 500.0), pt(100.0, 500.0)];
+    let far = vec![pt(600.0, 100.0), pt(800.0, 100.0), pt(800.0, 500.0), pt(600.0, 500.0)];
+    assert!(subtract_polygon(&a, &far).is_none());
+
+    let huge = vec![pt(0.0, 0.0), pt(900.0, 0.0), pt(900.0, 900.0), pt(0.0, 900.0)];
+    let swallowed = subtract_polygon(&a, &huge).expect("swallowed");
+    assert!(swallowed.is_empty());
+
+    // Island strictly inside `a`: reforms into a C-shape excluding the island center.
+    let island = vec![pt(240.0, 240.0), pt(360.0, 240.0), pt(360.0, 360.0), pt(240.0, 360.0)];
+    let wrapped = subtract_polygon(&a, &island).expect("wrapped");
+    assert!(wrapped.len() >= 6);
+    assert!(!point_in_polygon(pt(300.0, 300.0), &wrapped));
+    assert!(point_in_polygon(pt(130.0, 130.0), &wrapped));
+}
+
+#[test]
+fn shift_interior_edges_widens_and_narrows_grid_gutter() {
+    let content = Box { x: 64.0, y: 88.0, w: 1472.0, h: 2024.0 };
+    // Top-left cell of a 2x2 grid with gutter=20: right=790, bottom=1090
+    let tl = vec![pt(64.0, 88.0), pt(790.0, 88.0), pt(790.0, 1090.0), pt(64.0, 1090.0)];
+    // Increase gutter 20 -> 60 (delta = +20)
+    let wider = shift_interior_edges(&tl, 20.0, content).expect("wider");
+    let b = shape_bounds(&CellShape { kind: CellShapeKind::Polygon, points: wider.clone() });
+    approx(b.x, 64.0, 1e-6);
+    approx(b.y, 88.0, 1e-6);
+    approx(b.x + b.w, 770.0, 1e-6);
+    approx(b.y + b.h, 1070.0, 1e-6);
+    // Decrease gutter 60 -> 10 (delta = -25)
+    let narrower = shift_interior_edges(&wider, -25.0, content).expect("narrower");
+    let b2 = shape_bounds(&CellShape { kind: CellShapeKind::Polygon, points: narrower });
+    approx(b2.x + b2.w, 795.0, 1e-6);
+    approx(b2.y + b2.h, 1095.0, 1e-6);
+}

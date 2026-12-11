@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'stroke.dart';
 
-// These functions are ignored because they are not marked as `pub`: `border_of`, `flat`, `kind_of`, `parse_cell_shape`, `repeat_kind_of`, `shape_kind_of`, `shape_of`, `shape_to_json`, `style_of`
+// These functions are ignored because they are not marked as `pub`: `border_of`, `cell_gutter_enabled`, `flat`, `hex_to_rgb`, `kind_of`, `normalize_hex_color`, `parse_cell_shape`, `reflow_page_gutter`, `reform_cells_around`, `repeat_kind_of`, `shape_kind_of`, `shape_of`, `shape_to_json`, `style_of`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Flattened closed polygon of a shape ([x0,y0,x1,y1,...]).
@@ -91,6 +91,7 @@ Future<List<String>?> cellsApplyTemplate({
 );
 
 /// Place one cell from a kind + flat page-space points (polygon tool, import).
+/// Existing `gutterEnabled` cells automatically reform around the new cell.
 Future<String?> cellsAddShape({
   required String bookId,
   required String pageId,
@@ -120,6 +121,9 @@ Future<List<String>?> cellsAddGrid({
 );
 
 /// Move one vertex of a stored cell shape (drag-edit), clamped to the page.
+/// Rect cells automatically promote to 4-vertex polygons so every corner is
+/// independently editable. After the edit, overlapped `gutterEnabled` cells
+/// reform around the edited cell (including the page gutter).
 Future<bool> cellsMoveVertex({
   required String bookId,
   required String pageId,
@@ -134,6 +138,28 @@ Future<bool> cellsMoveVertex({
   index: index,
   x: x,
   y: y,
+);
+
+/// Update per-cell border width/color overrides, gutter toggle, and overlap
+/// stacking (`on_top` when `gutter_enabled == false`). Passing `None` for
+/// `border_width` or `None`/empty for `border_color` clears the override to
+/// inherit the page-wide default.
+Future<bool> cellsSetStyle({
+  required String bookId,
+  required String pageId,
+  required String cellId,
+  double? borderWidth,
+  String? borderColor,
+  required bool gutterEnabled,
+  required bool onTop,
+}) => RustLib.instance.api.crateCellsCellsSetStyle(
+  bookId: bookId,
+  pageId: pageId,
+  cellId: cellId,
+  borderWidth: borderWidth,
+  borderColor: borderColor,
+  gutterEnabled: gutterEnabled,
+  onTop: onTop,
 );
 
 enum BorderStyleDto { solid, calligraphy, jagged, dashed, none }

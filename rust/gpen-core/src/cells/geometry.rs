@@ -404,3 +404,463 @@ pub fn fit_shape_to_box(shape: &CellShape, b: Box) -> CellShape {
             .collect(),
     }
 }
+
+/// Signed area in screen coordinates (+x right, +y down): positive = visually
+/// clockwise, where inward normal of directed edge (u -> v) is (-dy, dx).
+pub fn polygon_signed_area(poly: &[Pt]) -> f64 {
+    let n = poly.len();
+    if n < 3 {
+        return 0.0;
+    }
+    let mut s = 0.0;
+    for i in 0..n {
+        let a = poly[i];
+        let b = poly[(i + 1) % n];
+        s += a.x * b.y - b.x * a.y;
+    }
+    s * 0.5
+}
+
+fn clean_ring(poly: &[Pt]) -> Vec<Pt> {
+    let mut out: Vec<Pt> = Vec::with_capacity(poly.len());
+    for &p in poly {
+        if out
+            .last()
+            .is_none_or(|q| (p.x - q.x).hypot(p.y - q.y) > 1e-5)
+        {
+            out.push(p);
+        }
+    }
+    while out.len() > 1
+        && (out[0].x - out.last().unwrap().x).hypot(out[0].y - out.last().unwrap().y) <= 1e-5
+    {
+        out.pop();
+    }
+    out
+}
+
+fn ensure_cw(poly: &[Pt]) -> Vec<Pt> {
+    let mut r = clean_ring(poly);
+    if polygon_signed_area(&r) < 0.0 {
+        r.reverse();
+    }
+    r
+}
+
+fn simplify_collinear(poly: &[Pt]) -> Vec<Pt> {
+    let mut pts = clean_ring(poly);
+    let mut changed = true;
+    while changed && pts.len() > 3 {
+        changed = false;
+        let n = pts.len();
+        let mut next = Vec::with_capacity(n);
+        for i in 0..n {
+            let a = pts[(i + n - 1) % n];
+            let b = pts[i];
+            let c = pts[(i + 1) % n];
+            let abx = b.x - a.x;
+            let aby = b.y - a.y;
+            let bcx = c.x - b.x;
+            let bcy = c.y - b.y;
+            let la = abx.hypot(aby);
+            let lb = bcx.hypot(bcy);
+            if la < 1e-4 || lb < 1e-4 {
+                changed = true;
+                continue;
+            }
+            let cross = (abx * bcy - aby * bcx).abs() / (la * lb);
+            let dot = (abx * bcx + aby * bcy) / (la * lb);
+            if cross < 1e-3 && dot > 0.0 {
+                changed = true;
+                continue;
+            }
+            next.push(b);
+        }
+        pts = next;
+    }
+    pts
+}
+
+fn line_intersect(p1: Pt, p2: Pt, p3: Pt, p4: Pt) -> Option<Pt> {
+    let dx1 = p2.x - p1.x;
+    let dy1 = p2.y - p1.y;
+    let dx2 = p4.x - p3.x;
+    let dy2 = p4.y - p3.y;
+    let det = dx1 * dy2 - dy1 * dx2;
+    if det.abs() < 1e-9 {
+        return None;
+    }
+    let t = ((p3.x - p1.x) * dy2 - (p3.y - p1.y) * dx2) / det;
+    Some(Pt { x: p1.x + t * dx1, y: p1.y + t * dy1 })
+}
+
+/// Outward offset of a polygon by `d` using crisp mitered/beveled corners
+/// (sharp comic-panel gutters without 24-segment rounded arcs).
+pub fn inflate_polygon_miter(poly: &[Pt], d: f64) -> Vec<Pt> {
+    let r = ensure_cw(poly);
+    let n = r.len();
+    if n < 3 || d.abs() < 1e-9 {
+        return r;
+    }
+    // For CW ring (signed_area > 0), outward normal of (a -> b) is (dy/l, -dx/l).
+    let mut shifted: Vec<(Pt, Pt)> = Vec::with_capacity(n);
+    for i in 0..n {
+        let a = r[i];
+        let b = r[(i + 1) % n];
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let l = dx.hypot(dy);
+        if l < 1e-9 {
+            continue;
+        }
+        let nx = (dy / l) * d;
+        let ny = (-dx / l) * d;
+        shifted.push((Pt { x: a.x + nx, y: a.y + ny }, Pt { x: b.x + nx, y: b.y + ny }));
+    }
+    let m = shifted.len();
+    if m < 3 {
+        return r;
+    }
+    let miter_limit = d.abs() * 2.5 + 1.0;
+    let mut out = Vec::with_capacity(m);
+    for i in 0..m {
+        let (a1, a2) = shifted[(i + m - 1) % m];
+        let (b1, b2) = shifted[i];
+        let orig = r[i % n];
+        if let Some(ix) = line_intersect(a1, a2, b1, b2) {
+            if (ix.x - orig.x).hypot(ix.y - orig.y) <= miter_limit {
+                out.push(ix);
+                continue;
+            }
+        }
+        out.push(a2);
+        out.push(b1);
+    }
+    simplify_collinear(&out)
+}
+
+/// Shift non-margin (interior) edges of `poly` inward by `delta` (outward when
+/// negative), keeping edges that sit on the outer border of `content_box`
+/// pinned. Used when the user changes Page Setup `gutter` so existing cells
+/// visibly widen or narrow their gutters in real time.
+pub fn shift_interior_edges(poly: &[Pt], delta: f64, content_box: Box) -> Option<Vec<Pt>> {
+    if delta.abs() < 1e-6 {
+        return None;
+    }
+    let r = ensure_cw(poly);
+    let n = r.len();
+    if n < 3 {
+        return None;
+    }
+    const TOL: f64 = 3.0;
+    let left = content_box.x;
+    let right = content_box.x + content_box.w;
+    let top = content_box.y;
+    let bottom = content_box.y + content_box.h;
+    let on_margin = |a: Pt, b: Pt| -> bool {
+        ((a.x - left).abs() <= TOL && (b.x - left).abs() <= TOL)
+            || ((a.x - right).abs() <= TOL && (b.x - right).abs() <= TOL)
+            || ((a.y - top).abs() <= TOL && (b.y - top).abs() <= TOL)
+            || ((a.y - bottom).abs() <= TOL && (b.y - bottom).abs() <= TOL)
+    };
+    // CW ring inward normal is (-dy/l, dx/l).
+    let mut shifted: Vec<(Pt, Pt)> = Vec::with_capacity(n);
+    let mut any_shifted = false;
+    for i in 0..n {
+        let a = r[i];
+        let b = r[(i + 1) % n];
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let l = dx.hypot(dy);
+        if l < 1e-9 {
+            continue;
+        }
+        let d = if on_margin(a, b) { 0.0 } else { any_shifted = true; delta };
+        let nx = (-dy / l) * d;
+        let ny = (dx / l) * d;
+        shifted.push((Pt { x: a.x + nx, y: a.y + ny }, Pt { x: b.x + nx, y: b.y + ny }));
+    }
+    if !any_shifted || shifted.len() < 3 {
+        return None;
+    }
+    let m = shifted.len();
+    let mut out = Vec::with_capacity(m);
+    for i in 0..m {
+        let (a1, a2) = shifted[(i + m - 1) % m];
+        let (b1, b2) = shifted[i];
+        let pt = line_intersect(a1, a2, b1, b2).unwrap_or(a2);
+        out.push(clamp_point_to_box(pt, content_box));
+    }
+    let clean = simplify_collinear(&out);
+    if clean.len() < 3 || polygon_signed_area(&clean) < 400.0 {
+        return None;
+    }
+    Some(clean)
+}
+
+fn poly_bbox(poly: &[Pt]) -> Option<(f64, f64, f64, f64)> {
+    if poly.is_empty() {
+        return None;
+    }
+    let mut x0 = f64::INFINITY;
+    let mut y0 = f64::INFINITY;
+    let mut x1 = f64::NEG_INFINITY;
+    let mut y1 = f64::NEG_INFINITY;
+    for p in poly {
+        x0 = x0.min(p.x);
+        y0 = y0.min(p.y);
+        x1 = x1.max(p.x);
+        y1 = y1.max(p.y);
+    }
+    Some((x0, y0, x1, y1))
+}
+
+fn seg_intersect_params(a: Pt, b: Pt, c: Pt, d: Pt) -> Vec<(f64, f64)> {
+    let r_x = b.x - a.x;
+    let r_y = b.y - a.y;
+    let s_x = d.x - c.x;
+    let s_y = d.y - c.y;
+    let denom = r_x * s_y - r_y * s_x;
+    let mut out = Vec::new();
+    const EPS: f64 = 1e-7;
+    if denom.abs() > 1e-9 {
+        let qp_x = c.x - a.x;
+        let qp_y = c.y - a.y;
+        let t = (qp_x * s_y - qp_y * s_x) / denom;
+        let u = (qp_x * r_y - qp_y * r_x) / denom;
+        if (-EPS..=1.0 + EPS).contains(&t) && (-EPS..=1.0 + EPS).contains(&u) {
+            out.push((t.clamp(0.0, 1.0), u.clamp(0.0, 1.0)));
+        }
+    } else {
+        // Collinear overlap: project endpoints onto the other segment.
+        let r2 = r_x * r_x + r_y * r_y;
+        let s2 = s_x * s_x + s_y * s_y;
+        if r2 < 1e-12 || s2 < 1e-12 {
+            return out;
+        }
+        let cross = (c.x - a.x) * r_y - (c.y - a.y) * r_x;
+        if cross.abs() / r2.sqrt() > 1e-5 {
+            return out;
+        }
+        for (pt, u_val) in [(c, 0.0), (d, 1.0)] {
+            let t = ((pt.x - a.x) * r_x + (pt.y - a.y) * r_y) / r2;
+            if (-EPS..=1.0 + EPS).contains(&t) {
+                out.push((t.clamp(0.0, 1.0), u_val));
+            }
+        }
+        for (pt, t_val) in [(a, 0.0), (b, 1.0)] {
+            let u = ((pt.x - c.x) * s_x + (pt.y - c.y) * s_y) / s2;
+            if (-EPS..=1.0 + EPS).contains(&u) {
+                out.push((t_val, u.clamp(0.0, 1.0)));
+            }
+        }
+    }
+    out
+}
+
+fn subdivide_edges(poly: &[Pt], other: &[Pt]) -> Vec<(Pt, Pt)> {
+    let n = poly.len();
+    let m = other.len();
+    let mut segs = Vec::new();
+    for i in 0..n {
+        let a = poly[i];
+        let b = poly[(i + 1) % n];
+        let mut ts = vec![0.0_f64, 1.0_f64];
+        for j in 0..m {
+            let c = other[j];
+            let d = other[(j + 1) % m];
+            for (t, _) in seg_intersect_params(a, b, c, d) {
+                ts.push(t);
+            }
+        }
+        ts.sort_by(|x, y| x.total_cmp(y));
+        ts.dedup_by(|x, y| (*x - *y).abs() < 1e-6);
+        for w in ts.windows(2) {
+            let p0 = Pt { x: a.x + (b.x - a.x) * w[0], y: a.y + (b.y - a.y) * w[0] };
+            let p1 = Pt { x: a.x + (b.x - a.x) * w[1], y: a.y + (b.y - a.y) * w[1] };
+            if (p1.x - p0.x).hypot(p1.y - p0.y) > 1e-4 {
+                segs.push((p0, p1));
+            }
+        }
+    }
+    segs
+}
+
+/// Exact 2D polygon boolean difference `subject \ clip`.
+/// - Returns `None` when `subject` and `clip` do not overlap (cell untouched).
+/// - Returns `Some(vec![])` when `subject` is completely swallowed by `clip`.
+/// - Returns `Some(poly)` with the reformed simple polygon wrapping around `clip`.
+pub fn subtract_polygon(subject: &[Pt], clip: &[Pt]) -> Option<Vec<Pt>> {
+    let a = ensure_cw(subject);
+    let o = ensure_cw(clip);
+    if a.len() < 3 || o.len() < 3 {
+        return None;
+    }
+    let (ax0, ay0, ax1, ay1) = poly_bbox(&a)?;
+    let (ox0, oy0, ox1, oy1) = poly_bbox(&o)?;
+    if ax1 <= ox0 + 1e-5 || ox1 <= ax0 + 1e-5 || ay1 <= oy0 + 1e-5 || oy1 <= ay0 + 1e-5 {
+        return None;
+    }
+
+    // Reversed clip (CCW): its "inward" (-dy, dx) normal points OUTSIDE clip,
+    // which is INTO `subject \ clip`.
+    let mut o_rev = o.clone();
+    o_rev.reverse();
+
+    let a_segs = subdivide_edges(&a, &o);
+    let o_segs = subdivide_edges(&o_rev, &a);
+
+    let in_diff = |p: Pt| -> bool { point_in_polygon(p, &a) && !point_in_polygon(p, &o) };
+    let mut kept: Vec<(Pt, Pt)> = Vec::new();
+    let mut a_dropped_any = false;
+    for &(u, v) in &a_segs {
+        let dx = v.x - u.x;
+        let dy = v.y - u.y;
+        let l = dx.hypot(dy);
+        if l < 1e-4 {
+            continue;
+        }
+        let eps = (l * 0.05).clamp(1e-3, 0.25);
+        let nx = (-dy / l) * eps;
+        let ny = (dx / l) * eps;
+        let m = Pt { x: (u.x + v.x) * 0.5, y: (u.y + v.y) * 0.5 };
+        if in_diff(Pt { x: m.x + nx, y: m.y + ny }) && !in_diff(Pt { x: m.x - nx, y: m.y - ny }) {
+            kept.push((u, v));
+        } else {
+            a_dropped_any = true;
+        }
+    }
+    let mut o_kept_any = false;
+    for &(u, v) in &o_segs {
+        let dx = v.x - u.x;
+        let dy = v.y - u.y;
+        let l = dx.hypot(dy);
+        if l < 1e-4 {
+            continue;
+        }
+        let eps = (l * 0.05).clamp(1e-3, 0.25);
+        let nx = (-dy / l) * eps;
+        let ny = (dx / l) * eps;
+        let m = Pt { x: (u.x + v.x) * 0.5, y: (u.y + v.y) * 0.5 };
+        if in_diff(Pt { x: m.x + nx, y: m.y + ny }) && !in_diff(Pt { x: m.x - nx, y: m.y - ny }) {
+            o_kept_any = true;
+            kept.push((u, v));
+        }
+    }
+
+    if !a_dropped_any && !o_kept_any {
+        return None; // truly disjoint (non-overlapping concave bboxes)
+    }
+
+    // Special case: clip sits strictly inside subject (creating an isolated
+    // interior hole with no shared boundary). Connect clip to subject's nearest
+    // edge with a thin channel so the reformed cell wraps cleanly as a C-shape.
+    if !a_dropped_any && o_kept_any {
+        let ocx = (ox0 + ox1) * 0.5;
+        let ocy = (oy0 + oy1) * 0.5;
+        let center = Pt { x: ocx, y: ocy };
+        if let Some(near) = nearest_point_on_polygon(center, &a) {
+            let dx = near.point.x - center.x;
+            let dy = near.point.y - center.y;
+            let l = dx.hypot(dy).max(1.0);
+            let ux = dx / l;
+            let uy = dy / l;
+            let px = -uy * 4.0;
+            let py = ux * 4.0;
+            // Extend slightly past subject's boundary so it cuts cleanly open.
+            let tip = Pt { x: near.point.x + ux * 4.0, y: near.point.y + uy * 4.0 };
+            let slot = vec![
+                Pt { x: center.x + px, y: center.y + py },
+                Pt { x: tip.x + px, y: tip.y + py },
+                Pt { x: tip.x - px, y: tip.y - py },
+                Pt { x: center.x - px, y: center.y - py },
+            ];
+            if let Some(opened) = subtract_polygon(&a, &slot) {
+                if opened.len() >= 3 {
+                    return subtract_polygon(&opened, &o).or(Some(opened));
+                }
+            }
+        }
+    }
+
+    if kept.is_empty() {
+        return Some(Vec::new()); // completely swallowed
+    }
+
+    // Snap vertices into a table and deduplicate directed edges.
+    let mut verts: Vec<Pt> = Vec::new();
+    let mut intern = |p: Pt| -> usize {
+        for (i, v) in verts.iter().enumerate() {
+            if (v.x - p.x).hypot(v.y - p.y) < 1e-2 {
+                return i;
+            }
+        }
+        let id = verts.len();
+        verts.push(p);
+        id
+    };
+    let mut edges: Vec<(usize, usize)> = Vec::new();
+    for (u, v) in kept {
+        let ui = intern(u);
+        let vi = intern(v);
+        if ui != vi && !edges.contains(&(ui, vi)) {
+            edges.push((ui, vi));
+        }
+    }
+
+    // Trace closed cycles, picking the sharpest inward turn at branch vertices.
+    let mut used = vec![false; edges.len()];
+    let mut best_loop: Vec<Pt> = Vec::new();
+    let mut best_area = 0.0_f64;
+    for start_idx in 0..edges.len() {
+        if used[start_idx] {
+            continue;
+        }
+        used[start_idx] = true;
+        let (start_v, mut cur_v) = edges[start_idx];
+        let mut prev_v = start_v;
+        let mut ring = vec![verts[start_v], verts[cur_v]];
+        let max_steps = edges.len() + 2;
+        for _ in 0..max_steps {
+            if cur_v == start_v {
+                break;
+            }
+            let in_ang = (verts[prev_v].y - verts[cur_v].y)
+                .atan2(verts[prev_v].x - verts[cur_v].x);
+            let mut next_edge: Option<(usize, f64)> = None;
+            for (ei, &(eu, ev)) in edges.iter().enumerate() {
+                if used[ei] || eu != cur_v {
+                    continue;
+                }
+                let out_ang = (verts[ev].y - verts[eu].y).atan2(verts[ev].x - verts[eu].x);
+                let mut turn = out_ang - in_ang;
+                while turn <= 0.0 {
+                    turn += std::f64::consts::TAU;
+                }
+                if next_edge.is_none_or(|(_, best_t)| turn < best_t) {
+                    next_edge = Some((ei, turn));
+                }
+            }
+            let Some((ei, _)) = next_edge else {
+                break;
+            };
+            used[ei] = true;
+            prev_v = cur_v;
+            cur_v = edges[ei].1;
+            if cur_v != start_v {
+                ring.push(verts[cur_v]);
+            }
+        }
+        if cur_v == start_v && ring.len() >= 3 {
+            let area = polygon_signed_area(&ring);
+            if area > best_area {
+                best_area = area;
+                best_loop = ring;
+            }
+        }
+    }
+    if best_area < 100.0 || best_loop.len() < 3 {
+        return Some(Vec::new());
+    }
+    Some(simplify_collinear(&best_loop))
+}

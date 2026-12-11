@@ -393,6 +393,7 @@ class PageThumbnailCard extends StatelessWidget {
     required this.onToggleCells,
     required this.onSelectCell,
     required this.onToggleVertexEdit,
+    this.onStyleCell,
     required this.onDeleteCell,
   });
 
@@ -414,6 +415,7 @@ class PageThumbnailCard extends StatelessWidget {
   final VoidCallback onToggleCells;
   final ValueChanged<String> onSelectCell;
   final VoidCallback onToggleVertexEdit;
+  final ValueChanged<String>? onStyleCell;
   final ValueChanged<String> onDeleteCell;
 
   @override
@@ -526,6 +528,9 @@ class PageThumbnailCard extends StatelessWidget {
                             selected && selectedCellId == cid && vertexEdit,
                         onTap: () => onSelectCell(cid),
                         onToggleVertexEdit: onToggleVertexEdit,
+                        onStyle: onStyleCell == null
+                            ? null
+                            : () => onStyleCell!(cid),
                         onDelete: () => onDeleteCell(cid),
                       ),
                   ],
@@ -545,6 +550,7 @@ class _CellSidebarRow extends StatelessWidget {
     required this.vertexEdit,
     required this.onTap,
     required this.onToggleVertexEdit,
+    this.onStyle,
     required this.onDelete,
   });
 
@@ -553,6 +559,7 @@ class _CellSidebarRow extends StatelessWidget {
   final bool vertexEdit;
   final VoidCallback onTap;
   final VoidCallback onToggleVertexEdit;
+  final VoidCallback? onStyle;
   final VoidCallback onDelete;
 
   @override
@@ -568,44 +575,91 @@ class _CellSidebarRow extends StatelessWidget {
         borderRadius: BorderRadius.circular(4),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-          child: Row(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Icon(
-                Icons.crop_square,
-                size: 13,
-                color: selected ? cs.primary : cs.onSurfaceVariant,
-              ),
-              const SizedBox(width: 4),
-              Expanded(
-                child: Text(
-                  cellId,
-                  style: Theme.of(context).textTheme.bodySmall,
-                  overflow: TextOverflow.ellipsis,
-                ),
+              Row(
+                children: [
+                  Icon(
+                    Icons.crop_square,
+                    size: 13,
+                    color: selected ? cs.primary : cs.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: Text(
+                      cellId,
+                      style: Theme.of(context).textTheme.bodySmall,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (!selected)
+                    IconButton(
+                      tooltip: 'Delete $cellId',
+                      icon: const Icon(Icons.delete_outline, size: 15),
+                      padding: EdgeInsets.zero,
+                      visualDensity: VisualDensity.compact,
+                      style: const ButtonStyle(
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      constraints:
+                          const BoxConstraints(minWidth: 24, minHeight: 24),
+                      onPressed: onDelete,
+                    ),
+                ],
               ),
               if (selected)
-                IconButton(
-                  tooltip: vertexEdit
-                      ? 'Done editing vertices'
-                      : 'Edit vertices of $cellId',
-                  icon: Icon(
-                    vertexEdit ? Icons.check : Icons.edit_attributes,
-                    size: 15,
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      IconButton(
+                        tooltip: vertexEdit
+                            ? 'Done editing vertices'
+                            : 'Edit vertices of $cellId',
+                        icon: Icon(
+                          vertexEdit ? Icons.check : Icons.edit_attributes,
+                          size: 15,
+                        ),
+                        padding: EdgeInsets.zero,
+                        visualDensity: VisualDensity.compact,
+                        style: const ButtonStyle(
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        constraints:
+                            const BoxConstraints(minWidth: 26, minHeight: 26),
+                        onPressed: onToggleVertexEdit,
+                      ),
+                      if (onStyle != null)
+                        IconButton(
+                          tooltip: 'Style $cellId',
+                          icon: const Icon(Icons.tune, size: 15),
+                          padding: EdgeInsets.zero,
+                          visualDensity: VisualDensity.compact,
+                          style: const ButtonStyle(
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          constraints:
+                              const BoxConstraints(minWidth: 26, minHeight: 26),
+                          onPressed: onStyle,
+                        ),
+                      IconButton(
+                        tooltip: 'Delete $cellId',
+                        icon: const Icon(Icons.delete_outline, size: 15),
+                        padding: EdgeInsets.zero,
+                        visualDensity: VisualDensity.compact,
+                        style: const ButtonStyle(
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        constraints:
+                            const BoxConstraints(minWidth: 26, minHeight: 26),
+                        onPressed: onDelete,
+                      ),
+                    ],
                   ),
-                  padding: EdgeInsets.zero,
-                  visualDensity: VisualDensity.compact,
-                  constraints:
-                      const BoxConstraints(minWidth: 26, minHeight: 26),
-                  onPressed: onToggleVertexEdit,
                 ),
-              IconButton(
-                tooltip: 'Delete $cellId',
-                icon: const Icon(Icons.delete_outline, size: 15),
-                padding: EdgeInsets.zero,
-                visualDensity: VisualDensity.compact,
-                constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
-                onPressed: onDelete,
-              ),
             ],
           ),
         ),

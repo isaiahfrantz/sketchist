@@ -45,15 +45,16 @@ fn cell_polylines(
     store: &mut dyn PageStore,
     book_id: &str,
     page_id: &str,
-) -> (Vec<Vec<f64>>, f64) {
+) -> (Vec<Vec<f64>>, f64, [u8; 3]) {
     let mut out = Vec::new();
     let Some(file) = gpen_storage::LibraryStore::new(store).load_book(book_id) else {
-        return (out, 2.0);
+        return (out, 2.0, [0x10, 0x10, 0x14]);
     };
     let Some(page) = file.pages.get(page_id) else {
-        return (out, 2.0);
+        return (out, 2.0, [0x10, 0x10, 0x14]);
     };
     let border_w = page.setup.border_width;
+    let border_rgb = crate::cells::hex_to_rgb(&page.setup.border_color);
     let mut border = default_border();
     border.width = border_w;
     for cell in &page.cells {
@@ -70,7 +71,7 @@ fn cell_polylines(
             out.push(flat);
         }
     }
-    (out, border_w)
+    (out, border_w, border_rgb)
 }
 
 /// Encode `book/page` into (bytes, mime) for `format` / `quality`.
@@ -94,8 +95,7 @@ fn encode_page(
         let rgba = compose_page(&grid, &page);
         // Export compositor v1: paper background, print bleed margin and cell
         // borders (gutter/trim conventions from the layout research).
-        let borders = cell_polylines(store, book_id, page_id);
-        let (borders, border_w) = borders;
+        let (borders, border_w, border_rgb) = cell_polylines(store, book_id, page_id);
         let (final_rgba, ow, oh) = if paper || bleed || !borders.is_empty() {
             let b = if bleed { gpen_export::BLEED_PX } else { 0 };
             (
@@ -104,7 +104,7 @@ fn encode_page(
                     page.width,
                     page.height,
                     &borders,
-                    [0x10, 0x10, 0x14],
+                    border_rgb,
                     border_w,
                     paper,
                     bleed,

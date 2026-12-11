@@ -395,7 +395,124 @@ pub fn cells_apply_template(
     })
 }
 
+/// Parse a CSS hex `#RRGGBB` string into `[r, g, b]`; falls back to black.
+pub(crate) fn normalize_hex_color(raw: &str) -> String {
+    let s = raw.trim();
+    let hex = s.strip_prefix('#').unwrap_or(s);
+    if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        format!("#{}", hex.to_ascii_uppercase())
+    } else {
+        gpen_storage::default_border_color()
+    }
+}
+
+pub(crate) fn hex_to_rgb(raw: &str) -> [u8; 3] {
+    let norm = normalize_hex_color(raw);
+    let h = &norm[1..];
+    let r = u8::from_str_radix(&h[0..2], 16).unwrap_or(0x10);
+    let g = u8::from_str_radix(&h[2..4], 16).unwrap_or(0x10);
+    let b = u8::from_str_radix(&h[4..6], 16).unwrap_or(0x14);
+    [r, g, b]
+}
+
+pub(crate) fn cell_gutter_enabled(cell: &serde_json::Value) -> bool {
+    cell.get("gutterEnabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+}
+
+/// Reform every OTHER `gutterEnabled` cell on the page so it wraps cleanly
+/// around `active_id`'s shape inflated by `gutter`. Cells with `gutterEnabled`
+/// turned off neither push nor get reformed by other cells.
+pub(crate) fn reform_cells_around(
+    cells: &mut [serde_json::Value],
+    active_id: &str,
+    gutter: f64,
+) {
+    let Some(active) = cells
+        .iter()
+        .find(|c| c.get("id").and_then(|v| v.as_str()) == Some(active_id))
+    else {
+        return;
+    };
+    if !cell_gutter_enabled(active) {
+        return;
+    }
+    let Some(active_shape) = active.get("shape").and_then(parse_cell_shape) else {
+        return;
+    };
+    let active_poly = cg::shape_polygon(&active_shape);
+    if active_poly.len() < 3 {
+        return;
+    }
+    let obstacle = if gutter > 0.0 {
+        cg::inflate_polygon_miter(&active_poly, gutter)
+    } else {
+        active_poly
+    };
+    for cell in cells.iter_mut() {
+        if cell.get("id").and_then(|v| v.as_str()) == Some(active_id) {
+            continue;
+        }
+        if !cell_gutter_enabled(cell) {
+            continue;
+        }
+        let Some(other_shape) = cell.get("shape").and_then(parse_cell_shape) else {
+            continue;
+        };
+        let other_poly = cg::shape_polygon(&other_shape);
+        if let Some(reformed) = cg::subtract_polygon(&other_poly, &obstacle) {
+            if reformed.len() >= 3 {
+                cell["shape"] = shape_to_json(&CellShape {
+                    kind: CellShapeKind::Polygon,
+                    points: reformed,
+                });
+            }
+        }
+    }
+}
+
+/// Reflow existing `gutterEnabled` cells when the page-wide `gutter` setting
+/// changes so the gutter slider has an immediate visible effect.
+pub(crate) fn reflow_page_gutter(
+    cells: &mut [serde_json::Value],
+    old_gutter: f64,
+    new_gutter: f64,
+) {
+    if (new_gutter - old_gutter).abs() < 1e-6 {
+        return;
+    }
+    let delta = (new_gutter - old_gutter) * 0.5;
+    let content = cg::page_content_bounds(CELL_PAGE_W, CELL_PAGE_H, 0.04);
+    for cell in cells.iter_mut() {
+        if !cell_gutter_enabled(cell) {
+            continue;
+        }
+        let Some(shape) = cell.get("shape").and_then(parse_cell_shape) else {
+            continue;
+        };
+        let poly = cg::shape_polygon(&shape);
+        if let Some(shifted) = cg::shift_interior_edges(&poly, delta, content) {
+            cell["shape"] = shape_to_json(&CellShape {
+                kind: CellShapeKind::Polygon,
+                points: shifted,
+            });
+        }
+    }
+    if new_gutter > old_gutter {
+        let ids: Vec<String> = cells
+            .iter()
+            .filter(|c| cell_gutter_enabled(c))
+            .filter_map(|c| c.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+            .collect();
+        for id in ids {
+            reform_cells_around(cells, &id, new_gutter);
+        }
+    }
+}
+
 /// Place one cell from a kind + flat page-space points (polygon tool, import).
+/// Existing `gutterEnabled` cells automatically reform around the new cell.
 #[frb]
 pub fn cells_add_shape(
     book_id: String,
@@ -423,6 +540,8 @@ pub fn cells_add_shape(
         let id = format!("cell-{}", crate::library::next_cell_index(&page.cells) + 1);
         page.cells
             .push(serde_json::json!({ "id": id, "shape": shape_to_json(&shape) }));
+        let gutter = page.setup.gutter;
+        reform_cells_around(&mut page.cells, &id, gutter);
         l.save_book(&mut file).ok()?;
         Some(id)
     })
@@ -478,6 +597,9 @@ pub fn cells_add_grid(
 }
 
 /// Move one vertex of a stored cell shape (drag-edit), clamped to the page.
+/// Rect cells automatically promote to 4-vertex polygons so every corner is
+/// independently editable. After the edit, overlapped `gutterEnabled` cells
+/// reform around the edited cell (including the page gutter).
 #[frb]
 pub fn cells_move_vertex(
     book_id: String,
@@ -500,13 +622,17 @@ pub fn cells_move_vertex(
         else {
             return Some(false);
         };
-        let Some(pts) = cell["shape"]["points"].as_array() else {
+        let Some(parsed) = cell.get("shape").and_then(parse_cell_shape) else {
             return Some(false);
         };
-        let Some(mut flat) = pts.iter().map(|v| v.as_f64()).collect::<Option<Vec<f64>>>() else {
-            return Some(false);
+        // Promote 2-point rects to 4-corner polygons so all 4 corners can be
+        // dragged independently into arbitrary quadrilaterals.
+        let mut pts = if parsed.kind == CellShapeKind::Rect {
+            cg::shape_polygon(&parsed)
+        } else {
+            parsed.points
         };
-        if flat.len() % 2 != 0 || index as usize >= flat.len() / 2 {
+        if index as usize >= pts.len() {
             return Some(false);
         }
         let page_box = cg::Box {
@@ -515,10 +641,85 @@ pub fn cells_move_vertex(
             w: CELL_PAGE_W,
             h: CELL_PAGE_H,
         };
-        let p = cg::clamp_point_to_box(Pt { x, y }, page_box);
-        flat[(index as usize) * 2] = p.x;
-        flat[(index as usize) * 2 + 1] = p.y;
-        cell["shape"]["points"] = serde_json::json!(flat);
+        pts[index as usize] = cg::clamp_point_to_box(Pt { x, y }, page_box);
+        let next_kind = if parsed.kind == CellShapeKind::Rect {
+            CellShapeKind::Polygon
+        } else {
+            parsed.kind
+        };
+        cell["shape"] = shape_to_json(&CellShape {
+            kind: next_kind,
+            points: pts,
+        });
+        let gutter = page.setup.gutter;
+        reform_cells_around(&mut page.cells, &cell_id, gutter);
+        l.save_book(&mut file).ok()?;
+        Some(true)
+    })
+    .unwrap_or(false)
+}
+
+/// Update per-cell border width/color overrides, gutter toggle, and overlap
+/// stacking (`on_top` when `gutter_enabled == false`). Passing `None` for
+/// `border_width` or `None`/empty for `border_color` clears the override to
+/// inherit the page-wide default.
+#[frb]
+pub fn cells_set_style(
+    book_id: String,
+    page_id: String,
+    cell_id: String,
+    border_width: Option<f64>,
+    border_color: Option<String>,
+    gutter_enabled: bool,
+    on_top: bool,
+) -> bool {
+    if !gpen_storage::valid_id(&book_id)
+        || !gpen_storage::valid_id(&page_id)
+        || !gpen_storage::valid_id(&cell_id)
+    {
+        return false;
+    }
+    crate::library::library(|l| {
+        let mut file = l.load_book(&book_id)?;
+        let page = file.pages.get_mut(&page_id)?;
+        let Some(cell) = page
+            .cells
+            .iter_mut()
+            .find(|c| c["id"].as_str() == Some(cell_id.as_str()))
+        else {
+            return Some(false);
+        };
+        let Some(obj) = cell.as_object_mut() else {
+            return Some(false);
+        };
+        match border_width {
+            Some(w) if w.is_finite() => {
+                obj.insert(
+                    "borderWidth".to_string(),
+                    serde_json::json!(w.clamp(0.0, 24.0)),
+                );
+            }
+            _ => {
+                obj.remove("borderWidth");
+            }
+        }
+        match border_color {
+            Some(ref c) if !c.trim().is_empty() => {
+                obj.insert(
+                    "borderColor".to_string(),
+                    serde_json::json!(normalize_hex_color(c)),
+                );
+            }
+            _ => {
+                obj.remove("borderColor");
+            }
+        }
+        obj.insert("gutterEnabled".to_string(), serde_json::json!(gutter_enabled));
+        obj.insert("onTop".to_string(), serde_json::json!(on_top));
+        let gutter = page.setup.gutter;
+        if gutter_enabled {
+            reform_cells_around(&mut page.cells, &cell_id, gutter);
+        }
         l.save_book(&mut file).ok()?;
         Some(true)
     })
@@ -770,5 +971,94 @@ mod tests {
         let (b2, p2) = setup("noclip");
         assert!(cells_clip_page(b2, p2, surf).is_empty());
         crate::surface::surface_close(surf);
+    }
+
+    #[test]
+    fn vertex_drag_promotes_rect_and_reforms_neighbor_with_gutter() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (book, page) = setup("reform-vertex");
+        // Two side-by-side rect cells (2-point rects) separated by 20px gutter.
+        let c1 = cells_add_shape(
+            book.clone(),
+            page.clone(),
+            "rect".into(),
+            vec![100.0, 100.0, 500.0, 500.0],
+        )
+        .unwrap();
+        let c2 = cells_add_shape(
+            book.clone(),
+            page.clone(),
+            "rect".into(),
+            vec![520.0, 100.0, 900.0, 500.0],
+        )
+        .unwrap();
+        // Pull c1's top-right corner (index 1 of promoted 4-corner rect) deep
+        // into c2: c1 becomes a 4-point polygon and c2 reforms around c1 + 20px gutter.
+        assert!(cells_move_vertex(
+            book.clone(),
+            page.clone(),
+            c1.clone(),
+            1,
+            700.0,
+            100.0
+        ));
+        let cells = crate::library::library_cells(book, page);
+        let v1: serde_json::Value = serde_json::from_str(&cells[0]).unwrap();
+        let v2: serde_json::Value = serde_json::from_str(&cells[1]).unwrap();
+        assert_eq!(v1["id"], c1);
+        assert_eq!(v1["shape"]["kind"], "polygon");
+        assert_eq!(v1["shape"]["points"].as_array().unwrap().len(), 8);
+        assert_eq!(v2["id"], c2);
+        let s2 = parse_cell_shape(&v2["shape"]).unwrap();
+        let p2 = cg::shape_polygon(&s2);
+        // Point inside c1's new intrusion + 20px gutter must now lie outside c2.
+        assert!(!cg::point_in_polygon(Pt { x: 650.0, y: 120.0 }, &p2));
+        // Point far right inside c2 stays inside c2.
+        assert!(cg::point_in_polygon(Pt { x: 850.0, y: 400.0 }, &p2));
+    }
+
+    #[test]
+    fn new_cell_reforms_existing_cells_and_style_controls_gutter_overlap() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (book, page) = setup("reform-new");
+        let big = cells_add_shape(
+            book.clone(),
+            page.clone(),
+            "rect".into(),
+            vec![100.0, 100.0, 1000.0, 1000.0],
+        )
+        .unwrap();
+        // Drawing a new cell overlapping big's top-left corner reforms big into an L-shape.
+        let corner = cells_add_shape(
+            book.clone(),
+            page.clone(),
+            "rect".into(),
+            vec![100.0, 100.0, 400.0, 400.0],
+        )
+        .unwrap();
+        let cells = crate::library::library_cells(book.clone(), page.clone());
+        let v_big: serde_json::Value = serde_json::from_str(&cells[0]).unwrap();
+        assert_eq!(v_big["id"], big);
+        let p_big = cg::shape_polygon(&parse_cell_shape(&v_big["shape"]).unwrap());
+        assert_eq!(p_big.len(), 6, "big cell wraps around corner cell in L-shape");
+        assert!(!cg::point_in_polygon(Pt { x: 200.0, y: 200.0 }, &p_big));
+        assert!(cg::point_in_polygon(Pt { x: 800.0, y: 800.0 }, &p_big));
+
+        // Turn gutter OFF on corner cell, customize border width/color & onTop=false.
+        assert!(cells_set_style(
+            book.clone(),
+            page.clone(),
+            corner.clone(),
+            Some(8.0),
+            Some("#D32F2F".into()),
+            false,
+            false
+        ));
+        let cells = crate::library::library_cells(book, page);
+        let v_corner: serde_json::Value = serde_json::from_str(&cells[1]).unwrap();
+        assert_eq!(v_corner["borderWidth"], 8.0);
+        assert_eq!(v_corner["borderColor"], "#D32F2F");
+        assert_eq!(v_corner["gutterEnabled"], false);
+        assert_eq!(v_corner["onTop"], false);
     }
 }

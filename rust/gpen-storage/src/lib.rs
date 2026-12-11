@@ -30,18 +30,26 @@ pub struct PageVector {
     pub setup: PageSetup,
 }
 
-/// Gutter / border thickness pair stored per page (slice J).
+/// Gutter / border thickness / border color stored per page (slice J+).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageSetup {
     pub gutter: f64,
     pub border_width: f64,
+    /// Page-wide default border line color (hex `#RRGGBB`, default black `#101014`).
+    #[serde(default = "default_border_color")]
+    pub border_color: String,
+}
+
+pub fn default_border_color() -> String {
+    "#101014".to_string()
 }
 
 fn default_page_setup() -> PageSetup {
     PageSetup {
         gutter: 20.0,
         border_width: 2.0,
+        border_color: default_border_color(),
     }
 }
 

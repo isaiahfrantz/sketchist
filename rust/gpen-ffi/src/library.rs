@@ -329,6 +329,7 @@ pub fn library_add_page(book_id: String) -> Option<PageRefDto> {
                 setup: gpen_storage::PageSetup {
                     gutter: 20.0,
                     border_width: 2.0,
+                    border_color: gpen_storage::default_border_color(),
                 },
             },
         );
@@ -412,12 +413,13 @@ pub fn library_cells(book_id: String, page_id: String) -> Vec<String> {
     })
 }
 
-/// Per-page layout setup (slice J): gutter between cells + border thickness.
+/// Per-page layout setup (slice J+): gutter, border thickness, and border color.
 #[frb]
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageSetupDto {
     pub gutter: f64,
     pub border_width: f64,
+    pub border_color: String,
 }
 
 #[frb]
@@ -431,6 +433,7 @@ pub fn page_setup(book_id: String, page_id: String) -> Option<PageSetupDto> {
         Some(PageSetupDto {
             gutter: page.setup.gutter,
             border_width: page.setup.border_width,
+            border_color: page.setup.border_color.clone(),
         })
     })
 }
@@ -441,6 +444,7 @@ pub fn page_set_setup(
     page_id: String,
     gutter: f64,
     border_width: f64,
+    border_color: String,
 ) -> bool {
     if !gpen_storage::valid_id(&book_id) || !gpen_storage::valid_id(&page_id) {
         return false;
@@ -448,10 +452,14 @@ pub fn page_set_setup(
     library(|l| {
         let mut file = l.load_book(&book_id)?;
         let page = file.pages.get_mut(&page_id)?;
+        let old_gutter = page.setup.gutter;
+        let new_gutter = gutter.clamp(0.0, 200.0);
         page.setup = gpen_storage::PageSetup {
-            gutter: gutter.clamp(0.0, 200.0),
+            gutter: new_gutter,
             border_width: border_width.clamp(0.0, 24.0),
+            border_color: crate::cells::normalize_hex_color(&border_color),
         };
+        crate::cells::reflow_page_gutter(&mut page.cells, old_gutter, new_gutter);
         l.save_book(&mut file).ok()?;
         Some(true)
     })
@@ -486,16 +494,17 @@ pub fn library_add_cell(book_id: String, page_id: String) -> Option<String> {
         let idx = next_cell_index(&page.cells);
         let id = format!("cell-{}", idx + 1);
         let slot = idx.saturating_sub(1);
+        let x = 64.0 + 80.0 * (slot % 6) as f64;
+        let y = 88.0 + 80.0 * ((slot / 6) as f64);
         page.cells.push(serde_json::json!({
             "id": id,
             "shape": {
                 "kind": "rect",
-                "x": 80.0 * (slot % 6) as f64,
-                "y": 80.0 * ((slot / 6) as f64),
-                "w": 240.0,
-                "h": 180.0,
+                "points": [x, y, x + 240.0, y + 180.0],
             },
         }));
+        let gutter = page.setup.gutter;
+        crate::cells::reform_cells_around(&mut page.cells, &id, gutter);
         l.save_book(&mut file).ok()?;
         Some(id)
     })
@@ -622,14 +631,36 @@ mod tests {
         let book = library_create_book("Setup".to_string()).unwrap();
         let page = library_add_page(book.id.clone()).unwrap();
         let d = page_setup(book.id.clone(), page.id.clone()).unwrap();
-        assert_eq!((d.gutter, d.border_width), (20.0, 2.0), "defaults");
-        assert!(page_set_setup(book.id.clone(), page.id.clone(), 30.0, 4.0));
+        assert_eq!(
+            (d.gutter, d.border_width, d.border_color.as_str()),
+            (20.0, 2.0, "#101014"),
+            "defaults"
+        );
+        assert!(page_set_setup(
+            book.id.clone(),
+            page.id.clone(),
+            30.0,
+            4.0,
+            "#D32F2F".into()
+        ));
         let d = page_setup(book.id.clone(), page.id.clone()).unwrap();
-        assert_eq!((d.gutter, d.border_width), (30.0, 4.0));
+        assert_eq!(
+            (d.gutter, d.border_width, d.border_color.as_str()),
+            (30.0, 4.0, "#D32F2F")
+        );
         // out-of-range values clamp instead of corrupting layout
-        assert!(page_set_setup(book.id.clone(), page.id.clone(), 999.0, -5.0));
+        assert!(page_set_setup(
+            book.id.clone(),
+            page.id.clone(),
+            999.0,
+            -5.0,
+            "bogus".into()
+        ));
         let d = page_setup(book.id.clone(), page.id.clone()).unwrap();
-        assert_eq!((d.gutter, d.border_width), (200.0, 0.0));
+        assert_eq!(
+            (d.gutter, d.border_width, d.border_color.as_str()),
+            (200.0, 0.0, "#101014")
+        );
         let _ = std::fs::remove_dir_all(&conf);
         let _ = std::fs::remove_dir_all(&root);
     }

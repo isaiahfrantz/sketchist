@@ -98,11 +98,13 @@ Future<bool> pageSetSetup({
   required String pageId,
   required double gutter,
   required double borderWidth,
+  required String borderColor,
 }) => RustLib.instance.api.crateLibraryPageSetSetup(
   bookId: bookId,
   pageId: pageId,
   gutter: gutter,
   borderWidth: borderWidth,
+  borderColor: borderColor,
 );
 
 /// Place a default rectangular cell on a page; returns its id.
@@ -191,15 +193,21 @@ class PageRefDto {
           docId == other.docId;
 }
 
-/// Per-page layout setup (slice J): gutter between cells + border thickness.
+/// Per-page layout setup (slice J+): gutter, border thickness, and border color.
 class PageSetupDto {
   final double gutter;
   final double borderWidth;
+  final String borderColor;
 
-  const PageSetupDto({required this.gutter, required this.borderWidth});
+  const PageSetupDto({
+    required this.gutter,
+    required this.borderWidth,
+    required this.borderColor,
+  });
 
   @override
-  int get hashCode => gutter.hashCode ^ borderWidth.hashCode;
+  int get hashCode =>
+      gutter.hashCode ^ borderWidth.hashCode ^ borderColor.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -207,5 +215,6 @@ class PageSetupDto {
       other is PageSetupDto &&
           runtimeType == other.runtimeType &&
           gutter == other.gutter &&
-          borderWidth == other.borderWidth;
+          borderWidth == other.borderWidth &&
+          borderColor == other.borderColor;
 }
