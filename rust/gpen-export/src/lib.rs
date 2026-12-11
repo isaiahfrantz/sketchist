@@ -8,34 +8,13 @@
 use gpen_core::raster::{PageSize, TileGrid};
 
 /// Compose the whole page from `grid` tiles into straight-alpha RGBA rows
-/// (top-to-bottom), clipping tiles at the page edges.
+/// (top-to-bottom). PERF-R3-02: `copy_tiles_into` skips unallocated tiles
+/// and copies whole scanlines — the old per-tile `tile_bytes` loop burned
+/// 16.5 MB of throwaway zero buffers per page.
 pub fn compose_page(grid: &TileGrid, page: &PageSize) -> Vec<u8> {
     let w = page.width as usize;
-    let h = page.height as usize;
-    let mut out = vec![0u8; w * h * 4];
-    let n = grid.tile_size as usize;
-    for ty in 0..grid.rows {
-        for tx in 0..grid.cols {
-            let t = grid.tile_bytes(tx, ty);
-            for row in 0..n {
-                let py = ty * n + row;
-                if py >= h {
-                    break;
-                }
-                for col in 0..n {
-                    let px = tx * n + col;
-                    if px >= w {
-                        break;
-                    }
-                    let si = (row * n + col) * 4;
-                    let di = (py * w + px) * 4;
-                    if si + 4 <= t.len() {
-                        out[di..di + 4].copy_from_slice(&t[si..si + 4]);
-                    }
-                }
-            }
-        }
-    }
+    let mut out = vec![0u8; w * page.height as usize * 4];
+    grid.copy_tiles_into(&mut out, w);
     out
 }
 

@@ -813,16 +813,26 @@ class _PageEditorState extends State<PageEditor> {
               label: const Text('Export'),
               onPressed: _pageId == null
                   ? null
-                  : () => showDialog<void>(
+                  : () async {
+                      // BUG-R3-05: exports read from disk, so flush the
+                      // open surface's live ink before showing the dialog.
+                      final s = _surface;
+                      final pid = _pageId;
+                      if (s != null && pid != null) {
+                        await widget.library.pageSave(s, widget.book.id, pid);
+                      }
+                      if (!mounted) return;
+                      await showDialog<void>(
                         context: context,
                         builder: (_) => _ExportDialog(
                           book: widget.book,
-                          pageId: _pageId!,
+                          pageId: pid!,
                           exportBackend: widget.exportBackend,
                           shareBackend: widget.shareBackend,
                           providers: widget.providers,
                         ),
-                      ),
+                      );
+                    },
             ),
           ],
         ),

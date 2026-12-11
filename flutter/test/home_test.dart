@@ -402,6 +402,11 @@ void main() {
     await tester.tap(find.text('Export'));
     await tester.pumpAndSettle();
     expect(find.text('Export page'), findsOneWidget);
+    expect(
+      lib.savedSurfaces,
+      greaterThan(0),
+      reason: 'BUG-R3-05: export must flush the open page first',
+    );
     await tester.tap(find.text('PDF'));
     await tester.pumpAndSettle();
     // temp-file writes are real IO: they need runAsync under fake async

@@ -12,8 +12,8 @@ use std::sync::{Mutex, OnceLock};
 use flutter_rust_bridge::frb;
 
 use gpen_storage::{
-    page_doc_id, BookMeta, LibraryStore, LocalFsStore, PageBackground, PageVector,
-    persistence::PagePersistence,
+    cell_doc_id, page_doc_id, BookMeta, LibraryStore, LocalFsStore, PageBackground,
+    PageStore, PageVector, persistence::PagePersistence,
 };
 
 /// Book metadata as crossed over to Dart (camelCase via frb).
@@ -281,7 +281,23 @@ pub fn library_delete_page(book_id: String, page_id: String) -> bool {
     if !gpen_storage::valid_id(&book_id) || !gpen_storage::valid_id(&page_id) {
         return false;
     }
-    library(|l| {
+    // BUG-R3-06: collect cell ids BEFORE the page goes away, then purge the
+    // orphaned raster trees (page + cell canvases) after the delete commits.
+    let cell_ids: Vec<String> = library(|l| {
+        let Some(file) = l.load_book(&book_id) else {
+            return Vec::new();
+        };
+        file.pages
+            .get(&page_id)
+            .map(|p| {
+                p.cells
+                    .iter()
+                    .filter_map(|c| c["id"].as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    });
+    let ok = library(|l| {
         let Some(mut file) = l.load_book(&book_id) else {
             return false;
         };
@@ -291,7 +307,24 @@ pub fn library_delete_page(book_id: String, page_id: String) -> bool {
         file.page_order.retain(|p| *p != page_id);
         file.pages.remove(&page_id);
         l.save_book(&mut file).is_ok()
-    })
+    });
+    if ok {
+        with_local_store(|s| {
+            purge_doc_tree(s, &page_doc_id(&book_id, &page_id));
+            for c in &cell_ids {
+                purge_doc_tree(s, &cell_doc_id(&book_id, &page_id, c));
+            }
+        });
+    }
+    ok
+}
+
+/// BUG-R3-06: remove every key under `docs/<doc_id>/` (page/cell rasters).
+fn purge_doc_tree(store: &mut LocalFsStore, doc_id: &str) {
+    let prefix = format!("docs/{doc_id}/");
+    for key in store.list(&prefix) {
+        store.remove(&key);
+    }
 }
 
 /// Cells on a page (vector layer) as JSON strings, in placement order;
@@ -321,14 +354,24 @@ pub fn library_add_cell(book_id: String, page_id: String) -> Option<String> {
     library(|l| {
         let mut file = l.load_book(&book_id)?;
         let page = file.pages.get_mut(&page_id)?;
-        let n = page.cells.len() + 1;
-        let id = format!("cell-{n}");
+        let mut n = page.cells.len();
+        // BUG-R3-06: ids must stay unique after deletes — scan the numeric
+        // suffix instead of trusting len()+1 (which collides).
+        for c in &page.cells {
+            if let Some(suffix) = c["id"].as_str().and_then(|s| s.strip_prefix("cell-")) {
+                if let Ok(v) = suffix.parse::<usize>() {
+                    n = n.max(v);
+                }
+            }
+        }
+        let id = format!("cell-{}", n + 1);
+        let slot = n.saturating_sub(1);
         page.cells.push(serde_json::json!({
             "id": id,
             "shape": {
                 "kind": "rect",
-                "x": 80.0 * ((n - 1) % 6) as f64,
-                "y": 80.0 * (((n - 1) / 6) as f64),
+                "x": 80.0 * (slot % 6) as f64,
+                "y": 80.0 * ((slot / 6) as f64),
                 "w": 240.0,
                 "h": 180.0,
             },
@@ -347,7 +390,7 @@ pub fn library_delete_cell(book_id: String, page_id: String, cell_id: String) ->
     {
         return false;
     }
-    library(|l| {
+    let ok = library(|l| {
         let Some(mut file) = l.load_book(&book_id) else {
             return false;
         };
@@ -361,7 +404,14 @@ pub fn library_delete_cell(book_id: String, page_id: String, cell_id: String) ->
             return false;
         }
         l.save_book(&mut file).is_ok()
-    })
+    });
+    if ok {
+        // BUG-R3-06: purge the cell canvas's raster tree with its entry.
+        with_local_store(|s| {
+            purge_doc_tree(s, &cell_doc_id(&book_id, &page_id, &cell_id));
+        });
+    }
+    ok
 }
 
 /// Open a page's raster doc into a fresh surface (stored tiles loaded back).
@@ -485,5 +535,79 @@ mod tests {
         assert!(!library_configured());
         assert!(!library_default_root().is_empty());
         assert_eq!(library_root(), library_default_root());
+    }
+
+    /// BUG-R3-06: deleting a page purges its orphan raster trees (page +
+    /// every cell canvas) instead of leaving them to ride cloud sync.
+    #[test]
+    fn delete_page_purges_orphan_tiles() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("gpen-lib-purge-{nanos}"));
+        set_config_dir_for_test(root.join("cfg"));
+        library_configure_storage(root.to_string_lossy().into_owned());
+        let book = library_create_book("B".into()).unwrap();
+        let page = library_add_page(book.id.clone()).unwrap();
+        let cell = library_add_cell(book.id.clone(), page.id.clone()).unwrap();
+        crate::library::with_local_store(|s| {
+            s.write(
+                &format!("docs/{}/tiles/0,0.png", page_doc_id(&book.id, &page.id)),
+                b"png",
+            )
+            .unwrap();
+            s.write(
+                &format!(
+                    "docs/{}/tiles/0,0.png",
+                    cell_doc_id(&book.id, &page.id, &cell)
+                ),
+                b"png",
+            )
+            .unwrap();
+        });
+        assert!(library_delete_page(book.id.clone(), page.id.clone()));
+        let left = crate::library::with_local_store(|s| s.list("docs/"));
+        assert!(left.is_empty(), "orphan tiles must go: {left:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// BUG-R3-06: cell ids stay unique after deletes (len()+1 collided).
+    #[test]
+    fn cell_ids_stay_unique_after_delete() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("gpen-lib-cellids-{nanos}"));
+        set_config_dir_for_test(root.join("cfg"));
+        library_configure_storage(root.to_string_lossy().into_owned());
+        let book = library_create_book("B".into()).unwrap();
+        let page = library_add_page(book.id.clone()).unwrap();
+        let c1 = library_add_cell(book.id.clone(), page.id.clone()).unwrap();
+        let c2 = library_add_cell(book.id.clone(), page.id.clone()).unwrap();
+        assert_ne!(c1, c2);
+        assert!(library_delete_cell(
+            book.id.clone(),
+            page.id.clone(),
+            c1.clone()
+        ));
+        let c3 = library_add_cell(book.id.clone(), page.id.clone()).unwrap();
+        assert_eq!(c3, "cell-3", "no id may be reused after a delete");
+        let ids: Vec<String> = library_cells(book.id, page.id)
+            .iter()
+            .filter_map(|j| {
+                serde_json::from_str::<serde_json::Value>(j)
+                    .ok()?
+                    .get("id")?
+                    .as_str()
+                    .map(|s| s.to_string())
+            })
+            .collect();
+        assert_eq!(ids, vec!["cell-2".to_string(), "cell-3".to_string()]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
