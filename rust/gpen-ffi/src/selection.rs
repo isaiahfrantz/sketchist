@@ -132,6 +132,21 @@ pub fn page_pixel(page: u32, x: i32, y: i32) -> Option<Vec<u8>> {
 
 /// Magic-select from a seed pixel.
 #[frb]
+pub fn sel_shape(
+    page: u32,
+    kind: String,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+) -> Option<SelMaskDto> {
+    if !crate::surface::has(page) {
+        return None;
+    }
+    selection::shape_mask(&kind, x0, y0, x1, y1).map(|m| to_dto(&m))
+}
+
+#[frb]
 pub fn sel_flood(page: u32, x: i32, y: i32, tolerance: i32, gap: i32) -> Option<SelMaskDto> {
     let opts = gpen_core::selection::FloodOpts {
         tolerance: Some(tolerance),
@@ -404,5 +419,17 @@ mod tests {
         let bad_clip = ClipDto { data: vec![0; 7], width: 2, height: 2, ox: 0, oy: 0 };
         sel_paste(p, bad_clip, 0, 0); // no panic, no-op
         page_close(p);
+    }
+    #[test]
+    fn sel_shape_builds_masks_on_a_live_surface() {
+        let p = page_open(64, 64);
+        let rect = sel_shape(p, "rect".into(), 4, 4, 11, 11).unwrap();
+        assert_eq!(rect.data.iter().filter(|d| **d == 1).count(), 64);
+        let ell = sel_shape(p, "ellipse".into(), 0, 0, 8, 8).unwrap();
+        assert_eq!(ell.data[0], 0);
+        assert!(sel_shape(p, "blob".into(), 0, 0, 4, 4).is_none());
+        // dead surface refused
+        page_close(p);
+        assert!(sel_shape(p, "rect".into(), 0, 0, 4, 4).is_none());
     }
 }

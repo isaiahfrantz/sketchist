@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/gestures.dart' show PointerDeviceKind, PointerScrollEvent;
@@ -5,12 +6,14 @@ import 'package:flutter/material.dart';
 
 import 'bridge/cells.dart';
 import 'bridge/library.dart';
+import 'bridge/selection.dart';
 import 'bridge/stroke.dart';
 import 'library.dart';
 import 'providers.dart';
 import 'export.dart';
 import 'raster.dart';
 import 'raster_pane.dart';
+import 'selection.dart';
 import 'viewport.dart';
 
 /// App entry flow: first run asks to configure storage, then the shelf
@@ -359,6 +362,7 @@ class EditorShell extends StatelessWidget {
     this.templateLoader = loadStockTemplates,
     this.cellShapeLoader = loadStockTemplateShapes,
     this.toolLoader = loadStockTools,
+    this.selectionBackend = const FfiSelectionBackend(),
   });
 
   final BookMetaDto book;
@@ -371,6 +375,8 @@ class EditorShell extends StatelessWidget {
   final Future<List<CellShapeDto>> Function(String id) cellShapeLoader;
   /// Paintable-tool palette loader (injectable for widget tests).
   final Future<List<ToolDto>> Function() toolLoader;
+  /// Selection engine (masks + pixel ops); injectable for widget tests.
+  final SelectionBackend selectionBackend;
   final LibraryBackend library;
   final ExportBackend exportBackend;
   final ShareBackend shareBackend;
@@ -391,6 +397,7 @@ class EditorShell extends StatelessWidget {
         templateLoader: templateLoader,
         cellShapeLoader: cellShapeLoader,
         toolLoader: toolLoader,
+        selectionBackend: selectionBackend,
       ),
     );
   }
@@ -413,6 +420,7 @@ class PageEditor extends StatefulWidget {
     this.templateLoader = loadStockTemplates,
     this.cellShapeLoader = loadStockTemplateShapes,
     this.toolLoader = loadStockTools,
+    this.selectionBackend = const FfiSelectionBackend(),
   });
 
   final BookMetaDto book;
@@ -425,6 +433,8 @@ class PageEditor extends StatefulWidget {
   final Future<List<CellShapeDto>> Function(String id) cellShapeLoader;
   /// Paintable-tool palette loader (injectable for widget tests).
   final Future<List<ToolDto>> Function() toolLoader;
+  /// Selection engine (masks + pixel ops); injectable for widget tests.
+  final SelectionBackend selectionBackend;
   final LibraryBackend library;
   final ExportBackend exportBackend;
   final ShareBackend shareBackend;
@@ -456,6 +466,19 @@ class _PageEditorState extends State<PageEditor> {
   bool _drawing = false;
   List<ToolDto> _tools = const [];
   String _toolId = 'core.pen';
+
+  // Slice E: tool modes beyond stroke drawing — fill tap and selection
+  // (shape drag / magic flood), plus the marching-ants phase clock.
+  String _mode = 'draw'; // draw | fill | select
+  String _selShapeTool = 'rect'; // rect | square | ellipse | circle | magic
+  SelMaskDto? _selMask;
+  ClipDto? _clip;
+  Offset? _selDragStart;
+  Offset? _selDragNow;
+  int _pasteN = 0;
+  int _antsPhase = 0;
+  Timer? _antsTimer;
+  final GlobalKey _selectKey = GlobalKey();
   Color _color = const Color(0xFF101014);
   double _size = 8;
   PointerDeviceKind? _kind;
@@ -500,6 +523,206 @@ class _PageEditorState extends State<PageEditor> {
         }
       });
     });
+  }
+
+  // -- slice E: fill / selection modes ------------------------------------
+
+  Future<void> _floodAt(Offset page) async {
+    final s = _surface;
+    if (s == null) return;
+    final dirty = await widget.backend.floodFill(FloodFillDto(
+      surface: s,
+      x: page.dx,
+      y: page.dy,
+      r: (_color.r * 255).round(),
+      g: (_color.g * 255).round(),
+      b: (_color.b * 255).round(),
+      tolerance: 32,
+      contiguous: true,
+    ));
+    if (dirty.isNotEmpty) await tiles.uploadDirty(dirty, tileSize);
+  }
+
+  Future<void> _magicSelect(Offset page) async {
+    final s = _surface;
+    if (s == null) return;
+    final m = await widget.selectionBackend
+        .flood(s, page.dx.round(), page.dy.round(), 32, 2);
+    if (!mounted) return;
+    setState(() => _selMask = m);
+    if (m != null) _startAnts();
+  }
+
+  /// Finish a shape-selection drag: normalize bounds (square/circle force a
+  /// square box), then ask the core for the mask.
+  Future<void> _commitShapeDrag() async {
+    final a = _selDragStart;
+    final b = _selDragNow;
+    setState(() {
+      _selDragStart = null;
+      _selDragNow = null;
+    });
+    if (a == null || b == null) return;
+    final s = _surface;
+    if (s == null) return;
+    var x0 = a.dx.floor();
+    var y0 = a.dy.floor();
+    var x1 = b.dx.floor();
+    var y1 = b.dy.floor();
+    final kind =
+        _selShapeTool == 'ellipse' || _selShapeTool == 'circle'
+            ? 'ellipse'
+            : 'rect';
+    if (_selShapeTool == 'square' || _selShapeTool == 'circle') {
+      final dx = (x1 - x0).abs();
+      final dy = (y1 - y0).abs();
+      final side = dx > dy ? dx : dy;
+      if (x1 < x0) {
+        x0 = x1 - side;
+      } else {
+        x1 = x0 + side;
+      }
+      if (y1 < y0) {
+        y0 = y1 - side;
+      } else {
+        y1 = y0 + side;
+      }
+    }
+    final m = await widget.selectionBackend.shape(s, kind, x0, y0, x1, y1);
+    if (!mounted) return;
+    setState(() => _selMask = m);
+    if (m != null) _startAnts();
+  }
+
+  void _startAnts() {
+    _antsTimer ??= Timer.periodic(const Duration(milliseconds: 180), (t) {
+      if (!mounted || _selMask == null) {
+        t.cancel();
+        _antsTimer = null;
+        return;
+      }
+      setState(() => _antsPhase = (_antsPhase + 1) % 4);
+    });
+  }
+
+  Future<void> _applySelEdit(SelEditDto? r) async {
+    if (r == null) return;
+    if (r.mask != null) {
+      if (!mounted) return;
+      setState(() => _selMask = r.mask);
+    }
+    if (r.dirty.isNotEmpty) await tiles.uploadDirty(r.dirty, tileSize);
+  }
+  Future<void> _selFlip(bool horizontal) async {
+    final s = _surface;
+    final m = _selMask;
+    if (s == null || m == null) return;
+    _applySelEdit(await widget.selectionBackend.flip(s, m, horizontal));
+  }
+
+  Future<void> _selRotate() async {
+    final s = _surface;
+    final m = _selMask;
+    if (s == null || m == null) return;
+    _applySelEdit(await widget.selectionBackend.rotate(s, m, 90));
+  }
+
+  Future<void> _selGrow() async {
+    final m = _selMask;
+    if (m == null) return;
+    final r = await widget.selectionBackend.grow(m, 2, null, null);
+    if (!mounted) return;
+    setState(() => _selMask = r);
+  }
+
+  Future<void> _selShrink() async {
+    final m = _selMask;
+    if (m == null) return;
+    final r = await widget.selectionBackend.shrink(m, 2);
+    if (!mounted) return;
+    setState(() => _selMask = r);
+  }
+
+  Future<void> _selErase() async {
+    final s = _surface;
+    final m = _selMask;
+    if (s == null || m == null) return;
+    final dirty = await widget.selectionBackend.erase(s, m);
+    if (dirty.isNotEmpty) await tiles.uploadDirty(dirty, tileSize);
+  }
+
+  Future<void> _selInvert() async {
+    final s = _surface;
+    final m = _selMask;
+    if (s == null || m == null) return;
+    final dirty = await widget.selectionBackend.invert(s, m);
+    if (dirty.isNotEmpty) await tiles.uploadDirty(dirty, tileSize);
+  }
+
+  Future<void> _selRecolor() async {
+    final s = _surface;
+    final m = _selMask;
+    if (s == null || m == null) return;
+    final dirty = await widget.selectionBackend.recolor(
+        s,
+        m,
+        (_color.r * 255).round(),
+        (_color.g * 255).round(),
+        (_color.b * 255).round());
+    if (dirty.isNotEmpty) await tiles.uploadDirty(dirty, tileSize);
+  }
+
+  Future<void> _selCopy() async {
+    final s = _surface;
+    final m = _selMask;
+    if (s == null || m == null) return;
+    _clip = await widget.selectionBackend.extract(s, m);
+  }
+
+  /// Paste the clipboard selection repeatedly; each paste steps the offset so
+  /// consecutive pastes tile instead of stacking exactly.
+  Future<void> _selPaste() async {
+    final s = _surface;
+    final c = _clip;
+    if (s == null || c == null) return;
+    _pasteN++;
+    final step = 12 * (_pasteN % 8);
+    final dirty = await widget.selectionBackend.paste(s, c, step, step);
+    if (dirty.isNotEmpty) await tiles.uploadDirty(dirty, tileSize);
+  }
+
+  void _selClear() => setState(() {
+        _selMask = null;
+        _antsTimer?.cancel();
+        _antsTimer = null;
+      });
+
+  /// Long-press popup on the Select button: shape presets + magic select.
+  Future<void> _showSelMenu() async {
+    final box = _selectKey.currentContext?.findRenderObject() as RenderBox?;
+    final origin = box?.localToGlobal(Offset.zero) ?? Offset.zero;
+    final tool = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(
+          origin.dx, origin.dy + 48, origin.dx + 220, origin.dy),
+      items: const [
+        PopupMenuItem(value: 'rect', child: Text('Rectangle')),
+        PopupMenuItem(value: 'square', child: Text('Square')),
+        PopupMenuItem(value: 'ellipse', child: Text('Oval')),
+        PopupMenuItem(value: 'circle', child: Text('Circle')),
+        PopupMenuItem(value: 'magic', child: Text('Magic select')),
+      ],
+    );
+    if (tool != null && mounted) {
+      setState(() {
+        _mode = 'select';
+        _selShapeTool = tool;
+      });
+    }
+  }
+
+  Widget _selBtn(String label, IconData icon, VoidCallback onPressed) {
+    return IconButton(tooltip: label, icon: Icon(icon), onPressed: onPressed);
   }
 
   Future<void> _boot() async {
@@ -618,6 +841,8 @@ class _PageEditorState extends State<PageEditor> {
 
   @override
   void dispose() {
+    _antsTimer?.cancel();
+    _antsTimer = null;
     final s = _surface;
     final pid = _pageId;
     final c = _ctrl;
@@ -898,6 +1123,22 @@ class _PageEditorState extends State<PageEditor> {
                               setState(() {});
                               return;
                             }
+                            if (_mode == 'fill') {
+                              _floodAt(vp.screenToPage(e.localPosition));
+                              return;
+                            }
+                            if (_mode == 'select') {
+                              final p = vp.screenToPage(e.localPosition);
+                              if (_selShapeTool == 'magic') {
+                                _magicSelect(p);
+                              } else {
+                                setState(() {
+                                  _selDragStart = p;
+                                  _selDragNow = p;
+                                });
+                              }
+                              return;
+                            }
                             if (_vertexEdit && _isDrawKind(e.kind)) {
                               final idx = _nearestVertex(e.localPosition);
                               if (idx != null) {
@@ -929,6 +1170,11 @@ class _PageEditorState extends State<PageEditor> {
                             }
                           },
                           onPointerMove: (e) {
+                            if (_selDragStart != null) {
+                              setState(() => _selDragNow =
+                                  vp.screenToPage(e.localPosition));
+                              return;
+                            }
                             if (_dragVertex != null) {
                               setState(() =>
                                   _dragPos = vp.screenToPage(e.localPosition));
@@ -937,6 +1183,10 @@ class _PageEditorState extends State<PageEditor> {
                             if (_drawing) _feedSample(e);
                           },
                           onPointerUp: (_) {
+                            if (_selDragStart != null) {
+                              _commitShapeDrag();
+                              return;
+                            }
                             if (_dragVertex != null) {
                               final idx = _dragVertex!;
                               final pos = _dragPos;
@@ -987,7 +1237,9 @@ class _PageEditorState extends State<PageEditor> {
                               _lastRot = 0;
                             },
                             onScaleUpdate: (s) {
-                              if (_polyMode) return; // taps place corners
+                              if (_polyMode || _mode == 'select') {
+                                return; // taps/drag place corners + shapes
+                              }
                               final kind = _kind;
                               if (kind != null && _isDrawKind(kind)) return;
                               _userTransformed = true;
@@ -1016,6 +1268,11 @@ class _PageEditorState extends State<PageEditor> {
                               vp,
                               polyPts: _polyPts,
                               handles: _vertexHandles(),
+                              selRect: _selDragStart != null &&
+                                      _selDragNow != null
+                                  ? Rect.fromPoints(
+                                      _selDragStart!, _selDragNow!)
+                                  : null,
                             ),
                           ),
                         ),
@@ -1055,6 +1312,72 @@ class _PageEditorState extends State<PageEditor> {
                                         onPressed: _cancelPolygon,
                                         child: const Text('Cancel'),
                                       ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        if (_selMask != null ||
+                            (_selDragStart != null && _selDragNow != null))
+                          IgnorePointer(
+                            child: CustomPaint(
+                              painter: _AntsHostPainter(
+                                vp,
+                                AntsPainter(
+                                  edges: _selMask == null
+                                      ? const []
+                                      : maskEdgeOffsets(_selMask!),
+                                  phase: _antsPhase,
+                                  scale: vp.scale,
+                                ),
+                              ),
+                            ),
+                          ),
+                        if (_selMask != null)
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            bottom: 8,
+                            child: Center(
+                              child: Material(
+                                elevation: 4,
+                                borderRadius: BorderRadius.circular(10),
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .surfaceContainer,
+                                child: SingleChildScrollView(
+                                  scrollDirection: Axis.horizontal,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      _selBtn('Copy selection', Icons.copy,
+                                          _selCopy),
+                                      _selBtn(
+                                          'Paste selection',
+                                          Icons.content_paste,
+                                          _selPaste),
+                                      _selBtn('Flip horizontal', Icons.flip,
+                                          () => _selFlip(true)),
+                                      _selBtn(
+                                          'Flip vertical',
+                                          Icons.flip,
+                                          () => _selFlip(false)),
+                                      _selBtn('Rotate 90',
+                                          Icons.rotate_90_degrees_cw, _selRotate),
+                                      _selBtn('Grow',
+                                          Icons.add_circle_outline, _selGrow),
+                                      _selBtn('Shrink',
+                                          Icons.remove_circle_outline,
+                                          _selShrink),
+                                      _selBtn(
+                                          'Erase', Icons.delete_outline, _selErase),
+                                      _selBtn(
+                                          'Invert', Icons.invert_colors, _selInvert),
+                                      _selBtn('Recolor with ink',
+                                          Icons.colorize, _selRecolor),
+                                      _selBtn(
+                                          'Deselect', Icons.close, _selClear),
                                     ],
                                   ),
                                 ),
@@ -1110,6 +1433,57 @@ class _PageEditorState extends State<PageEditor> {
                   ),
                 ),
               ),
+            // Fill tap + selection tool (long-press opens the shape popup).
+            Semantics(
+              button: true,
+              selected: _mode == 'fill',
+              label: 'Tool: fill',
+              child: Tooltip(
+                message: 'Fill',
+                child: InkWell(
+                  onTap: () => setState(
+                      () => _mode = _mode == 'fill' ? 'draw' : 'fill'),
+                  child: SizedBox(
+                    width: 44,
+                    height: 44,
+                    child: Center(
+                      child: Icon(
+                        Icons.format_color_fill,
+                        color: _mode == 'fill'
+                            ? Theme.of(context).colorScheme.primary
+                            : null,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Semantics(
+              button: true,
+              selected: _mode == 'select',
+              label: 'Tool: select (long-press for shapes)',
+              child: Tooltip(
+                message: 'Select — long-press for shapes',
+                child: InkWell(
+                  key: _selectKey,
+                  onTap: () => setState(() =>
+                      _mode = _mode == 'select' ? 'draw' : 'select'),
+                  onLongPress: _showSelMenu,
+                  child: SizedBox(
+                    width: 44,
+                    height: 44,
+                    child: Center(
+                      child: Icon(
+                        Icons.crop_free,
+                        color: _mode == 'select'
+                            ? Theme.of(context).colorScheme.primary
+                            : null,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
             for (final c in _inkColors)
               Semantics(
                 button: true,
@@ -1315,6 +1689,7 @@ class _CellOverlayPainter extends CustomPainter {
     this.vp, {
     this.polyPts = const [],
     this.handles = const [],
+    this.selRect,
   }) : super(repaint: vp);
 
   final List<List<Offset>> borders;
@@ -1325,6 +1700,9 @@ class _CellOverlayPainter extends CustomPainter {
 
   /// Vertex handles of the cell being drag-edited (page space).
   final List<Offset> handles;
+
+  /// In-progress shape-selection drag box (page space).
+  final Rect? selRect;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1370,12 +1748,47 @@ class _CellOverlayPainter extends CustomPainter {
         canvas.drawCircle(h, 6 / s, ring);
       }
     }
+    final sel = selRect;
+    if (sel != null) {
+      canvas.drawRect(
+        sel,
+        Paint()
+          ..color = const Color(0xFF3B82F6)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2 / s,
+      );
+    }
     canvas.restore();
   }
 
   @override
   bool shouldRepaint(_CellOverlayPainter old) =>
-      old.borders != borders || old.polyPts != polyPts || old.handles != handles;
+      old.borders != borders ||
+      old.polyPts != polyPts ||
+      old.handles != handles ||
+      old.selRect != selRect;
+}
+
+/// Draws an [AntsPainter] under the viewport transform so marching ants track
+/// the page like every other overlay (stroke widths stay screen-constant).
+class _AntsHostPainter extends CustomPainter {
+  _AntsHostPainter(this.vp, this.ants) : super(repaint: vp);
+
+  final CanvasViewport vp;
+  final AntsPainter ants;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.translate(vp.offsetX, vp.offsetY);
+    if (vp.rotation != 0) canvas.rotate(vp.rotation);
+    canvas.scale(vp.scale);
+    ants.paint(canvas, size);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_AntsHostPainter old) => old.ants != ants;
 }
 
 /// Custom panel grid builder: rows/cols + one consistent gutter; the core

@@ -643,3 +643,54 @@ pub fn paste_clip(grid: &mut TileGrid, clip: &Clip, dx: i32, dy: i32) {
         }
     }
 }
+/// Solid shape selection mask (rect / ellipse) over page coords, bounds
+/// inclusive; `kind` anything else is refused. Square/circle presets are
+/// enforced by the caller passing a square bounding box.
+pub fn shape_mask(kind: &str, x0: i32, y0: i32, x1: i32, y1: i32) -> Option<SelMask> {
+    let (x0, x1) = if x0 <= x1 { (x0, x1) } else { (x1, x0) };
+    let (y0, y1) = if y0 <= y1 { (y0, y1) } else { (y1, y0) };
+    let w = (x1 - x0 + 1) as usize;
+    let h = (y1 - y0 + 1) as usize;
+    if w == 0 || h == 0 || w > 8192 || h > 8192 {
+        return None;
+    }
+    let mut data = vec![0u8; w * h];
+    if kind == "rect" {
+        for d in data.iter_mut() {
+            *d = 1;
+        }
+    } else if kind == "ellipse" {
+        // edge coordinates: box spans [x0, x1+1), pixel centers at +0.5
+        let cx = (x0 as f64 + x1 as f64 + 1.0) / 2.0;
+        let cy = (y0 as f64 + y1 as f64 + 1.0) / 2.0;
+        let rx = w as f64 / 2.0;
+        let ry = h as f64 / 2.0;
+        for y in 0..h {
+            for x in 0..w {
+                let dx = (x0 + x as i32) as f64 + 0.5 - cx;
+                let dy = (y0 + y as i32) as f64 + 0.5 - cy;
+                if (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry) <= 1.0 {
+                    data[y * w + x] = 1;
+                }
+            }
+        }
+    } else {
+        return None;
+    }
+    let edge = edges_of(&SelMask {
+        ox: x0,
+        oy: y0,
+        w,
+        h,
+        data: data.clone(),
+        edge: Vec::new(),
+    });
+    Some(SelMask {
+        ox: x0,
+        oy: y0,
+        w,
+        h,
+        data,
+        edge,
+    })
+}

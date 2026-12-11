@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1337158169;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 2001624992;
 
 // Section: executor
 
@@ -1981,6 +1981,46 @@ fn wire__crate__selection__sel_rotate_impl(
         },
     )
 }
+fn wire__crate__selection__sel_shape_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "sel_shape",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_page = <u32>::sse_decode(&mut deserializer);
+            let api_kind = <String>::sse_decode(&mut deserializer);
+            let api_x0 = <i32>::sse_decode(&mut deserializer);
+            let api_y0 = <i32>::sse_decode(&mut deserializer);
+            let api_x1 = <i32>::sse_decode(&mut deserializer);
+            let api_y1 = <i32>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok = Ok::<_, ()>(crate::selection::sel_shape(
+                        api_page, api_kind, api_x0, api_y0, api_x1, api_y1,
+                    ))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__selection__sel_shrink_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -3379,23 +3419,24 @@ fn pde_ffi_dispatcher_primary_impl(
         52 => wire__crate__selection__sel_paste_impl(port, ptr, rust_vec_len, data_len),
         53 => wire__crate__selection__sel_recolor_impl(port, ptr, rust_vec_len, data_len),
         54 => wire__crate__selection__sel_rotate_impl(port, ptr, rust_vec_len, data_len),
-        55 => wire__crate__selection__sel_shrink_impl(port, ptr, rust_vec_len, data_len),
-        56 => wire__crate__selection__sel_stretch_impl(port, ptr, rust_vec_len, data_len),
-        57 => {
+        55 => wire__crate__selection__sel_shape_impl(port, ptr, rust_vec_len, data_len),
+        56 => wire__crate__selection__sel_shrink_impl(port, ptr, rust_vec_len, data_len),
+        57 => wire__crate__selection__sel_stretch_impl(port, ptr, rust_vec_len, data_len),
+        58 => {
             wire__crate__stroke__session_count_for_surface_impl(port, ptr, rust_vec_len, data_len)
         }
-        58 => wire__crate__smooth_points_impl(port, ptr, rust_vec_len, data_len),
-        59 => wire__crate__stroke__stroke_close_impl(port, ptr, rust_vec_len, data_len),
-        60 => wire__crate__stroke__stroke_open_impl(port, ptr, rust_vec_len, data_len),
-        61 => wire__crate__stroke__stroke_push_impl(port, ptr, rust_vec_len, data_len),
-        62 => wire__crate__stroke__stroke_set_stamp_mask_impl(port, ptr, rust_vec_len, data_len),
-        63 => wire__crate__stroke__stroke_tile_impl(port, ptr, rust_vec_len, data_len),
-        64 => wire__crate__stroke__stroke_tile_png_impl(port, ptr, rust_vec_len, data_len),
-        65 => wire__crate__surface__surface_close_impl(port, ptr, rust_vec_len, data_len),
-        66 => wire__crate__stroke__surface_flood_fill_impl(port, ptr, rust_vec_len, data_len),
-        67 => wire__crate__surface__surface_open_impl(port, ptr, rust_vec_len, data_len),
-        68 => wire__crate__surface__surface_tiles_impl(port, ptr, rust_vec_len, data_len),
-        69 => wire__crate__stroke__tools_list_impl(port, ptr, rust_vec_len, data_len),
+        59 => wire__crate__smooth_points_impl(port, ptr, rust_vec_len, data_len),
+        60 => wire__crate__stroke__stroke_close_impl(port, ptr, rust_vec_len, data_len),
+        61 => wire__crate__stroke__stroke_open_impl(port, ptr, rust_vec_len, data_len),
+        62 => wire__crate__stroke__stroke_push_impl(port, ptr, rust_vec_len, data_len),
+        63 => wire__crate__stroke__stroke_set_stamp_mask_impl(port, ptr, rust_vec_len, data_len),
+        64 => wire__crate__stroke__stroke_tile_impl(port, ptr, rust_vec_len, data_len),
+        65 => wire__crate__stroke__stroke_tile_png_impl(port, ptr, rust_vec_len, data_len),
+        66 => wire__crate__surface__surface_close_impl(port, ptr, rust_vec_len, data_len),
+        67 => wire__crate__stroke__surface_flood_fill_impl(port, ptr, rust_vec_len, data_len),
+        68 => wire__crate__surface__surface_open_impl(port, ptr, rust_vec_len, data_len),
+        69 => wire__crate__surface__surface_tiles_impl(port, ptr, rust_vec_len, data_len),
+        70 => wire__crate__stroke__tools_list_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }

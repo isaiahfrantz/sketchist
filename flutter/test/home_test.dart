@@ -1,14 +1,18 @@
+import 'dart:typed_data';
+
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gutterpen/bridge/cells.dart';
 import 'package:gutterpen/bridge/library.dart';
+import 'package:gutterpen/bridge/selection.dart';
 import 'package:gutterpen/export.dart';
 import 'package:gutterpen/home.dart';
 import 'package:gutterpen/library.dart';
 import 'package:gutterpen/providers.dart';
 import 'package:gutterpen/raster_pane.dart';
 import 'package:gutterpen/bridge/stroke.dart';
+import 'package:gutterpen/selection.dart';
 
 import 'raster_test.dart' show FakeRasterBackend;
 
@@ -231,6 +235,99 @@ class FakeLibraryBackend implements LibraryBackend {
 }
 
 
+class FakeSelectionBackend implements SelectionBackend {
+  final shapeCalls = <String>[];
+  final floodCalls = <int>[];
+  final extractCalls = <int>[];
+  final pasteCalls = <List<int>>[];
+  final flipCalls = <bool>[];
+
+  SelMaskDto nextMask = SelMaskDto(
+    ox: 0,
+    oy: 0,
+    w: 2,
+    h: 2,
+    data: Uint8List.fromList([1, 1, 1, 1]),
+    edge: Uint32List.fromList([0]),
+  );
+
+  @override
+  Future<int> openPage(int width, int height) async => 900;
+
+  @override
+  Future<List<DirtyTile>> stamp(int page, int x, int y, int r, int g, int b) async =>
+      const [];
+
+  @override
+  Future<Uint8List?> pixel(int page, int x, int y) async => null;
+
+  @override
+  Future<SelMaskDto?> flood(int page, int x, int y, int tolerance, int gap) async {
+    floodCalls.add(page);
+    return nextMask;
+  }
+
+  @override
+  Future<SelMaskDto?> shape(
+    int page,
+    String kind,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+  ) async {
+    shapeCalls.add('$kind:$x0,$y0,$x1,$y1');
+    return nextMask;
+  }
+
+  @override
+  Future<SelMaskDto?> grow(SelMaskDto mask, double r, int? bw, int? bh) async =>
+      mask;
+
+  @override
+  Future<SelMaskDto?> shrink(SelMaskDto mask, int r) async => mask;
+
+  @override
+  Future<ClipDto?> extract(int page, SelMaskDto mask) async {
+    extractCalls.add(page);
+    return ClipDto(
+        data: Uint8List(4), width: 1, height: 1, ox: 0, oy: 0);
+  }
+
+  @override
+  Future<List<DirtyTile>> erase(int page, SelMaskDto mask) async => const [];
+
+  @override
+  Future<List<DirtyTile>> recolor(int page, SelMaskDto mask, int r, int g, int b) async =>
+      const [];
+
+  @override
+  Future<List<DirtyTile>> invert(int page, SelMaskDto mask) async => const [];
+
+  @override
+  Future<SelEditDto?> flip(int page, SelMaskDto mask, bool horizontal) async {
+    flipCalls.add(horizontal);
+    return SelEditDto(mask: mask, dirty: const []);
+  }
+
+  @override
+  Future<SelEditDto?> rotate(int page, SelMaskDto mask, int deg) async =>
+      SelEditDto(mask: mask, dirty: const []);
+
+  @override
+  Future<SelEditDto?> stretch(int page, SelMaskDto mask, double fx, double fy) async =>
+      SelEditDto(mask: mask, dirty: const []);
+
+  @override
+  Future<List<DirtyTile>> paste(int page, ClipDto clip, int dx, int dy) async {
+    pasteCalls.add([dx, dy]);
+    return const [];
+  }
+
+  @override
+  Future<bool> closePage(int page) async => true;
+}
+
 class FakeExportBackend implements ExportBackend {
   final List<String> calls = [];
   final List<String> saved = [];
@@ -446,6 +543,78 @@ void main() {
     await gesture.up();
     await tester.pumpAndSettle();
     expect(backend.begunTools, ['core.eraser']);
+  });
+
+  testWidgets('fill tool floods through the raster backend', (tester) async {
+    final backend = FakeRasterBackend();
+    final lib = FakeLibraryBackend(isConfigured: true);
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(book: book, backend: backend, library: lib),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Fill'));
+    await tester.pumpAndSettle();
+    final canvas = tester.getRect(find.byType(RasterPane));
+    await tester.tapAt(Offset(canvas.left + 60, canvas.top + 60));
+    await tester.pumpAndSettle();
+    expect(backend.floodCalls, isNotEmpty);
+  });
+
+  testWidgets('shape select drag builds a mask and the bar copies it',
+      (tester) async {
+    final sel = FakeSelectionBackend();
+    final lib = FakeLibraryBackend(isConfigured: true);
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          selectionBackend: sel,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Select — long-press for shapes'));
+    await tester.pumpAndSettle();
+    final canvas = tester.getRect(find.byType(RasterPane));
+    final gesture = await tester.startGesture(
+      Offset(canvas.left + 60, canvas.top + 60),
+      kind: PointerDeviceKind.mouse,
+    );
+    await gesture.moveTo(Offset(canvas.left + 140, canvas.top + 120));
+    await gesture.up();
+    // pump (not settle): the marching-ants timer keeps scheduling frames
+    await tester.pump();
+    await tester.pump();
+    expect(sel.shapeCalls, hasLength(1));
+    expect(sel.shapeCalls.single, startsWith('rect:'));
+    expect(find.byTooltip('Copy selection'), findsOneWidget);
+    await tester.tap(find.byTooltip('Copy selection'));
+    await tester.pump();
+    expect(sel.extractCalls, hasLength(1));
+    await tester.tap(find.byTooltip('Paste selection'));
+    await tester.pump();
+    expect(sel.pasteCalls, [
+      [12, 12],
+    ]);
+    // deselect cancels the ants timer so the test can settle
+    await tester.tap(find.byTooltip('Deselect'));
+    await tester.pumpAndSettle();
   });
 
   testWidgets('layout picker applies the chosen template', (tester) async {

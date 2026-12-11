@@ -272,3 +272,14 @@ fn paste_keeps_alpha_one_pixels() {
     paste_clip(&mut dst, &clip, 2, 2);
     assert!(dst.get_pixel(2, 2).unwrap()[3] > 0);
 }
+#[test]
+fn shape_mask_rect_and_ellipse() {
+    let m = shape_mask("rect", 0, 0, 3, 3).unwrap();
+    assert_eq!(m.data.iter().filter(|d| **d == 1).count(), 16);
+    assert!(!m.edge.is_empty(), "rect boundary feeds the ants overlay");
+    let e = shape_mask("ellipse", 0, 0, 4, 4).unwrap();
+    assert_eq!(e.data[(2 * e.w) + 2], 1, "center selected");
+    assert_eq!(e.data[0], 0, "corner not selected");
+    assert!(shape_mask("blob", 0, 0, 1, 1).is_none(), "unknown kind refused");
+    assert!(shape_mask("rect", 0, 0, 0, 0).is_some(), "single pixel ok");
+}

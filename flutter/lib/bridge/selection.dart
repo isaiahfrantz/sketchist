@@ -41,6 +41,22 @@ Future<Uint8List?> pagePixel({
 }) => RustLib.instance.api.crateSelectionPagePixel(page: page, x: x, y: y);
 
 /// Magic-select from a seed pixel.
+Future<SelMaskDto?> selShape({
+  required int page,
+  required String kind,
+  required int x0,
+  required int y0,
+  required int x1,
+  required int y1,
+}) => RustLib.instance.api.crateSelectionSelShape(
+  page: page,
+  kind: kind,
+  x0: x0,
+  y0: y0,
+  x1: x1,
+  y1: y1,
+);
+
 Future<SelMaskDto?> selFlood({
   required int page,
   required int x,

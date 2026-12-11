@@ -57,7 +57,12 @@ class FakeRasterBackend implements RasterBackend {
   }
 
   @override
-  Future<List<DirtyTile>> floodFill(FloodFillDto opts) async => const [];
+  Future<List<DirtyTile>> floodFill(FloodFillDto opts) async {
+    floodCalls.add(opts);
+    return const [];
+  }
+
+  final floodCalls = <FloodFillDto>[];
 
   /// Test hook: tiles a reopened page should render (BUG-R3-01).
   List<DirtyTile> initialTiles = const [];

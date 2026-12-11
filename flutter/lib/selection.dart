@@ -14,6 +14,9 @@ abstract class SelectionBackend {
   Future<List<DirtyTile>> stamp(int page, int x, int y, int r, int g, int b);
   Future<Uint8List?> pixel(int page, int x, int y);
   Future<SelMaskDto?> flood(int page, int x, int y, int tolerance, int gap);
+  /// Solid shape mask (rect / ellipse) over the page grid.
+  Future<SelMaskDto?> shape(
+      int page, String kind, int x0, int y0, int x1, int y1);
   Future<SelMaskDto?> grow(SelMaskDto mask, double r, int? boundsW, int? boundsH);
   Future<SelMaskDto?> shrink(SelMaskDto mask, int r);
   Future<ClipDto?> extract(int page, SelMaskDto mask);
@@ -47,6 +50,17 @@ class FfiSelectionBackend implements SelectionBackend {
   @override
   Future<SelMaskDto?> flood(int page, int x, int y, int tolerance, int gap) =>
       selFlood(page: page, x: x, y: y, tolerance: tolerance, gap: gap);
+
+  @override
+  Future<SelMaskDto?> shape(
+    int page,
+    String kind,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+  ) =>
+      selShape(page: page, kind: kind, x0: x0, y0: y0, x1: x1, y1: y1);
 
   @override
   Future<SelMaskDto?> grow(
