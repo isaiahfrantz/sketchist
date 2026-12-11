@@ -104,6 +104,23 @@ Future<List<String>?> cellsAddGrid({
   gutter: gutter,
 );
 
+/// Move one vertex of a stored cell shape (drag-edit), clamped to the page.
+Future<bool> cellsMoveVertex({
+  required String bookId,
+  required String pageId,
+  required String cellId,
+  required int index,
+  required double x,
+  required double y,
+}) => RustLib.instance.api.crateCellsCellsMoveVertex(
+  bookId: bookId,
+  pageId: pageId,
+  cellId: cellId,
+  index: index,
+  x: x,
+  y: y,
+);
+
 enum BorderStyleDto { solid, calligraphy, jagged, dashed, none }
 
 class CellBorderDto {

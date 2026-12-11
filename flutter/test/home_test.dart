@@ -7,6 +7,7 @@ import 'package:gutterpen/export.dart';
 import 'package:gutterpen/home.dart';
 import 'package:gutterpen/library.dart';
 import 'package:gutterpen/providers.dart';
+import 'package:gutterpen/raster_pane.dart';
 
 import 'raster_test.dart' show FakeRasterBackend;
 
@@ -189,6 +190,36 @@ class FakeLibraryBackend implements LibraryBackend {
   }
 
   @override
+  Future<List<String>> addGrid(
+    String bookId,
+    String pageId,
+    int rows,
+    int cols,
+    double gutter,
+  ) async =>
+      [];
+
+  @override
+  Future<String?> addShape(
+    String bookId,
+    String pageId,
+    String kind,
+    List<double> points,
+  ) async =>
+      null;
+
+  @override
+  Future<bool> moveVertex(
+    String bookId,
+    String pageId,
+    String cellId,
+    int index,
+    double x,
+    double y,
+  ) async =>
+      true;
+
+  @override
   Future<int> pageOpen(String bookId, String pageId) async => nextSurface++;
 
   @override
@@ -303,13 +334,17 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    // Canvas-relative: toolbar wrapping shifts the drawing area, so fixed
+    // screen coordinates would silently miss the Listener.
+    final canvas = tester.getRect(find.byType(RasterPane));
+    final start = Offset(canvas.left + 60, canvas.top + 60);
     final gesture = await tester.startGesture(
-      const Offset(200, 200),
+      start,
       kind: PointerDeviceKind.mouse,
     );
-    await gesture.moveTo(const Offset(240, 220));
+    await gesture.moveTo(start + const Offset(40, 20));
     await tester.pump();
-    await gesture.moveTo(const Offset(280, 240));
+    await gesture.moveTo(start + const Offset(80, 40));
     await gesture.up();
     await tester.pumpAndSettle();
     expect(backend.pushes, isNotEmpty, reason: 'mouse stroke must feed Rust');

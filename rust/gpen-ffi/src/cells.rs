@@ -387,6 +387,54 @@ pub fn cells_add_grid(
     })
 }
 
+/// Move one vertex of a stored cell shape (drag-edit), clamped to the page.
+#[frb]
+pub fn cells_move_vertex(
+    book_id: String,
+    page_id: String,
+    cell_id: String,
+    index: u32,
+    x: f64,
+    y: f64,
+) -> bool {
+    if !gpen_storage::valid_id(&book_id) || !gpen_storage::valid_id(&page_id) {
+        return false;
+    }
+    crate::library::library(|l| {
+        let mut file = l.load_book(&book_id)?;
+        let page = file.pages.get_mut(&page_id)?;
+        let Some(cell) = page
+            .cells
+            .iter_mut()
+            .find(|c| c["id"].as_str() == Some(cell_id.as_str()))
+        else {
+            return Some(false);
+        };
+        let Some(pts) = cell["shape"]["points"].as_array() else {
+            return Some(false);
+        };
+        let Some(mut flat) = pts.iter().map(|v| v.as_f64()).collect::<Option<Vec<f64>>>() else {
+            return Some(false);
+        };
+        if flat.len() % 2 != 0 || index as usize >= flat.len() / 2 {
+            return Some(false);
+        }
+        let page_box = cg::Box {
+            x: 0.0,
+            y: 0.0,
+            w: CELL_PAGE_W,
+            h: CELL_PAGE_H,
+        };
+        let p = cg::clamp_point_to_box(Pt { x, y }, page_box);
+        flat[(index as usize) * 2] = p.x;
+        flat[(index as usize) * 2 + 1] = p.y;
+        cell["shape"]["points"] = serde_json::json!(flat);
+        l.save_book(&mut file).ok()?;
+        Some(true)
+    })
+    .unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -566,5 +614,34 @@ mod tests {
         // bad kind / odd point count are refused
         assert!(cells_add_shape(book.clone(), page.clone(), "blob".to_string(), vec![1.0]).is_none());
         assert!(cells_add_shape(book, page, "rect".to_string(), vec![1.0, 2.0, 3.0]).is_none());
+    }
+
+    #[test]
+    fn move_vertex_clamps_and_persists() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (book, page) = setup("vert");
+        let id = cells_add_shape(
+            book.clone(),
+            page.clone(),
+            "polygon".to_string(),
+            vec![10.0, 10.0, 80.0, 20.0, 40.0, 90.0],
+        )
+        .expect("id");
+        assert!(cells_move_vertex(
+            book.clone(),
+            page.clone(),
+            id.clone(),
+            1,
+            5000.0,
+            -20.0
+        ));
+        let cells = crate::library::library_cells(book.clone(), page.clone());
+        let v: serde_json::Value = serde_json::from_str(&cells[0]).unwrap();
+        let pts = v["shape"]["points"].as_array().unwrap();
+        assert_eq!(pts[2], serde_json::json!(CELL_PAGE_W)); // x clamped
+        assert_eq!(pts[3], serde_json::json!(0.0)); // y clamped
+        assert_eq!(pts[0], serde_json::json!(10.0)); // untouched vertex
+        // out-of-range vertex index is refused
+        assert!(!cells_move_vertex(book, page, id, 9, 1.0, 1.0));
     }
 }

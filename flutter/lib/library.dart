@@ -28,6 +28,16 @@ abstract class LibraryBackend {
   /// the ids of the cells it created.
   Future<List<String>> applyTemplate(String bookId, String pageId, String templateId);
 
+  /// Uniform rows×cols panel grid inside the content box with one consistent
+  /// gutter; returns the ids of the cells it created.
+  Future<List<String>> addGrid(String bookId, String pageId, int rows, int cols, double gutter);
+
+  /// Place one cell from a kind + flat page-space points (polygon tool/import).
+  Future<String?> addShape(String bookId, String pageId, String kind, List<double> points);
+
+  /// Drag-edit: move one vertex of a cell shape (clamped to the page by core).
+  Future<bool> moveVertex(String bookId, String pageId, String cellId, int index, double x, double y);
+
   /// Open a page's raster doc into a surface; persist it back.
   Future<int> pageOpen(String bookId, String pageId);
   Future<bool> pageSave(int surface, String bookId, String pageId);
@@ -88,6 +98,39 @@ class FfiLibraryBackend implements LibraryBackend {
       await cellsApplyTemplate(
           bookId: bookId, pageId: pageId, templateId: templateId) ??
       [];
+
+  @override
+  Future<List<String>> addGrid(
+    String bookId,
+    String pageId,
+    int rows,
+    int cols,
+    double gutter,
+  ) async =>
+      await cellsAddGrid(
+          bookId: bookId, pageId: pageId, rows: rows, cols: cols, gutter: gutter) ??
+      [];
+
+  @override
+  Future<String?> addShape(
+    String bookId,
+    String pageId,
+    String kind,
+    List<double> points,
+  ) =>
+      cellsAddShape(bookId: bookId, pageId: pageId, kind: kind, points: points);
+
+  @override
+  Future<bool> moveVertex(
+    String bookId,
+    String pageId,
+    String cellId,
+    int index,
+    double x,
+    double y,
+  ) =>
+      cellsMoveVertex(
+          bookId: bookId, pageId: pageId, cellId: cellId, index: index, x: x, y: y);
 
   @override
   Future<int> pageOpen(String bookId, String pageId) =>

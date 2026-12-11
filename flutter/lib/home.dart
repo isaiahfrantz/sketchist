@@ -437,6 +437,15 @@ class _PageEditorState extends State<PageEditor> {
   List<String> _cellJson = const [];
   List<List<Offset>> _cellBorders = const [];
 
+  // Cell authoring state: chip selection + vertex drag-edit, and the
+  // polygon-placement mode (tap corners on the page, Finish commits).
+  String? _selectedCellId;
+  bool _vertexEdit = false;
+  int? _dragVertex;
+  Offset? _dragPos;
+  bool _polyMode = false;
+  final List<Offset> _polyPts = [];
+
   bool _drawing = false;
   bool _eraser = false;
   Color _color = const Color(0xFF101014);
@@ -679,6 +688,101 @@ class _PageEditorState extends State<PageEditor> {
     await _refreshCells();
   }
 
+  /// Custom rows×cols grid with a consistent gutter (comic-convention
+  /// layout: uniform gutters inside the safe content box).
+  Future<void> _pickGrid() async {
+    final pid = _pageId;
+    if (pid == null) return;
+    final res = await showDialog<(int, int, double)>(
+      context: context,
+      builder: (context) => const _GridDialog(),
+    );
+    if (res == null) return;
+    await widget.library.addGrid(widget.book.id, pid, res.$1, res.$2, res.$3);
+    await _refreshCells();
+  }
+
+  void _cancelPolygon() => setState(() {
+        _polyMode = false;
+        _polyPts.clear();
+      });
+
+  Future<void> _finishPolygon() async {
+    final pid = _pageId;
+    if (pid == null || _polyPts.length < 3) return;
+    final pts = <double>[
+      for (final p in _polyPts) ...[p.dx, p.dy],
+    ];
+    await widget.library.addShape(widget.book.id, pid, 'polygon', pts);
+    setState(() {
+      _polyMode = false;
+      _polyPts.clear();
+    });
+    await _refreshCells();
+  }
+
+  /// Page-space vertices of the selected cell (for the drag-edit overlay).
+  List<Offset>? get _selectedVertices {
+    final id = _selectedCellId;
+    if (id == null) return null;
+    for (final raw in _cellJson) {
+      if (_cellId(raw) != id) continue;
+      try {
+        final map = jsonDecode(raw) as Map<String, dynamic>;
+        final shape = map['shape'] as Map<String, dynamic>?;
+        final flat = shape?['points'];
+        if (flat is! List) return const [];
+        return [
+          for (var i = 0; i + 1 < flat.length; i += 2)
+            Offset(
+              (flat[i] as num).toDouble(),
+              (flat[i + 1] as num).toDouble(),
+            ),
+        ];
+      } catch (_) {
+        return const [];
+      }
+    }
+    return null;
+  }
+
+  /// Vertex handles to draw (selected cell + live drag preview).
+  List<Offset> _vertexHandles() {
+    if (!_vertexEdit) return const [];
+    final pts = _selectedVertices;
+    if (pts == null || pts.isEmpty) return const [];
+    final drag = _dragVertex;
+    final pos = _dragPos;
+    if (drag == null || pos == null) return pts;
+    return [
+      for (var i = 0; i < pts.length; i++) i == drag ? pos : pts[i],
+    ];
+  }
+
+  /// Nearest vertex handle to a screen point, within 16px, or null.
+  int? _nearestVertex(Offset local) {
+    final pts = _selectedVertices;
+    if (!_vertexEdit || pts == null) return null;
+    int best = -1;
+    var bestD = 16.0;
+    for (var i = 0; i < pts.length; i++) {
+      final d = (vp.pageToScreen(pts[i]) - local).distance;
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    return best < 0 ? null : best;
+  }
+
+  Future<void> _commitVertex(int index, Offset pos) async {
+    final pid = _pageId;
+    final id = _selectedCellId;
+    if (pid == null || id == null) return;
+    await widget.library.moveVertex(widget.book.id, pid, id, index, pos.dx, pos.dy);
+    await _refreshCells();
+  }
+
   Future<void> _deleteCell(String id) async {
     final pid = _pageId;
     if (pid == null) return;
@@ -762,6 +866,22 @@ class _PageEditorState extends State<PageEditor> {
                         Listener(
                           onPointerDown: (e) {
                             _kind = e.kind;
+                            if (_polyMode) {
+                              // polygon placement: every tap is a corner
+                              _polyPts.add(vp.screenToPage(e.localPosition));
+                              setState(() {});
+                              return;
+                            }
+                            if (_vertexEdit && _isDrawKind(e.kind)) {
+                              final idx = _nearestVertex(e.localPosition);
+                              if (idx != null) {
+                                setState(() {
+                                  _dragVertex = idx;
+                                  _dragPos = vp.screenToPage(e.localPosition);
+                                });
+                                return;
+                              }
+                            }
                             if (_isDrawKind(e.kind)) {
                               _drawing = true;
                               _clock
@@ -783,9 +903,24 @@ class _PageEditorState extends State<PageEditor> {
                             }
                           },
                           onPointerMove: (e) {
+                            if (_dragVertex != null) {
+                              setState(() =>
+                                  _dragPos = vp.screenToPage(e.localPosition));
+                              return;
+                            }
                             if (_drawing) _feedSample(e);
                           },
                           onPointerUp: (_) {
+                            if (_dragVertex != null) {
+                              final idx = _dragVertex!;
+                              final pos = _dragPos;
+                              setState(() {
+                                _dragVertex = null;
+                                _dragPos = null;
+                              });
+                              if (pos != null) _commitVertex(idx, pos);
+                              return;
+                            }
                             if (_drawing) {
                               _drawing = false;
                               _ctrl?.end();
@@ -826,6 +961,7 @@ class _PageEditorState extends State<PageEditor> {
                               _lastRot = 0;
                             },
                             onScaleUpdate: (s) {
+                              if (_polyMode) return; // taps place corners
                               final kind = _kind;
                               if (kind != null && _isDrawKind(kind)) return;
                               _userTransformed = true;
@@ -849,9 +985,56 @@ class _PageEditorState extends State<PageEditor> {
                         ),
                         IgnorePointer(
                           child: CustomPaint(
-                            painter: _CellOverlayPainter(_cellBorders, vp),
+                            painter: _CellOverlayPainter(
+                              _cellBorders,
+                              vp,
+                              polyPts: _polyPts,
+                              handles: _vertexHandles(),
+                            ),
                           ),
                         ),
+                        if (_polyMode)
+                          Positioned(
+                            top: 8,
+                            left: 0,
+                            right: 0,
+                            child: Center(
+                              child: Material(
+                                color:
+                                    Theme.of(context).colorScheme.inverseSurface,
+                                borderRadius: BorderRadius.circular(8),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 12, vertical: 6),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        'Polygon cell: tap to add corners '
+                                        '(${_polyPts.length})',
+                                        style: TextStyle(
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .onInverseSurface,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      TextButton(
+                                        onPressed: _polyPts.length >= 3
+                                            ? _finishPolygon
+                                            : null,
+                                        child: const Text('Finish'),
+                                      ),
+                                      TextButton(
+                                        onPressed: _cancelPolygon,
+                                        child: const Text('Cancel'),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
                       ],
                     );
                   },
@@ -951,6 +1134,21 @@ class _PageEditorState extends State<PageEditor> {
               onPressed: _pageId == null ? null : _pickLayout,
             ),
             FilledButton.tonalIcon(
+              icon: const Icon(Icons.grid_on),
+              label: const Text('Grid'),
+              onPressed: _pageId == null ? null : _pickGrid,
+            ),
+            FilledButton.tonalIcon(
+              icon: const Icon(Icons.polyline),
+              label: const Text('Polygon'),
+              onPressed: _pageId == null
+                  ? null
+                  : () => setState(() {
+                        _polyMode = !_polyMode;
+                        _polyPts.clear();
+                      }),
+            ),
+            FilledButton.tonalIcon(
               icon: const Icon(Icons.file_download_outlined),
               label: const Text('Export'),
               onPressed: _pageId == null
@@ -1030,7 +1228,21 @@ class _PageEditorState extends State<PageEditor> {
             for (final raw in _cellJson)
               InputChip(
                 label: Text(_cellId(raw)),
+                selected: _selectedCellId == _cellId(raw),
+                onSelected: (_) => setState(() {
+                  _selectedCellId =
+                      _selectedCellId == _cellId(raw) ? null : _cellId(raw);
+                  _vertexEdit = false;
+                }),
                 onDeleted: () => _deleteCell(_cellId(raw)),
+              ),
+            if (_selectedCellId != null)
+              IconButton(
+                tooltip: _vertexEdit
+                    ? 'Done editing vertices'
+                    : 'Edit vertices of $_selectedCellId',
+                icon: Icon(_vertexEdit ? Icons.check : Icons.edit_attributes),
+                onPressed: () => setState(() => _vertexEdit = !_vertexEdit),
               ),
           ],
         ),
@@ -1050,33 +1262,143 @@ class _PageEditorState extends State<PageEditor> {
 
 /// Cell borders over the raster, under the same viewport transform.
 class _CellOverlayPainter extends CustomPainter {
-  _CellOverlayPainter(this.borders, this.vp) : super(repaint: vp);
+  _CellOverlayPainter(
+    this.borders,
+    this.vp, {
+    this.polyPts = const [],
+    this.handles = const [],
+  }) : super(repaint: vp);
 
   final List<List<Offset>> borders;
   final CanvasViewport vp;
 
+  /// In-progress polygon placement (page space).
+  final List<Offset> polyPts;
+
+  /// Vertex handles of the cell being drag-edited (page space).
+  final List<Offset> handles;
+
   @override
   void paint(Canvas canvas, Size size) {
-    if (borders.isEmpty) return;
-    final paint = Paint()
-      ..color = const Color(0xFF101014)
-      ..style = PaintingStyle.stroke
-      // Constant on-screen width: the canvas is scaled by vp.scale, so divide
-      // the desired screen width back out (same trick as _PaperPainter).
-      ..strokeWidth = 2 / vp.scale;
+    final s = vp.scale == 0 ? 1.0 : vp.scale;
     canvas.save();
     canvas.translate(vp.offsetX, vp.offsetY);
     if (vp.rotation != 0) canvas.rotate(vp.rotation);
-    canvas.scale(vp.scale);
-    for (final poly in borders) {
-      if (poly.length < 2) continue;
-      canvas.drawPath(Path()..addPolygon(poly, true), paint);
+    canvas.scale(s);
+    if (borders.isNotEmpty) {
+      final paint = Paint()
+        ..color = const Color(0xFF101014)
+        ..style = PaintingStyle.stroke
+        // Constant on-screen width: the canvas is scaled by vp.scale, so divide
+        // the desired screen width back out (same trick as _PaperPainter).
+        ..strokeWidth = 2 / s;
+      for (final poly in borders) {
+        if (poly.length < 2) continue;
+        canvas.drawPath(Path()..addPolygon(poly, true), paint);
+      }
+    }
+    if (polyPts.length >= 2) {
+      final paint = Paint()
+        ..color = const Color(0xFF1E88E5)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2 / s;
+      final path = Path()
+        ..moveTo(polyPts.first.dx, polyPts.first.dy);
+      for (final p in polyPts.skip(1)) {
+        path.lineTo(p.dx, p.dy);
+      }
+      canvas.drawPath(path, paint);
+    }
+    if (handles.isNotEmpty) {
+      final dot = Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.fill;
+      final ring = Paint()
+        ..color = const Color(0xFF101014)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5 / s;
+      for (final h in handles) {
+        canvas.drawCircle(h, 6 / s, dot);
+        canvas.drawCircle(h, 6 / s, ring);
+      }
     }
     canvas.restore();
   }
 
   @override
-  bool shouldRepaint(_CellOverlayPainter old) => old.borders != borders;
+  bool shouldRepaint(_CellOverlayPainter old) =>
+      old.borders != borders || old.polyPts != polyPts || old.handles != handles;
+}
+
+/// Custom panel grid builder: rows/cols + one consistent gutter; the core
+/// endpoint enforces the safe content box and uniform cell sizes.
+class _GridDialog extends StatefulWidget {
+  const _GridDialog();
+
+  @override
+  State<_GridDialog> createState() => _GridDialogState();
+}
+
+class _GridDialogState extends State<_GridDialog> {
+  double _rows = 3;
+  double _cols = 2;
+  double _gutter = 20;
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Panel grid'),
+      content: SizedBox(
+        width: 340,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _slider('Rows', _rows, 1, 8, (v) => setState(() => _rows = v)),
+            _slider('Columns', _cols, 1, 8, (v) => setState(() => _cols = v)),
+            _slider('Gutter (px)', _gutter, 0, 60,
+                (v) => setState(() => _gutter = v)),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(
+            context,
+            (_rows.round(), _cols.round(), _gutter.roundToDouble()),
+          ),
+          child: const Text('Add grid'),
+        ),
+      ],
+    );
+  }
+
+  Widget _slider(
+    String label,
+    double value,
+    double min,
+    double max,
+    ValueChanged<double> onChanged,
+  ) {
+    return Row(
+      children: [
+        SizedBox(width: 96, child: Text('$label: ${value.round()}')),
+        Expanded(
+          child: Slider(
+            value: value,
+            min: min,
+            max: max,
+            divisions: (max - min).round(),
+            label: '${value.round()}',
+            onChanged: onChanged,
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 /// Stock panel-grid picker: template names + mini page previews.
