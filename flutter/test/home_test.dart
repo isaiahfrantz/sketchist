@@ -1133,6 +1133,21 @@ void main() {
     expect(sel.shapeCalls, hasLength(1));
     expect(sel.shapeCalls.single, startsWith('rect:'));
     expect(find.byTooltip('Copy selection'), findsOneWidget);
+    // Flip vertical rotates Icons.flip 90° so it is distinct from Flip horizontal.
+    expect(
+      find.descendant(
+        of: find.byTooltip('Flip vertical'),
+        matching: find.byType(RotatedBox),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byTooltip('Flip horizontal'),
+        matching: find.byType(RotatedBox),
+      ),
+      findsNothing,
+    );
     await tester.tap(find.byTooltip('Copy selection'));
     await tester.pump();
     expect(sel.extractCalls, hasLength(1));

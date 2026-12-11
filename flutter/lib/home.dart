@@ -1063,8 +1063,16 @@ class _PageEditorState extends State<PageEditor> {
     return _toolId;
   }
 
-  Widget _selBtn(String label, IconData icon, VoidCallback onPressed) {
-    return IconButton(tooltip: label, icon: Icon(icon), onPressed: onPressed);
+  Widget _selBtn(
+    String label,
+    IconData icon,
+    VoidCallback onPressed, {
+    int quarterTurns = 0,
+  }) {
+    final Widget glyph = quarterTurns == 0
+        ? Icon(icon)
+        : RotatedBox(quarterTurns: quarterTurns, child: Icon(icon));
+    return IconButton(tooltip: label, icon: glyph, onPressed: onPressed);
   }
 
   // -- slice F: undo / redo ------------------------------------------------
@@ -2151,8 +2159,12 @@ class _PageEditorState extends State<PageEditor> {
                                         _selCopy),
                                     _selBtn('Flip horizontal', Icons.flip,
                                         () => _selFlip(true)),
-                                    _selBtn('Flip vertical', Icons.flip,
-                                        () => _selFlip(false)),
+                                    _selBtn(
+                                      'Flip vertical',
+                                      Icons.flip,
+                                      () => _selFlip(false),
+                                      quarterTurns: 1,
+                                    ),
                                     _selBtn('Rotate 90',
                                         Icons.rotate_90_degrees_cw, _selRotate),
                                     _selBtn('Discard paste', Icons.close,
@@ -2186,8 +2198,12 @@ class _PageEditorState extends State<PageEditor> {
                                         Icons.content_paste, _selPaste),
                                     _selBtn('Flip horizontal', Icons.flip,
                                         () => _selFlip(true)),
-                                    _selBtn('Flip vertical', Icons.flip,
-                                        () => _selFlip(false)),
+                                    _selBtn(
+                                      'Flip vertical',
+                                      Icons.flip,
+                                      () => _selFlip(false),
+                                      quarterTurns: 1,
+                                    ),
                                     _selBtn('Rotate 90',
                                         Icons.rotate_90_degrees_cw, _selRotate),
                                     _selBtn('Grow', Icons.add_circle_outline,
