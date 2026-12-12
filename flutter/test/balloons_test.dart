@@ -38,13 +38,13 @@ void main() {
       expect(next.h, 400);
     });
 
-    test('balloonResize inverts gracefully (drag past fixed corner)', () {
+    test('balloonResize clamps at the pinned corner (no mirroring)', () {
       final fixed = const Offset(500, 500); // BR stays
-      final next = balloonResize(b, 0, fixed, const Offset(200, 300));
-      expect(next.x, 200);
-      expect(next.y, 300);
-      expect(next.w, 300);
-      expect(next.h, 200);
+      final next = balloonResize(b, 0, fixed, const Offset(600, 600));
+      expect(next.x, 500);
+      expect(next.y, 500);
+      expect(next.w, 8);
+      expect(next.h, 8);
     });
 
     test('tailWidth round-trips through JSON', () {

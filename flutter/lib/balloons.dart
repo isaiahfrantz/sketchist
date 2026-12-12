@@ -209,23 +209,36 @@ int? balloonCornerHit(Offset pagePt, BalloonSpec b, double radius) {
 }
 
 /// Resize [b] so corner [corner] follows [newCorner] while the opposite
-/// corner stays pinned at [fixed] (min 8x8). Pure; unit-tested.
+/// corner stays pinned at [fixed] (min 8x8). The dragged corner is clamped
+/// to its own side of the pinned one so the box can never mirror/invert
+/// mid-drag. Pure; unit-tested.
 BalloonSpec balloonResize(
   BalloonSpec b,
   int corner,
   Offset fixed,
   Offset newCorner,
 ) {
-  final left = math.min(fixed.dx, newCorner.dx);
-  final top = math.min(fixed.dy, newCorner.dy);
-  final w = (fixed.dx - newCorner.dx).abs();
-  final h = (fixed.dy - newCorner.dy).abs();
-  return b.copyWith(
-    x: left,
-    y: top,
-    w: math.max(w, 8),
-    h: math.max(h, 8),
-  );
+  var nx = newCorner.dx;
+  var ny = newCorner.dy;
+  switch (corner) {
+    case 0: // TL: stays up-left of the pinned BR
+      nx = math.min(nx, fixed.dx);
+      ny = math.min(ny, fixed.dy);
+    case 1: // TR
+      nx = math.max(nx, fixed.dx);
+      ny = math.min(ny, fixed.dy);
+    case 2: // BR
+      nx = math.max(nx, fixed.dx);
+      ny = math.max(ny, fixed.dy);
+    default: // BL
+      nx = math.min(nx, fixed.dx);
+      ny = math.max(ny, fixed.dy);
+  }
+  final left = math.min(fixed.dx, nx);
+  final top = math.min(fixed.dy, ny);
+  final w = math.max((fixed.dx - nx).abs(), 8.0);
+  final h = math.max((fixed.dy - ny).abs(), 8.0);
+  return b.copyWith(x: left, y: top, w: w, h: h);
 }
 
 /// Parses `#RRGGBB` (falls back to [fallback] on anything else).

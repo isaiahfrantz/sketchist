@@ -4398,4 +4398,58 @@ void main() {
     expect(dotColor(), isNot(const Color(0xFF101014)),
         reason: 'select-mode dot uses the tool accent colour');
   });
+
+  testWidgets('text field corner resize via pointer', (tester) async {
+    final lettering = FakeLetteringBackend();
+    final lib = FakeLibraryBackend(isConfigured: true);
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          lettering: lettering,
+          selectionBackend: FakeSelectionBackend(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('text-button')));
+    await tester.pumpAndSettle();
+    final canvas = tester.getRect(find.byType(RasterPane));
+    final at = canvas.center;
+    var g = await tester.startGesture(at, kind: PointerDeviceKind.mouse);
+    await g.up();
+    await tester.pumpAndSettle();
+    final json = lettering.added.single;
+    final id = RegExp('"id":"([^"]*)"').firstMatch(json)!.group(1)!;
+    double num(String k) =>
+        double.parse(RegExp('"$k":([-0-9.]+)').firstMatch(json)!.group(1)!);
+
+    // Press exactly on the drawn top-left corner handle and drag out.
+    // pageToScreen is pane-local; gestures are global, so add the pane
+    // origin (RasterPane fills the listener's stack).
+    final state = tester.state<PageEditorState>(find.byType(PageEditor));
+    final cornerScreen = canvas.topLeft +
+        state.vp.pageToScreen(Offset(num('x'), num('y')));
+    g = await tester.startGesture(cornerScreen, kind: PointerDeviceKind.mouse);
+    await g.moveTo(cornerScreen + const Offset(-80, -60));
+    await tester.pump();
+    await g.up();
+    await tester.pumpAndSettle();
+
+    final updated =
+        lettering.updated.where((u) => u.contains('"id":"$id"')).toList();
+    expect(updated, isNotEmpty, reason: 'corner drag resizes and persists');
+    final nw = double.parse(
+        RegExp('"w":([-0-9.]+)').firstMatch(updated.last)!.group(1)!);
+    expect(nw, greaterThan(num('w')), reason: 'width grew after corner drag');
+  });
 }
