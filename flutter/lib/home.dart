@@ -8549,7 +8549,8 @@ class _ExportDialogState extends State<_ExportDialog> {
     });
   }
 
-  String get _ext => _format;
+  /// File extension for the library rel path — the webtoon strip is a PNG.
+  String get _ext => _format == 'webtoon' ? 'png' : _format;
 
   Future<void> _save() async {
     final destRow = _rows.where((e) => e.id == _dest).firstOrNull;
@@ -8694,10 +8695,11 @@ class _ExportDialogState extends State<_ExportDialog> {
                         _scope = s.$1;
                         // Keep the format valid for the scope.
                         if (_scope == 'book' &&
-                            !const ['pdf', 'cbz'].contains(_format)) {
+                            !const ['pdf', 'cbz', 'webtoon'].contains(_format)) {
                           _format = 'pdf';
                         }
-                        if (_scope == 'page' && _format == 'cbz') {
+                        if (_scope == 'page' &&
+                            (_format == 'cbz' || _format == 'webtoon')) {
                           _format = 'pdf';
                         }
                       }),
@@ -8706,14 +8708,17 @@ class _ExportDialogState extends State<_ExportDialog> {
               ],
             ),
             for (final f in _scope == 'book'
-                ? const ['pdf', 'cbz']
+                ? const ['pdf', 'cbz', 'webtoon']
                 : const ['png', 'svg', 'pdf'])
               RadioListTile<String>(
                 key: Key('export-format-$f'),
                 value: f,
                 groupValue: _format,
-                title: Text(
-                    f == 'cbz' ? 'CBZ (comic book archive)' : f.toUpperCase()),
+                title: Text(switch (f) {
+                  'cbz' => 'CBZ (comic book archive)',
+                  'webtoon' => 'WEBTOON (vertical strip)',
+                  _ => f.toUpperCase(),
+                }),
                 dense: true,
                 onChanged: (v) => setState(() => _format = v ?? _format),
               ),
@@ -8729,9 +8734,11 @@ class _ExportDialogState extends State<_ExportDialog> {
               title: const Text('Bleed margin (3 mm print)'),
               onChanged: (v) => setState(() => _bleed = v ?? _bleed),
             ),
-            // CBZ stores full-size page PNGs — quality (a PDF raster scale)
-            // does not apply.
-            if (!(_scope == 'book' && _format == 'cbz'))
+            // CBZ stores full-size page PNGs and the webtoon strip is a
+            // fixed 1080px stack — quality (a PDF raster scale) does not
+            // apply to either.
+            if (!(_scope == 'book' &&
+                (_format == 'cbz' || _format == 'webtoon')))
               Row(
                 children: [
                   const Text('Quality'),

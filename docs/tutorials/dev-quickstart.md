@@ -69,7 +69,7 @@ minutes; later runs start in seconds with hot reload). Bookshelf → create/open
 → editor: page thumbnails sidebar, tool palette, cells (add/shape/move/resize/gutter
 reforming), lettering (speech/thought balloons, text fields, tails), stamps (manager,
 selection-to-stamp), selection + magic wand, export (page PNG/SVG/PDF; whole-book
-PDF/CBZ), storage providers
+PDF/CBZ/webtoon strip), storage providers
 + `.books/` sync. Keyboard shortcuts are GIMP-ish and rebindable (`?` help dialog);
 scroll pans, Ctrl+scroll zooms, middle-drag pans, trackpad pinch works on desktop.
 

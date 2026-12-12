@@ -601,6 +601,112 @@ pub fn compose_composite(
     compose_composite_styled(page, w, h, &borders, paper, bleed)
 }
 
+/// Webtoon vertical strip (§6.15 / DESIGN §5.4): pages area-scaled to this
+/// width and stacked top-to-bottom in reading order.
+pub const WEBTOON_TARGET_W: u32 = 1080;
+/// Tall-book canvas cap: a strip taller than this is downscaled uniformly
+/// until it fits (the TS app's "canvas-cap auto-downscale for long books";
+/// PNG viewers/encoders choke well beyond ~32k px).
+pub const WEBTOON_MAX_H: u32 = 30_000;
+
+/// One encoded webtoon strip: pixels + dimensions (the caller needs both to
+/// encode a PNG).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WebtoonStrip {
+    pub rgba: Vec<u8>,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// Area-average (box-filter) downscale of straight-alpha RGBA `w×h` →
+/// `dw×dh`. Source and destination rectangles are computed by integer
+/// floor-division so every source pixel contributes exactly once. Identity
+/// sizes return a copy. (Naive per-channel averaging is exact for opaque
+/// content — the paper-composited default — and acceptable at semi-
+/// transparent edges.)
+pub fn downsample_rgba(src: &[u8], w: u32, h: u32, dw: u32, dh: u32) -> Vec<u8> {
+    assert_eq!(src.len(), (w * h * 4) as usize, "downsample: buffer size");
+    if dw == 0 || dh == 0 {
+        return Vec::new();
+    }
+    if (dw, dh) == (w, h) {
+        return src.to_vec();
+    }
+    let w = w as usize;
+    let h = h as usize;
+    let dw = dw as usize;
+    let dh = dh as usize;
+    let mut out = vec![0u8; dw * dh * 4];
+    for dy in 0..dh {
+        let y0 = dy * h / dh;
+        let y1 = ((dy + 1) * h / dh).max(y0 + 1).min(h);
+        for dx in 0..dw {
+            let x0 = dx * w / dw;
+            let x1 = ((dx + 1) * w / dw).max(x0 + 1).min(w);
+            let (mut r, mut g, mut b, mut a, mut n) = (0u64, 0u64, 0u64, 0u64, 0u64);
+            for y in y0..y1 {
+                let row = y * w;
+                for x in x0..x1 {
+                    let p = (row + x) * 4;
+                    r += src[p] as u64;
+                    g += src[p + 1] as u64;
+                    b += src[p + 2] as u64;
+                    a += src[p + 3] as u64;
+                    n += 1;
+                }
+            }
+            if n == 0 {
+                continue;
+            }
+            let q = (dy * dw + dx) * 4;
+            out[q] = (r as f64 / n as f64).round() as u8;
+            out[q + 1] = (g as f64 / n as f64).round() as u8;
+            out[q + 2] = (b as f64 / n as f64).round() as u8;
+            out[q + 3] = (a as f64 / n as f64).round() as u8;
+        }
+    }
+    out
+}
+
+/// Stack uniform page rasters into one tall webtoon strip: each page is
+/// area-scaled to `target_w` (box filter) and stacked in reading order. If
+/// the stacked height would exceed `max_h`, one uniform scale keeps the whole
+/// strip inside the cap (the width then shrinks below `target_w`).
+pub fn compose_webtoon(
+    pages: &[Vec<u8>],
+    page_w: u32,
+    page_h: u32,
+    target_w: u32,
+    max_h: u32,
+) -> Result<WebtoonStrip, String> {
+    if pages.is_empty() {
+        return Err("webtoon: no pages".into());
+    }
+    let n = pages.len() as f64;
+    let s = (target_w as f64 / page_w as f64)
+        .min(max_h as f64 / (page_h as f64 * n))
+        .max(0.001);
+    let dw = ((page_w as f64) * s).round().max(1.0) as u32;
+    let dh = ((page_h as f64) * s).round().max(1.0) as u32;
+    let total_h = dh * pages.len() as u32;
+    let mut rgba = vec![0u8; (dw * total_h * 4) as usize];
+    for (i, page) in pages.iter().enumerate() {
+        let small = downsample_rgba(page, page_w, page_h, dw, dh);
+        let row_bytes = (dw * 4) as usize;
+        let dst = i * (dh as usize) * row_bytes;
+        for y in 0..dh as usize {
+            let s0 = y * row_bytes;
+            rgba[dst + s0..dst + s0 + row_bytes]
+                .copy_from_slice(&small[s0..s0 + row_bytes]);
+        }
+    }
+    Ok(WebtoonStrip {
+        rgba,
+        w: dw,
+        h: total_h,
+    })
+}
+
 #[cfg(test)]
 mod composite_tests {
     use super::*;
@@ -693,5 +799,35 @@ mod composite_tests {
             ink(&dashed),
             ink(&solid)
         );
+    }
+
+    #[test]
+    fn downsample_and_webtoon_stack_and_cap() {
+        // 2×2 → 1×1: per-channel area average (127.5 rounds to 128).
+        let src = vec![
+            255, 0, 0, 255, 0, 255, 0, 255,
+            0, 0, 255, 255, 255, 255, 255, 0,
+        ];
+        assert_eq!(downsample_rgba(&src, 2, 2, 1, 1), vec![128, 128, 128, 191]);
+        // Identity sizes copy through.
+        assert_eq!(downsample_rgba(&src, 2, 2, 2, 2), src);
+
+        // Two 2×2 pages, target width 4 → scale 2 → 4×4 per page, stacked.
+        let p1 = vec![10u8; 2 * 2 * 4];
+        let p2 = vec![20u8; 2 * 2 * 4];
+        let strip = compose_webtoon(&[p1, p2], 2, 2, 4, 30_000).unwrap();
+        assert_eq!((strip.w, strip.h), (4, 8));
+        assert_eq!(strip.rgba[0], 10, "first page on top");
+        assert_eq!(strip.rgba[(4 * 4 * 4) as usize], 20, "second below");
+
+        // Cap: a stack that would exceed max_h is uniformly downscaled.
+        let page = vec![7u8; 100 * 100 * 4];
+        let pages = vec![page.clone(); 40];
+        let capped = compose_webtoon(&pages, 100, 100, 1080, 5000).unwrap();
+        // s = min(10.8, 5000/4000=1.25) → 125×125 per page, 5000 total.
+        assert_eq!((capped.w, capped.h), (125, 5000));
+        assert_eq!(capped.rgba[0], 7);
+
+        assert!(compose_webtoon(&[], 2, 2, 4, 100).is_err());
     }
 }

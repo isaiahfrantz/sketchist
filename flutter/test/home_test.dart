@@ -2976,7 +2976,7 @@ void main() {
     expect(exp.calls, ['pdf@92'], reason: 'email path still encodes via export()');
   });
 
-  testWidgets('export dialog: whole-book scope exports CBZ via saveBook',
+  testWidgets('export dialog: whole-book scope exports CBZ and webtoon via saveBook',
       (tester) async {
     final lib = FakeLibraryBackend(isConfigured: true);
     final exp = FakeExportBackend();
@@ -3022,7 +3022,22 @@ void main() {
     expect(find.textContaining('Saved to library:'), findsOneWidget);
     expect(exp.bookSaved, ['exports/b1-book.cbz']);
     expect(exp.saved, isEmpty, reason: 'book scope never uses the page save');
-    // Back to page scope: page formats return and cbz resets to pdf.
+
+    // Webtoon strip: same book flow, rel path carries the .png extension.
+    await tester.tap(find.byKey(const Key('export-format-webtoon')));
+    await tester.pumpAndSettle();
+    expect(find.text('Quality'), findsNothing,
+        reason: 'the strip is a fixed 1080px stack — no raster scale');
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Save export'));
+      for (var i = 0; i < 40 && exp.bookSaved.length < 2; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    });
+    await tester.pumpAndSettle();
+    expect(exp.bookSaved, ['exports/b1-book.cbz', 'exports/b1-book.png']);
+
+    // Back to page scope: page formats return and book formats reset to pdf.
     await tester.tap(find.byKey(const Key('export-scope-page')));
     await tester.pumpAndSettle();
     expect(find.text('Export page'), findsOneWidget);

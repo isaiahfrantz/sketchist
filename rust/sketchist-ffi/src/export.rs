@@ -301,10 +301,28 @@ pub fn export_book_bytes(
     if !sketchist_storage::valid_id(&book_id) {
         return Err(format!("invalid book id: {book_id:?}"));
     }
-    if format != "pdf" && format != "cbz" {
+    if format != "pdf" && format != "cbz" && format != "webtoon" {
         return Err(format!("unknown book export format: {format}"));
     }
     let pages = with_local_store(|store| compose_book_pages(store, &book_id, paper, bleed))?;
+    if format == "webtoon" {
+        // §6.15 vertical strip: pages composed exactly like the book PDF/CBZ
+        // pipeline, area-scaled to 1080 px wide, stacked in reading order;
+        // tall books are uniformly downscaled to fit the canvas cap.
+        let strip = sketchist_export::compose_webtoon(
+            &pages,
+            EXPORT_PAGE_W,
+            EXPORT_PAGE_H,
+            sketchist_export::WEBTOON_TARGET_W,
+            sketchist_export::WEBTOON_MAX_H,
+        )?;
+        let bytes = encode_png(&strip.rgba, strip.w, strip.h)?;
+        return Ok(ExportFileDto {
+            filename: format!("{book_id}-book.webtoon.png"),
+            mime: "image/png".into(),
+            bytes,
+        });
+    }
     if format == "cbz" {
         let entries: Vec<(String, Vec<u8>)> = pages
             .iter()
@@ -555,6 +573,36 @@ mod tests {
         assert_eq!(dto.bytes, again.bytes);
         assert!(export_book_bytes("../evil".into(), "cbz".into(), 92, true, false).is_err());
         assert!(export_book_bytes(book.id.clone(), "png".into(), 92, true, false).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Webtoon strip (§6.15): a real PNG whose IHDR dimensions match the
+    /// 1080px-wide stack (2 × round(2200·1080/1600) = 2970 tall here).
+    #[test]
+    fn book_webtoon_is_a_stacked_png_strip() {
+        let (root, _g) = setup();
+        let book = library_create_book("B".into()).unwrap();
+        library_add_page(book.id.clone()).unwrap();
+        library_add_page(book.id.clone()).unwrap();
+        let dto =
+            export_book_bytes(book.id.clone(), "webtoon".into(), 92, true, false).unwrap();
+        assert_eq!(dto.filename, format!("{}-book.webtoon.png", book.id));
+        assert_eq!(dto.mime, "image/png");
+        assert_eq!(&dto.bytes[0..8], b"\x89PNG\r\n\x1a\n");
+        let w = u32::from_be_bytes([
+            dto.bytes[16],
+            dto.bytes[17],
+            dto.bytes[18],
+            dto.bytes[19],
+        ]);
+        let h = u32::from_be_bytes([
+            dto.bytes[20],
+            dto.bytes[21],
+            dto.bytes[22],
+            dto.bytes[23],
+        ]);
+        assert_eq!(w, 1080);
+        assert_eq!(h, 2970);
         let _ = std::fs::remove_dir_all(&root);
     }
 
