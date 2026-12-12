@@ -760,6 +760,140 @@ pub fn doc_page_save(surface: u32, book_id: String, page_id: String) -> bool {
     tiles_ok
 }
 
+// -- top objects (balloons & text, M5) ---------------------------------------
+//
+// Objects live in `PageVector.objects` as opaque JSON (same pattern as
+// cells): the storage layer never parses them; the lettering FFI endpoints
+// and Dart do. Z-order is the array index (topmost = last).
+
+/// All top objects on a page as JSON strings (z-order: bottom first).
+#[frb]
+pub fn library_objects(book_id: String, page_id: String) -> Vec<String> {
+    if !sketchist_storage::valid_id(&book_id) || !sketchist_storage::valid_id(&page_id) {
+        return Vec::new();
+    }
+    library(|l| {
+        let Some(file) = l.load_book(&book_id) else {
+            return Vec::new();
+        };
+        let Some(page) = file.pages.get(&page_id) else {
+            return Vec::new();
+        };
+        page.objects
+            .iter()
+            .map(|o| serde_json::to_string(o).unwrap_or_default())
+            .collect()
+    })
+}
+
+/// Add a top object (balloon or text) to a page; returns its id.
+/// `json` must carry an `"id"` and a `"kind"` ("balloon" | "text").
+#[frb]
+pub fn page_add_object(book_id: String, page_id: String, json: String) -> Option<String> {
+    if !sketchist_storage::valid_id(&book_id) || !sketchist_storage::valid_id(&page_id) {
+        return None;
+    }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) else {
+        return None;
+    };
+    let id = value.get("id")?.as_str()?.to_string();
+    if value.get("kind").and_then(|k| k.as_str()) != Some("balloon")
+        && value.get("kind").and_then(|k| k.as_str()) != Some("text")
+    {
+        return None;
+    }
+    library(|l| {
+        let mut file = l.load_book(&book_id)?;
+        let page = file.pages.get_mut(&page_id)?;
+        page.objects.push(value);
+        l.save_book(&mut file).ok()?;
+        Some(id)
+    })
+}
+
+/// Replace a top object by id (whole-object update; the Dart side sends the
+/// full JSON). Returns false when the id is unknown.
+#[frb]
+pub fn page_update_object(book_id: String, page_id: String, json: String) -> bool {
+    if !sketchist_storage::valid_id(&book_id) || !sketchist_storage::valid_id(&page_id) {
+        return false;
+    }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) else {
+        return false;
+    };
+    let Some(id) = value.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()) else {
+        return false;
+    };
+    library(|l| {
+        let Some(mut file) = l.load_book(&book_id) else {
+            return false;
+        };
+        let Some(page) = file.pages.get_mut(&page_id) else {
+            return false;
+        };
+        let Some(slot) = page.objects.iter().position(|o| o.get("id").and_then(|v| v.as_str()) == Some(id.as_str())) else {
+            return false;
+        };
+        page.objects[slot] = value;
+        l.save_book(&mut file).is_ok()
+    })
+}
+
+/// Remove a top object by id.
+#[frb]
+pub fn page_delete_object(book_id: String, page_id: String, object_id: String) -> bool {
+    if !sketchist_storage::valid_id(&book_id)
+        || !sketchist_storage::valid_id(&page_id)
+        || !sketchist_storage::valid_id(&object_id)
+    {
+        return false;
+    }
+    library(|l| {
+        let Some(mut file) = l.load_book(&book_id) else {
+            return false;
+        };
+        let Some(page) = file.pages.get_mut(&page_id) else {
+            return false;
+        };
+        let before = page.objects.len();
+        page.objects
+            .retain(|o| o.get("id").and_then(|v| v.as_str()) != Some(object_id.as_str()));
+        if page.objects.len() == before {
+            return false;
+        }
+        l.save_book(&mut file).is_ok()
+    })
+}
+
+/// Move a top object to a new z-order index (0 = bottom, len-1 = topmost).
+#[frb]
+pub fn page_move_object(book_id: String, page_id: String, object_id: String, index: i32) -> bool {
+    if !sketchist_storage::valid_id(&book_id)
+        || !sketchist_storage::valid_id(&page_id)
+        || !sketchist_storage::valid_id(&object_id)
+    {
+        return false;
+    }
+    library(|l| {
+        let Some(mut file) = l.load_book(&book_id) else {
+            return false;
+        };
+        let Some(page) = file.pages.get_mut(&page_id) else {
+            return false;
+        };
+        let Some(from) = page.objects.iter().position(|o| o.get("id").and_then(|v| v.as_str()) == Some(object_id.as_str())) else {
+            return false;
+        };
+        let to = index.clamp(0, page.objects.len() as i32 - 1) as usize;
+        if from == to {
+            return true;
+        }
+        let obj = page.objects.remove(from);
+        page.objects.insert(to, obj);
+        l.save_book(&mut file).is_ok()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

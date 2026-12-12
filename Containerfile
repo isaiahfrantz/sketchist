@@ -15,6 +15,7 @@ RUN apt-get update \
       clang cmake ninja-build pkg-config \
       libgtk-3-dev \
       curl git unzip xz-utils ca-certificates \
+      fontconfig \
  && rm -rf /var/lib/apt/lists/*
 # Flutter stable, shallow clone; analytics off
 RUN git clone --depth 1 -b stable https://github.com/flutter/flutter.git /opt/flutter

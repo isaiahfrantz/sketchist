@@ -6,3 +6,5 @@ license.workspace = true
 description = "Sketchist core engine: input, raster, geometry, selection, history, document state"
 
 [dependencies]
+ab_glyph = "0.2.33"
+ttf-parser = "0.25.1"

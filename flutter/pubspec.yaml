@@ -51,11 +51,50 @@ dev_dependencies:
 
 # The following section is specific to Flutter packages.
 flutter:
-
   # The following line ensures that the Material Icons font is
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+
+  # M5 lettering: the ten bundled comic faces (OFL; licenses in
+  # assets/fonts/OFL-*.txt). Families are registered here so Flutter can
+  # render them; the Rust side embeds the same TTFs for wrap/fit metrics
+  # (ARCHITECTURE_PLAN R2: one metric source for every engine).
+  assets:
+    - assets/fonts/
+
+  fonts:
+    - family: Comic Neue
+      fonts:
+        - asset: assets/fonts/ComicNeue-Regular.ttf
+        - asset: assets/fonts/ComicNeue-Bold.ttf
+          weight: 700
+    - family: Bangers
+      fonts:
+        - asset: assets/fonts/Bangers-Regular.ttf
+    - family: Patrick Hand
+      fonts:
+        - asset: assets/fonts/PatrickHand-Regular.ttf
+    - family: Architects Daughter
+      fonts:
+        - asset: assets/fonts/ArchitectsDaughter-Regular.ttf
+    - family: Peralta
+      fonts:
+        - asset: assets/fonts/Peralta-Regular.ttf
+    - family: Gochi Hand
+      fonts:
+        - asset: assets/fonts/GochiHand-Regular.ttf
+    - family: Comic Relief
+      fonts:
+        - asset: assets/fonts/ComicRelief-Bold.ttf
+          weight: 700
+    - family: Croissant One
+      fonts:
+        - asset: assets/fonts/CroissantOne-Regular.ttf
+    - family: Kalam
+      fonts:
+        - asset: assets/fonts/Kalam-Bold.ttf
+          weight: 700
 
   # To add assets to your application, add an assets section, like this:
   # assets:

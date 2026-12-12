@@ -12,6 +12,7 @@ import 'export.dart';
 import 'frb_generated.dart';
 import 'frb_generated.io.dart'
     if (dart.library.js_interop) 'frb_generated.web.dart';
+import 'lettering.dart';
 import 'lib.dart';
 import 'library.dart';
 
@@ -76,7 +77,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 1358676937;
+  int get rustContentHash => -1203198860;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -262,6 +263,91 @@ abstract class RustLibApi extends BaseApi {
 
   Future<LabStats> crateLabTick({required double nowMs, double? gapMs});
 
+  Future<LetterPt> crateLetteringLetterPtDefault();
+
+  Future<LetterRgb> crateLetteringLetterRgbDefault();
+
+  Future<LetterStyleDto> crateLetteringLetteringApplyPreset({
+    required String presetId,
+    required LetterStyleDto base,
+  });
+
+  Future<LetterBalloonDto?> crateLetteringLetteringBalloonFromJson({
+    required String json,
+  });
+
+  Future<List<LetterPt>> crateLetteringLetteringBalloonPolygon({
+    required LetterBalloonDto balloon,
+  });
+
+  Future<LetterBalloonDto?> crateLetteringLetteringBalloonRoundTrip({
+    required LetterBalloonDto balloon,
+  });
+
+  Future<LetterBalloonDto> crateLetteringLetteringBalloonToDto({
+    required LetterBalloonDto balloon,
+  });
+
+  Future<double> crateLetteringLetteringFitFontSize({
+    required LetterStyleDto style,
+    required double maxWidth,
+    required double maxHeight,
+    required double minSize,
+  });
+
+  Future<List<LetterFontDto>> crateLetteringLetteringFonts();
+
+  Future<bool> crateLetteringLetteringHitTest({
+    required double x,
+    required double y,
+    required LetterBalloonDto balloon,
+  });
+
+  Future<double> crateLetteringLetteringMeasure({
+    required String fontFamily,
+    required double fontSize,
+    required bool bold,
+    required bool allCaps,
+    required String text,
+  });
+
+  Future<LetterBalloonDto?> crateLetteringLetteringObjectFromJson({
+    required String json,
+  });
+
+  Future<String> crateLetteringLetteringObjectJson({
+    required LetterBalloonDto balloon,
+  });
+
+  Future<List<LetterPresetDto>> crateLetteringLetteringPresets();
+
+  Future<List<List<LetterPt>>> crateLetteringLetteringTailPolylines({
+    required LetterBalloonDto balloon,
+  });
+
+  Future<LetterTextDto?> crateLetteringLetteringTextFromJson({
+    required String json,
+  });
+
+  Future<String> crateLetteringLetteringTextJson({required LetterTextDto text});
+
+  Future<LetterTextDto?> crateLetteringLetteringTextRoundTrip({
+    required LetterTextDto text,
+  });
+
+  Future<LetterTextDto> crateLetteringLetteringTextToDto({
+    required LetterTextDto text,
+  });
+
+  Future<List<String>> crateLetteringLetteringWrap({
+    required String content,
+    required double maxWidth,
+    required String fontFamily,
+    required double fontSize,
+    required bool bold,
+    required bool allCaps,
+  });
+
   Future<String?> crateLibraryLibraryAddCell({
     required String bookId,
     required String pageId,
@@ -304,6 +390,11 @@ abstract class RustLibApi extends BaseApi {
 
   Future<List<BookMetaDto>> crateLibraryLibraryList();
 
+  Future<List<String>> crateLibraryLibraryObjects({
+    required String bookId,
+    required String pageId,
+  });
+
   Future<List<PageRefDto>> crateLibraryLibraryPages({required String bookId});
 
   Future<BookMetaDto?> crateLibraryLibraryRenameBook({
@@ -313,7 +404,26 @@ abstract class RustLibApi extends BaseApi {
 
   Future<String> crateLibraryLibraryRoot();
 
+  Future<String?> crateLibraryPageAddObject({
+    required String bookId,
+    required String pageId,
+    required String json,
+  });
+
   Future<bool> crateSelectionPageClose({required int page});
+
+  Future<bool> crateLibraryPageDeleteObject({
+    required String bookId,
+    required String pageId,
+    required String objectId,
+  });
+
+  Future<bool> crateLibraryPageMoveObject({
+    required String bookId,
+    required String pageId,
+    required String objectId,
+    required int index,
+  });
 
   Future<int> crateSelectionPageOpen({required int width, required int height});
 
@@ -343,6 +453,12 @@ abstract class RustLibApi extends BaseApi {
     required int r,
     required int g,
     required int b,
+  });
+
+  Future<bool> crateLibraryPageUpdateObject({
+    required String bookId,
+    required String pageId,
+    required String json,
   });
 
   Future<Point> cratePointDefault();
@@ -1755,6 +1871,676 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "lab_tick", argNames: ["nowMs", "gapMs"]);
 
   @override
+  Future<LetterPt> crateLetteringLetterPtDefault() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 35,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_letter_pt,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateLetteringLetterPtDefaultConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateLetteringLetterPtDefaultConstMeta =>
+      const TaskConstMeta(debugName: "letter_pt_default", argNames: []);
+
+  @override
+  Future<LetterRgb> crateLetteringLetterRgbDefault() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 36,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_letter_rgb,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateLetteringLetterRgbDefaultConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateLetteringLetterRgbDefaultConstMeta =>
+      const TaskConstMeta(debugName: "letter_rgb_default", argNames: []);
+
+  @override
+  Future<LetterStyleDto> crateLetteringLetteringApplyPreset({
+    required String presetId,
+    required LetterStyleDto base,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(presetId, serializer);
+          sse_encode_box_autoadd_letter_style_dto(base, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 37,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_letter_style_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateLetteringLetteringApplyPresetConstMeta,
+        argValues: [presetId, base],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateLetteringLetteringApplyPresetConstMeta =>
+      const TaskConstMeta(
+        debugName: "lettering_apply_preset",
+        argNames: ["presetId", "base"],
+      );
+
+  @override
+  Future<LetterBalloonDto?> crateLetteringLetteringBalloonFromJson({
+    required String json,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(json, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 38,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_box_autoadd_letter_balloon_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateLetteringLetteringBalloonFromJsonConstMeta,
+        argValues: [json],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateLetteringLetteringBalloonFromJsonConstMeta =>
+      const TaskConstMeta(
+        debugName: "lettering_balloon_from_json",
+        argNames: ["json"],
+      );
+
+  @override
+  Future<List<LetterPt>> crateLetteringLetteringBalloonPolygon({
+    required LetterBalloonDto balloon,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_box_autoadd_letter_balloon_dto(balloon, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 39,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_letter_pt,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateLetteringLetteringBalloonPolygonConstMeta,
+        argValues: [balloon],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateLetteringLetteringBalloonPolygonConstMeta =>
+      const TaskConstMeta(
+        debugName: "lettering_balloon_polygon",
+        argNames: ["balloon"],
+      );
+
+  @override
+  Future<LetterBalloonDto?> crateLetteringLetteringBalloonRoundTrip({
+    required LetterBalloonDto balloon,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_box_autoadd_letter_balloon_dto(balloon, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 40,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_box_autoadd_letter_balloon_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateLetteringLetteringBalloonRoundTripConstMeta,
+        argValues: [balloon],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateLetteringLetteringBalloonRoundTripConstMeta =>
+      const TaskConstMeta(
+        debugName: "lettering_balloon_round_trip",
+        argNames: ["balloon"],
+      );
+
+  @override
+  Future<LetterBalloonDto> crateLetteringLetteringBalloonToDto({
+    required LetterBalloonDto balloon,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_box_autoadd_letter_balloon_dto(balloon, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 41,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_letter_balloon_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateLetteringLetteringBalloonToDtoConstMeta,
+        argValues: [balloon],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateLetteringLetteringBalloonToDtoConstMeta =>
+      const TaskConstMeta(
+        debugName: "lettering_balloon_to_dto",
+        argNames: ["balloon"],
+      );
+
+  @override
+  Future<double> crateLetteringLetteringFitFontSize({
+    required LetterStyleDto style,
+    required double maxWidth,
+    required double maxHeight,
+    required double minSize,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_box_autoadd_letter_style_dto(style, serializer);
+          sse_encode_f_64(maxWidth, serializer);
+          sse_encode_f_64(maxHeight, serializer);
+          sse_encode_f_64(minSize, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 42,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_f_64,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateLetteringLetteringFitFontSizeConstMeta,
+        argValues: [style, maxWidth, maxHeight, minSize],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateLetteringLetteringFitFontSizeConstMeta =>
+      const TaskConstMeta(
+        debugName: "lettering_fit_font_size",
+        argNames: ["style", "maxWidth", "maxHeight", "minSize"],
+      );
+
+  @override
+  Future<List<LetterFontDto>> crateLetteringLetteringFonts() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 43,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_letter_font_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateLetteringLetteringFontsConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateLetteringLetteringFontsConstMeta =>
+      const TaskConstMeta(debugName: "lettering_fonts", argNames: []);
+
+  @override
+  Future<bool> crateLetteringLetteringHitTest({
+    required double x,
+    required double y,
+    required LetterBalloonDto balloon,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_f_64(x, serializer);
+          sse_encode_f_64(y, serializer);
+          sse_encode_box_autoadd_letter_balloon_dto(balloon, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 44,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateLetteringLetteringHitTestConstMeta,
+        argValues: [x, y, balloon],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateLetteringLetteringHitTestConstMeta =>
+      const TaskConstMeta(
+        debugName: "lettering_hit_test",
+        argNames: ["x", "y", "balloon"],
+      );
+
+  @override
+  Future<double> crateLetteringLetteringMeasure({
+    required String fontFamily,
+    required double fontSize,
+    required bool bold,
+    required bool allCaps,
+    required String text,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(fontFamily, serializer);
+          sse_encode_f_64(fontSize, serializer);
+          sse_encode_bool(bold, serializer);
+          sse_encode_bool(allCaps, serializer);
+          sse_encode_String(text, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 45,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_f_64,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateLetteringLetteringMeasureConstMeta,
+        argValues: [fontFamily, fontSize, bold, allCaps, text],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateLetteringLetteringMeasureConstMeta =>
+      const TaskConstMeta(
+        debugName: "lettering_measure",
+        argNames: ["fontFamily", "fontSize", "bold", "allCaps", "text"],
+      );
+
+  @override
+  Future<LetterBalloonDto?> crateLetteringLetteringObjectFromJson({
+    required String json,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(json, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 46,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_box_autoadd_letter_balloon_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateLetteringLetteringObjectFromJsonConstMeta,
+        argValues: [json],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateLetteringLetteringObjectFromJsonConstMeta =>
+      const TaskConstMeta(
+        debugName: "lettering_object_from_json",
+        argNames: ["json"],
+      );
+
+  @override
+  Future<String> crateLetteringLetteringObjectJson({
+    required LetterBalloonDto balloon,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_box_autoadd_letter_balloon_dto(balloon, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 47,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateLetteringLetteringObjectJsonConstMeta,
+        argValues: [balloon],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateLetteringLetteringObjectJsonConstMeta =>
+      const TaskConstMeta(
+        debugName: "lettering_object_json",
+        argNames: ["balloon"],
+      );
+
+  @override
+  Future<List<LetterPresetDto>> crateLetteringLetteringPresets() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 48,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_letter_preset_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateLetteringLetteringPresetsConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateLetteringLetteringPresetsConstMeta =>
+      const TaskConstMeta(debugName: "lettering_presets", argNames: []);
+
+  @override
+  Future<List<List<LetterPt>>> crateLetteringLetteringTailPolylines({
+    required LetterBalloonDto balloon,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_box_autoadd_letter_balloon_dto(balloon, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 49,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_list_letter_pt,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateLetteringLetteringTailPolylinesConstMeta,
+        argValues: [balloon],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateLetteringLetteringTailPolylinesConstMeta =>
+      const TaskConstMeta(
+        debugName: "lettering_tail_polylines",
+        argNames: ["balloon"],
+      );
+
+  @override
+  Future<LetterTextDto?> crateLetteringLetteringTextFromJson({
+    required String json,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(json, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 50,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_box_autoadd_letter_text_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateLetteringLetteringTextFromJsonConstMeta,
+        argValues: [json],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateLetteringLetteringTextFromJsonConstMeta =>
+      const TaskConstMeta(
+        debugName: "lettering_text_from_json",
+        argNames: ["json"],
+      );
+
+  @override
+  Future<String> crateLetteringLetteringTextJson({
+    required LetterTextDto text,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_box_autoadd_letter_text_dto(text, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 51,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateLetteringLetteringTextJsonConstMeta,
+        argValues: [text],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateLetteringLetteringTextJsonConstMeta =>
+      const TaskConstMeta(debugName: "lettering_text_json", argNames: ["text"]);
+
+  @override
+  Future<LetterTextDto?> crateLetteringLetteringTextRoundTrip({
+    required LetterTextDto text,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_box_autoadd_letter_text_dto(text, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 52,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_box_autoadd_letter_text_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateLetteringLetteringTextRoundTripConstMeta,
+        argValues: [text],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateLetteringLetteringTextRoundTripConstMeta =>
+      const TaskConstMeta(
+        debugName: "lettering_text_round_trip",
+        argNames: ["text"],
+      );
+
+  @override
+  Future<LetterTextDto> crateLetteringLetteringTextToDto({
+    required LetterTextDto text,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_box_autoadd_letter_text_dto(text, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 53,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_letter_text_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateLetteringLetteringTextToDtoConstMeta,
+        argValues: [text],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateLetteringLetteringTextToDtoConstMeta =>
+      const TaskConstMeta(
+        debugName: "lettering_text_to_dto",
+        argNames: ["text"],
+      );
+
+  @override
+  Future<List<String>> crateLetteringLetteringWrap({
+    required String content,
+    required double maxWidth,
+    required String fontFamily,
+    required double fontSize,
+    required bool bold,
+    required bool allCaps,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(content, serializer);
+          sse_encode_f_64(maxWidth, serializer);
+          sse_encode_String(fontFamily, serializer);
+          sse_encode_f_64(fontSize, serializer);
+          sse_encode_bool(bold, serializer);
+          sse_encode_bool(allCaps, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 54,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_String,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateLetteringLetteringWrapConstMeta,
+        argValues: [content, maxWidth, fontFamily, fontSize, bold, allCaps],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateLetteringLetteringWrapConstMeta =>
+      const TaskConstMeta(
+        debugName: "lettering_wrap",
+        argNames: [
+          "content",
+          "maxWidth",
+          "fontFamily",
+          "fontSize",
+          "bold",
+          "allCaps",
+        ],
+      );
+
+  @override
   Future<String?> crateLibraryLibraryAddCell({
     required String bookId,
     required String pageId,
@@ -1768,7 +2554,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 35,
+            funcId: 55,
             port: port_,
           );
         },
@@ -1798,7 +2584,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 36,
+            funcId: 56,
             port: port_,
           );
         },
@@ -1830,7 +2616,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 37,
+            funcId: 57,
             port: port_,
           );
         },
@@ -1860,7 +2646,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 38,
+            funcId: 58,
             port: port_,
           );
         },
@@ -1890,7 +2676,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 39,
+            funcId: 59,
             port: port_,
           );
         },
@@ -1926,7 +2712,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 40,
+            funcId: 60,
             port: port_,
           );
         },
@@ -1957,7 +2743,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 41,
+            funcId: 61,
             port: port_,
           );
         },
@@ -1987,7 +2773,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 42,
+            funcId: 62,
             port: port_,
           );
         },
@@ -2015,7 +2801,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 43,
+            funcId: 63,
             port: port_,
           );
         },
@@ -2049,7 +2835,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 44,
+            funcId: 64,
             port: port_,
           );
         },
@@ -2084,7 +2870,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 45,
+            funcId: 65,
             port: port_,
           );
         },
@@ -2114,7 +2900,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 46,
+            funcId: 66,
             port: port_,
           );
         },
@@ -2133,6 +2919,40 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "library_list", argNames: []);
 
   @override
+  Future<List<String>> crateLibraryLibraryObjects({
+    required String bookId,
+    required String pageId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(bookId, serializer);
+          sse_encode_String(pageId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 67,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_String,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateLibraryLibraryObjectsConstMeta,
+        argValues: [bookId, pageId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateLibraryLibraryObjectsConstMeta => const TaskConstMeta(
+    debugName: "library_objects",
+    argNames: ["bookId", "pageId"],
+  );
+
+  @override
   Future<List<PageRefDto>> crateLibraryLibraryPages({required String bookId}) {
     return handler.executeNormal(
       NormalTask(
@@ -2142,7 +2962,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 47,
+            funcId: 68,
             port: port_,
           );
         },
@@ -2174,7 +2994,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 48,
+            funcId: 69,
             port: port_,
           );
         },
@@ -2204,7 +3024,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 49,
+            funcId: 70,
             port: port_,
           );
         },
@@ -2223,6 +3043,42 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "library_root", argNames: []);
 
   @override
+  Future<String?> crateLibraryPageAddObject({
+    required String bookId,
+    required String pageId,
+    required String json,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(bookId, serializer);
+          sse_encode_String(pageId, serializer);
+          sse_encode_String(json, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 71,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_String,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateLibraryPageAddObjectConstMeta,
+        argValues: [bookId, pageId, json],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateLibraryPageAddObjectConstMeta => const TaskConstMeta(
+    debugName: "page_add_object",
+    argNames: ["bookId", "pageId", "json"],
+  );
+
+  @override
   Future<bool> crateSelectionPageClose({required int page}) {
     return handler.executeNormal(
       NormalTask(
@@ -2232,7 +3088,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 50,
+            funcId: 72,
             port: port_,
           );
         },
@@ -2251,6 +3107,81 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "page_close", argNames: ["page"]);
 
   @override
+  Future<bool> crateLibraryPageDeleteObject({
+    required String bookId,
+    required String pageId,
+    required String objectId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(bookId, serializer);
+          sse_encode_String(pageId, serializer);
+          sse_encode_String(objectId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 73,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateLibraryPageDeleteObjectConstMeta,
+        argValues: [bookId, pageId, objectId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateLibraryPageDeleteObjectConstMeta =>
+      const TaskConstMeta(
+        debugName: "page_delete_object",
+        argNames: ["bookId", "pageId", "objectId"],
+      );
+
+  @override
+  Future<bool> crateLibraryPageMoveObject({
+    required String bookId,
+    required String pageId,
+    required String objectId,
+    required int index,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(bookId, serializer);
+          sse_encode_String(pageId, serializer);
+          sse_encode_String(objectId, serializer);
+          sse_encode_i_32(index, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 74,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateLibraryPageMoveObjectConstMeta,
+        argValues: [bookId, pageId, objectId, index],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateLibraryPageMoveObjectConstMeta => const TaskConstMeta(
+    debugName: "page_move_object",
+    argNames: ["bookId", "pageId", "objectId", "index"],
+  );
+
+  @override
   Future<int> crateSelectionPageOpen({
     required int width,
     required int height,
@@ -2264,7 +3195,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 51,
+            funcId: 75,
             port: port_,
           );
         },
@@ -2300,7 +3231,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 52,
+            funcId: 76,
             port: port_,
           );
         },
@@ -2340,7 +3271,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 53,
+            funcId: 77,
             port: port_,
           );
         },
@@ -2374,7 +3305,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 54,
+            funcId: 78,
             port: port_,
           );
         },
@@ -2416,7 +3347,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 55,
+            funcId: 79,
             port: port_,
           );
         },
@@ -2437,6 +3368,43 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<bool> crateLibraryPageUpdateObject({
+    required String bookId,
+    required String pageId,
+    required String json,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(bookId, serializer);
+          sse_encode_String(pageId, serializer);
+          sse_encode_String(json, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 80,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateLibraryPageUpdateObjectConstMeta,
+        argValues: [bookId, pageId, json],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateLibraryPageUpdateObjectConstMeta =>
+      const TaskConstMeta(
+        debugName: "page_update_object",
+        argNames: ["bookId", "pageId", "json"],
+      );
+
+  @override
   Future<Point> cratePointDefault() {
     return handler.executeNormal(
       NormalTask(
@@ -2445,7 +3413,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 56,
+            funcId: 81,
             port: port_,
           );
         },
@@ -2472,7 +3440,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 57,
+            funcId: 82,
             port: port_,
           );
         },
@@ -2500,7 +3468,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 58,
+            funcId: 83,
             port: port_,
           );
         },
@@ -2531,7 +3499,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 59,
+            funcId: 84,
             port: port_,
           );
         },
@@ -2558,7 +3526,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 60,
+            funcId: 85,
             port: port_,
           );
         },
@@ -2586,7 +3554,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 61,
+            funcId: 86,
             port: port_,
           );
         },
@@ -2621,7 +3589,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 62,
+            funcId: 87,
             port: port_,
           );
         },
@@ -2656,7 +3624,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 63,
+            funcId: 88,
             port: port_,
           );
         },
@@ -2686,7 +3654,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 64,
+            funcId: 89,
             port: port_,
           );
         },
@@ -2716,7 +3684,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 65,
+            funcId: 90,
             port: port_,
           );
         },
@@ -2747,7 +3715,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 66,
+            funcId: 91,
             port: port_,
           );
         },
@@ -2782,7 +3750,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 67,
+            funcId: 92,
             port: port_,
           );
         },
@@ -2814,7 +3782,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 68,
+            funcId: 93,
             port: port_,
           );
         },
@@ -2848,7 +3816,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 69,
+            funcId: 94,
             port: port_,
           );
         },
@@ -2888,7 +3856,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 70,
+            funcId: 95,
             port: port_,
           );
         },
@@ -2926,7 +3894,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 71,
+            funcId: 96,
             port: port_,
           );
         },
@@ -2960,7 +3928,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 72,
+            funcId: 97,
             port: port_,
           );
         },
@@ -2996,7 +3964,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 73,
+            funcId: 98,
             port: port_,
           );
         },
@@ -3036,7 +4004,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 74,
+            funcId: 99,
             port: port_,
           );
         },
@@ -3072,7 +4040,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 75,
+            funcId: 100,
             port: port_,
           );
         },
@@ -3114,7 +4082,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 76,
+            funcId: 101,
             port: port_,
           );
         },
@@ -3148,7 +4116,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 77,
+            funcId: 102,
             port: port_,
           );
         },
@@ -3184,7 +4152,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 78,
+            funcId: 103,
             port: port_,
           );
         },
@@ -3214,7 +4182,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 79,
+            funcId: 104,
             port: port_,
           );
         },
@@ -3249,7 +4217,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 80,
+            funcId: 105,
             port: port_,
           );
         },
@@ -3281,7 +4249,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 81,
+            funcId: 106,
             port: port_,
           );
         },
@@ -3312,7 +4280,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 82,
+            funcId: 107,
             port: port_,
           );
         },
@@ -3339,7 +4307,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 83,
+            funcId: 108,
             port: port_,
           );
         },
@@ -3375,7 +4343,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 84,
+            funcId: 109,
             port: port_,
           );
         },
@@ -3410,7 +4378,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 85,
+            funcId: 110,
             port: port_,
           );
         },
@@ -3447,7 +4415,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 86,
+            funcId: 111,
             port: port_,
           );
         },
@@ -3483,7 +4451,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 87,
+            funcId: 112,
             port: port_,
           );
         },
@@ -3514,7 +4482,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 88,
+            funcId: 113,
             port: port_,
           );
         },
@@ -3548,7 +4516,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 89,
+            funcId: 114,
             port: port_,
           );
         },
@@ -3582,7 +4550,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 90,
+            funcId: 115,
             port: port_,
           );
         },
@@ -3616,7 +4584,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 91,
+            funcId: 116,
             port: port_,
           );
         },
@@ -3661,7 +4629,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 92,
+            funcId: 117,
             port: port_,
           );
         },
@@ -3706,7 +4674,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 93,
+            funcId: 118,
             port: port_,
           );
         },
@@ -3742,7 +4710,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 94,
+            funcId: 119,
             port: port_,
           );
         },
@@ -3772,7 +4740,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 95,
+            funcId: 120,
             port: port_,
           );
         },
@@ -3802,7 +4770,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 96,
+            funcId: 121,
             port: port_,
           );
         },
@@ -3830,7 +4798,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 97,
+            funcId: 122,
             port: port_,
           );
         },
@@ -3862,7 +4830,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 98,
+            funcId: 123,
             port: port_,
           );
         },
@@ -3892,7 +4860,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 99,
+            funcId: 124,
             port: port_,
           );
         },
@@ -3920,7 +4888,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 100,
+            funcId: 125,
             port: port_,
           );
         },
@@ -3948,7 +4916,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 101,
+            funcId: 126,
             port: port_,
           );
         },
@@ -3975,7 +4943,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 102,
+            funcId: 127,
             port: port_,
           );
         },
@@ -4139,6 +5107,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   int dco_decode_box_autoadd_i_32(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as int;
+  }
+
+  @protected
+  LetterBalloonDto dco_decode_box_autoadd_letter_balloon_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_letter_balloon_dto(raw);
+  }
+
+  @protected
+  LetterRgb dco_decode_box_autoadd_letter_rgb(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_letter_rgb(raw);
+  }
+
+  @protected
+  LetterStyleDto dco_decode_box_autoadd_letter_style_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_letter_style_dto(raw);
+  }
+
+  @protected
+  LetterTailDto dco_decode_box_autoadd_letter_tail_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_letter_tail_dto(raw);
+  }
+
+  @protected
+  LetterTextDto dco_decode_box_autoadd_letter_text_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_letter_text_dto(raw);
   }
 
   @protected
@@ -4338,6 +5336,155 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  LetterBalloonDto dco_decode_letter_balloon_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 14)
+      throw Exception('unexpected arr length: expect 14 but see ${arr.length}');
+    return LetterBalloonDto(
+      id: dco_decode_String(arr[0]),
+      shape: dco_decode_letter_balloon_shape(arr[1]),
+      x: dco_decode_f_64(arr[2]),
+      y: dco_decode_f_64(arr[3]),
+      w: dco_decode_f_64(arr[4]),
+      h: dco_decode_f_64(arr[5]),
+      rotation: dco_decode_f_64(arr[6]),
+      fillMode: dco_decode_letter_fill_mode(arr[7]),
+      fillColor: dco_decode_letter_rgb(arr[8]),
+      borderColor: dco_decode_letter_rgb(arr[9]),
+      borderWidth: dco_decode_f_64(arr[10]),
+      tail: dco_decode_opt_box_autoadd_letter_tail_dto(arr[11]),
+      text: dco_decode_letter_style_dto(arr[12]),
+      containInCell: dco_decode_bool(arr[13]),
+    );
+  }
+
+  @protected
+  LetterBalloonShape dco_decode_letter_balloon_shape(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return LetterBalloonShape.values[raw as int];
+  }
+
+  @protected
+  LetterFillMode dco_decode_letter_fill_mode(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return LetterFillMode.values[raw as int];
+  }
+
+  @protected
+  LetterFontDto dco_decode_letter_font_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return LetterFontDto(
+      family: dco_decode_String(arr[0]),
+      style: dco_decode_String(arr[1]),
+      bundled: dco_decode_bool(arr[2]),
+    );
+  }
+
+  @protected
+  LetterPresetDto dco_decode_letter_preset_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return LetterPresetDto(
+      id: dco_decode_String(arr[0]),
+      name: dco_decode_String(arr[1]),
+    );
+  }
+
+  @protected
+  LetterPt dco_decode_letter_pt(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return LetterPt(x: dco_decode_f_64(arr[0]), y: dco_decode_f_64(arr[1]));
+  }
+
+  @protected
+  LetterRgb dco_decode_letter_rgb(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return LetterRgb(
+      r: dco_decode_u_8(arr[0]),
+      g: dco_decode_u_8(arr[1]),
+      b: dco_decode_u_8(arr[2]),
+    );
+  }
+
+  @protected
+  LetterStyleDto dco_decode_letter_style_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 11)
+      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
+    return LetterStyleDto(
+      content: dco_decode_String(arr[0]),
+      fontFamily: dco_decode_String(arr[1]),
+      fontSize: dco_decode_f_64(arr[2]),
+      color: dco_decode_letter_rgb(arr[3]),
+      bold: dco_decode_bool(arr[4]),
+      allCaps: dco_decode_bool(arr[5]),
+      smallCaps: dco_decode_bool(arr[6]),
+      align: dco_decode_letter_text_align(arr[7]),
+      outline: dco_decode_opt_box_autoadd_letter_rgb(arr[8]),
+      outlineWidth: dco_decode_f_64(arr[9]),
+      autoFit: dco_decode_bool(arr[10]),
+    );
+  }
+
+  @protected
+  LetterTailDto dco_decode_letter_tail_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return LetterTailDto(
+      anchor: dco_decode_letter_pt(arr[0]),
+      style: dco_decode_letter_tail_style(arr[1]),
+      curvature: dco_decode_f_64(arr[2]),
+      width: dco_decode_f_64(arr[3]),
+    );
+  }
+
+  @protected
+  LetterTailStyle dco_decode_letter_tail_style(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return LetterTailStyle.values[raw as int];
+  }
+
+  @protected
+  LetterTextAlign dco_decode_letter_text_align(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return LetterTextAlign.values[raw as int];
+  }
+
+  @protected
+  LetterTextDto dco_decode_letter_text_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 9)
+      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
+    return LetterTextDto(
+      id: dco_decode_String(arr[0]),
+      x: dco_decode_f_64(arr[1]),
+      y: dco_decode_f_64(arr[2]),
+      w: dco_decode_f_64(arr[3]),
+      h: dco_decode_f_64(arr[4]),
+      rotation: dco_decode_f_64(arr[5]),
+      text: dco_decode_letter_style_dto(arr[6]),
+      containInCell: dco_decode_bool(arr[7]),
+      parent: dco_decode_opt_String(arr[8]),
+    );
+  }
+
+  @protected
   List<String> dco_decode_list_String(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_String).toList();
@@ -4365,6 +5512,30 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   List<DirtyTile> dco_decode_list_dirty_tile(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_dirty_tile).toList();
+  }
+
+  @protected
+  List<LetterFontDto> dco_decode_list_letter_font_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_letter_font_dto).toList();
+  }
+
+  @protected
+  List<LetterPresetDto> dco_decode_list_letter_preset_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_letter_preset_dto).toList();
+  }
+
+  @protected
+  List<LetterPt> dco_decode_list_letter_pt(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_letter_pt).toList();
+  }
+
+  @protected
+  List<List<LetterPt>> dco_decode_list_list_letter_pt(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_list_letter_pt).toList();
   }
 
   @protected
@@ -4499,6 +5670,30 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   int? dco_decode_opt_box_autoadd_i_32(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_i_32(raw);
+  }
+
+  @protected
+  LetterBalloonDto? dco_decode_opt_box_autoadd_letter_balloon_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_letter_balloon_dto(raw);
+  }
+
+  @protected
+  LetterRgb? dco_decode_opt_box_autoadd_letter_rgb(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_letter_rgb(raw);
+  }
+
+  @protected
+  LetterTailDto? dco_decode_opt_box_autoadd_letter_tail_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_letter_tail_dto(raw);
+  }
+
+  @protected
+  LetterTextDto? dco_decode_opt_box_autoadd_letter_text_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_letter_text_dto(raw);
   }
 
   @protected
@@ -5040,6 +6235,44 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  LetterBalloonDto sse_decode_box_autoadd_letter_balloon_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_letter_balloon_dto(deserializer));
+  }
+
+  @protected
+  LetterRgb sse_decode_box_autoadd_letter_rgb(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_letter_rgb(deserializer));
+  }
+
+  @protected
+  LetterStyleDto sse_decode_box_autoadd_letter_style_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_letter_style_dto(deserializer));
+  }
+
+  @protected
+  LetterTailDto sse_decode_box_autoadd_letter_tail_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_letter_tail_dto(deserializer));
+  }
+
+  @protected
+  LetterTextDto sse_decode_box_autoadd_letter_text_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_letter_text_dto(deserializer));
+  }
+
+  @protected
   PageRefDto sse_decode_box_autoadd_page_ref_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_page_ref_dto(deserializer));
@@ -5236,6 +6469,178 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  LetterBalloonDto sse_decode_letter_balloon_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_id = sse_decode_String(deserializer);
+    var var_shape = sse_decode_letter_balloon_shape(deserializer);
+    var var_x = sse_decode_f_64(deserializer);
+    var var_y = sse_decode_f_64(deserializer);
+    var var_w = sse_decode_f_64(deserializer);
+    var var_h = sse_decode_f_64(deserializer);
+    var var_rotation = sse_decode_f_64(deserializer);
+    var var_fillMode = sse_decode_letter_fill_mode(deserializer);
+    var var_fillColor = sse_decode_letter_rgb(deserializer);
+    var var_borderColor = sse_decode_letter_rgb(deserializer);
+    var var_borderWidth = sse_decode_f_64(deserializer);
+    var var_tail = sse_decode_opt_box_autoadd_letter_tail_dto(deserializer);
+    var var_text = sse_decode_letter_style_dto(deserializer);
+    var var_containInCell = sse_decode_bool(deserializer);
+    return LetterBalloonDto(
+      id: var_id,
+      shape: var_shape,
+      x: var_x,
+      y: var_y,
+      w: var_w,
+      h: var_h,
+      rotation: var_rotation,
+      fillMode: var_fillMode,
+      fillColor: var_fillColor,
+      borderColor: var_borderColor,
+      borderWidth: var_borderWidth,
+      tail: var_tail,
+      text: var_text,
+      containInCell: var_containInCell,
+    );
+  }
+
+  @protected
+  LetterBalloonShape sse_decode_letter_balloon_shape(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return LetterBalloonShape.values[inner];
+  }
+
+  @protected
+  LetterFillMode sse_decode_letter_fill_mode(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return LetterFillMode.values[inner];
+  }
+
+  @protected
+  LetterFontDto sse_decode_letter_font_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_family = sse_decode_String(deserializer);
+    var var_style = sse_decode_String(deserializer);
+    var var_bundled = sse_decode_bool(deserializer);
+    return LetterFontDto(
+      family: var_family,
+      style: var_style,
+      bundled: var_bundled,
+    );
+  }
+
+  @protected
+  LetterPresetDto sse_decode_letter_preset_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_id = sse_decode_String(deserializer);
+    var var_name = sse_decode_String(deserializer);
+    return LetterPresetDto(id: var_id, name: var_name);
+  }
+
+  @protected
+  LetterPt sse_decode_letter_pt(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_x = sse_decode_f_64(deserializer);
+    var var_y = sse_decode_f_64(deserializer);
+    return LetterPt(x: var_x, y: var_y);
+  }
+
+  @protected
+  LetterRgb sse_decode_letter_rgb(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_r = sse_decode_u_8(deserializer);
+    var var_g = sse_decode_u_8(deserializer);
+    var var_b = sse_decode_u_8(deserializer);
+    return LetterRgb(r: var_r, g: var_g, b: var_b);
+  }
+
+  @protected
+  LetterStyleDto sse_decode_letter_style_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_content = sse_decode_String(deserializer);
+    var var_fontFamily = sse_decode_String(deserializer);
+    var var_fontSize = sse_decode_f_64(deserializer);
+    var var_color = sse_decode_letter_rgb(deserializer);
+    var var_bold = sse_decode_bool(deserializer);
+    var var_allCaps = sse_decode_bool(deserializer);
+    var var_smallCaps = sse_decode_bool(deserializer);
+    var var_align = sse_decode_letter_text_align(deserializer);
+    var var_outline = sse_decode_opt_box_autoadd_letter_rgb(deserializer);
+    var var_outlineWidth = sse_decode_f_64(deserializer);
+    var var_autoFit = sse_decode_bool(deserializer);
+    return LetterStyleDto(
+      content: var_content,
+      fontFamily: var_fontFamily,
+      fontSize: var_fontSize,
+      color: var_color,
+      bold: var_bold,
+      allCaps: var_allCaps,
+      smallCaps: var_smallCaps,
+      align: var_align,
+      outline: var_outline,
+      outlineWidth: var_outlineWidth,
+      autoFit: var_autoFit,
+    );
+  }
+
+  @protected
+  LetterTailDto sse_decode_letter_tail_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_anchor = sse_decode_letter_pt(deserializer);
+    var var_style = sse_decode_letter_tail_style(deserializer);
+    var var_curvature = sse_decode_f_64(deserializer);
+    var var_width = sse_decode_f_64(deserializer);
+    return LetterTailDto(
+      anchor: var_anchor,
+      style: var_style,
+      curvature: var_curvature,
+      width: var_width,
+    );
+  }
+
+  @protected
+  LetterTailStyle sse_decode_letter_tail_style(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return LetterTailStyle.values[inner];
+  }
+
+  @protected
+  LetterTextAlign sse_decode_letter_text_align(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return LetterTextAlign.values[inner];
+  }
+
+  @protected
+  LetterTextDto sse_decode_letter_text_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_id = sse_decode_String(deserializer);
+    var var_x = sse_decode_f_64(deserializer);
+    var var_y = sse_decode_f_64(deserializer);
+    var var_w = sse_decode_f_64(deserializer);
+    var var_h = sse_decode_f_64(deserializer);
+    var var_rotation = sse_decode_f_64(deserializer);
+    var var_text = sse_decode_letter_style_dto(deserializer);
+    var var_containInCell = sse_decode_bool(deserializer);
+    var var_parent = sse_decode_opt_String(deserializer);
+    return LetterTextDto(
+      id: var_id,
+      x: var_x,
+      y: var_y,
+      w: var_w,
+      h: var_h,
+      rotation: var_rotation,
+      text: var_text,
+      containInCell: var_containInCell,
+      parent: var_parent,
+    );
+  }
+
+  @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -5297,6 +6702,60 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <DirtyTile>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_dirty_tile(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<LetterFontDto> sse_decode_list_letter_font_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <LetterFontDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_letter_font_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<LetterPresetDto> sse_decode_list_letter_preset_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <LetterPresetDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_letter_preset_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<LetterPt> sse_decode_list_letter_pt(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <LetterPt>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_letter_pt(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<List<LetterPt>> sse_decode_list_list_letter_pt(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <List<LetterPt>>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_list_letter_pt(deserializer));
     }
     return ans_;
   }
@@ -5539,6 +6998,58 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
     if (sse_decode_bool(deserializer)) {
       return (sse_decode_box_autoadd_i_32(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  LetterBalloonDto? sse_decode_opt_box_autoadd_letter_balloon_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_letter_balloon_dto(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  LetterRgb? sse_decode_opt_box_autoadd_letter_rgb(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_letter_rgb(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  LetterTailDto? sse_decode_opt_box_autoadd_letter_tail_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_letter_tail_dto(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  LetterTextDto? sse_decode_opt_box_autoadd_letter_text_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_letter_text_dto(deserializer));
     } else {
       return null;
     }
@@ -6134,6 +7645,51 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_letter_balloon_dto(
+    LetterBalloonDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_letter_balloon_dto(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_letter_rgb(
+    LetterRgb self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_letter_rgb(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_letter_style_dto(
+    LetterStyleDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_letter_style_dto(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_letter_tail_dto(
+    LetterTailDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_letter_tail_dto(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_letter_text_dto(
+    LetterTextDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_letter_text_dto(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_page_ref_dto(
     PageRefDto self,
     SseSerializer serializer,
@@ -6309,6 +7865,148 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_letter_balloon_dto(
+    LetterBalloonDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.id, serializer);
+    sse_encode_letter_balloon_shape(self.shape, serializer);
+    sse_encode_f_64(self.x, serializer);
+    sse_encode_f_64(self.y, serializer);
+    sse_encode_f_64(self.w, serializer);
+    sse_encode_f_64(self.h, serializer);
+    sse_encode_f_64(self.rotation, serializer);
+    sse_encode_letter_fill_mode(self.fillMode, serializer);
+    sse_encode_letter_rgb(self.fillColor, serializer);
+    sse_encode_letter_rgb(self.borderColor, serializer);
+    sse_encode_f_64(self.borderWidth, serializer);
+    sse_encode_opt_box_autoadd_letter_tail_dto(self.tail, serializer);
+    sse_encode_letter_style_dto(self.text, serializer);
+    sse_encode_bool(self.containInCell, serializer);
+  }
+
+  @protected
+  void sse_encode_letter_balloon_shape(
+    LetterBalloonShape self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
+  void sse_encode_letter_fill_mode(
+    LetterFillMode self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
+  void sse_encode_letter_font_dto(
+    LetterFontDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.family, serializer);
+    sse_encode_String(self.style, serializer);
+    sse_encode_bool(self.bundled, serializer);
+  }
+
+  @protected
+  void sse_encode_letter_preset_dto(
+    LetterPresetDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.id, serializer);
+    sse_encode_String(self.name, serializer);
+  }
+
+  @protected
+  void sse_encode_letter_pt(LetterPt self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_f_64(self.x, serializer);
+    sse_encode_f_64(self.y, serializer);
+  }
+
+  @protected
+  void sse_encode_letter_rgb(LetterRgb self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_8(self.r, serializer);
+    sse_encode_u_8(self.g, serializer);
+    sse_encode_u_8(self.b, serializer);
+  }
+
+  @protected
+  void sse_encode_letter_style_dto(
+    LetterStyleDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.content, serializer);
+    sse_encode_String(self.fontFamily, serializer);
+    sse_encode_f_64(self.fontSize, serializer);
+    sse_encode_letter_rgb(self.color, serializer);
+    sse_encode_bool(self.bold, serializer);
+    sse_encode_bool(self.allCaps, serializer);
+    sse_encode_bool(self.smallCaps, serializer);
+    sse_encode_letter_text_align(self.align, serializer);
+    sse_encode_opt_box_autoadd_letter_rgb(self.outline, serializer);
+    sse_encode_f_64(self.outlineWidth, serializer);
+    sse_encode_bool(self.autoFit, serializer);
+  }
+
+  @protected
+  void sse_encode_letter_tail_dto(
+    LetterTailDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_letter_pt(self.anchor, serializer);
+    sse_encode_letter_tail_style(self.style, serializer);
+    sse_encode_f_64(self.curvature, serializer);
+    sse_encode_f_64(self.width, serializer);
+  }
+
+  @protected
+  void sse_encode_letter_tail_style(
+    LetterTailStyle self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
+  void sse_encode_letter_text_align(
+    LetterTextAlign self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
+  void sse_encode_letter_text_dto(
+    LetterTextDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.id, serializer);
+    sse_encode_f_64(self.x, serializer);
+    sse_encode_f_64(self.y, serializer);
+    sse_encode_f_64(self.w, serializer);
+    sse_encode_f_64(self.h, serializer);
+    sse_encode_f_64(self.rotation, serializer);
+    sse_encode_letter_style_dto(self.text, serializer);
+    sse_encode_bool(self.containInCell, serializer);
+    sse_encode_opt_String(self.parent, serializer);
+  }
+
+  @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.length, serializer);
@@ -6362,6 +8060,54 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_dirty_tile(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_letter_font_dto(
+    List<LetterFontDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_letter_font_dto(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_letter_preset_dto(
+    List<LetterPresetDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_letter_preset_dto(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_letter_pt(
+    List<LetterPt> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_letter_pt(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_list_letter_pt(
+    List<List<LetterPt>> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_list_letter_pt(item, serializer);
     }
   }
 
@@ -6605,6 +8351,58 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_i_32(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_letter_balloon_dto(
+    LetterBalloonDto? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_letter_balloon_dto(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_letter_rgb(
+    LetterRgb? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_letter_rgb(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_letter_tail_dto(
+    LetterTailDto? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_letter_tail_dto(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_letter_text_dto(
+    LetterTextDto? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_letter_text_dto(self, serializer);
     }
   }
 

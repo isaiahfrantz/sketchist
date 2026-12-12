@@ -11,6 +11,7 @@ import 'dart:ffi' as ffi;
 
 import 'export.dart';
 import 'frb_generated.dart';
+import 'lettering.dart';
 import 'lib.dart';
 import 'library.dart';
 
@@ -79,6 +80,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int dco_decode_box_autoadd_i_32(dynamic raw);
 
   @protected
+  LetterBalloonDto dco_decode_box_autoadd_letter_balloon_dto(dynamic raw);
+
+  @protected
+  LetterRgb dco_decode_box_autoadd_letter_rgb(dynamic raw);
+
+  @protected
+  LetterStyleDto dco_decode_box_autoadd_letter_style_dto(dynamic raw);
+
+  @protected
+  LetterTailDto dco_decode_box_autoadd_letter_tail_dto(dynamic raw);
+
+  @protected
+  LetterTextDto dco_decode_box_autoadd_letter_text_dto(dynamic raw);
+
+  @protected
   PageRefDto dco_decode_box_autoadd_page_ref_dto(dynamic raw);
 
   @protected
@@ -139,6 +155,42 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LabStats dco_decode_lab_stats(dynamic raw);
 
   @protected
+  LetterBalloonDto dco_decode_letter_balloon_dto(dynamic raw);
+
+  @protected
+  LetterBalloonShape dco_decode_letter_balloon_shape(dynamic raw);
+
+  @protected
+  LetterFillMode dco_decode_letter_fill_mode(dynamic raw);
+
+  @protected
+  LetterFontDto dco_decode_letter_font_dto(dynamic raw);
+
+  @protected
+  LetterPresetDto dco_decode_letter_preset_dto(dynamic raw);
+
+  @protected
+  LetterPt dco_decode_letter_pt(dynamic raw);
+
+  @protected
+  LetterRgb dco_decode_letter_rgb(dynamic raw);
+
+  @protected
+  LetterStyleDto dco_decode_letter_style_dto(dynamic raw);
+
+  @protected
+  LetterTailDto dco_decode_letter_tail_dto(dynamic raw);
+
+  @protected
+  LetterTailStyle dco_decode_letter_tail_style(dynamic raw);
+
+  @protected
+  LetterTextAlign dco_decode_letter_text_align(dynamic raw);
+
+  @protected
+  LetterTextDto dco_decode_letter_text_dto(dynamic raw);
+
+  @protected
   List<String> dco_decode_list_String(dynamic raw);
 
   @protected
@@ -152,6 +204,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<DirtyTile> dco_decode_list_dirty_tile(dynamic raw);
+
+  @protected
+  List<LetterFontDto> dco_decode_list_letter_font_dto(dynamic raw);
+
+  @protected
+  List<LetterPresetDto> dco_decode_list_letter_preset_dto(dynamic raw);
+
+  @protected
+  List<LetterPt> dco_decode_list_letter_pt(dynamic raw);
+
+  @protected
+  List<List<LetterPt>> dco_decode_list_list_letter_pt(dynamic raw);
 
   @protected
   List<Float64List> dco_decode_list_list_prim_f_64_strict(dynamic raw);
@@ -218,6 +282,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int? dco_decode_opt_box_autoadd_i_32(dynamic raw);
+
+  @protected
+  LetterBalloonDto? dco_decode_opt_box_autoadd_letter_balloon_dto(dynamic raw);
+
+  @protected
+  LetterRgb? dco_decode_opt_box_autoadd_letter_rgb(dynamic raw);
+
+  @protected
+  LetterTailDto? dco_decode_opt_box_autoadd_letter_tail_dto(dynamic raw);
+
+  @protected
+  LetterTextDto? dco_decode_opt_box_autoadd_letter_text_dto(dynamic raw);
 
   @protected
   PageRefDto? dco_decode_opt_box_autoadd_page_ref_dto(dynamic raw);
@@ -382,6 +458,29 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int sse_decode_box_autoadd_i_32(SseDeserializer deserializer);
 
   @protected
+  LetterBalloonDto sse_decode_box_autoadd_letter_balloon_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  LetterRgb sse_decode_box_autoadd_letter_rgb(SseDeserializer deserializer);
+
+  @protected
+  LetterStyleDto sse_decode_box_autoadd_letter_style_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  LetterTailDto sse_decode_box_autoadd_letter_tail_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  LetterTextDto sse_decode_box_autoadd_letter_text_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   PageRefDto sse_decode_box_autoadd_page_ref_dto(SseDeserializer deserializer);
 
   @protected
@@ -448,6 +547,44 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LabStats sse_decode_lab_stats(SseDeserializer deserializer);
 
   @protected
+  LetterBalloonDto sse_decode_letter_balloon_dto(SseDeserializer deserializer);
+
+  @protected
+  LetterBalloonShape sse_decode_letter_balloon_shape(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  LetterFillMode sse_decode_letter_fill_mode(SseDeserializer deserializer);
+
+  @protected
+  LetterFontDto sse_decode_letter_font_dto(SseDeserializer deserializer);
+
+  @protected
+  LetterPresetDto sse_decode_letter_preset_dto(SseDeserializer deserializer);
+
+  @protected
+  LetterPt sse_decode_letter_pt(SseDeserializer deserializer);
+
+  @protected
+  LetterRgb sse_decode_letter_rgb(SseDeserializer deserializer);
+
+  @protected
+  LetterStyleDto sse_decode_letter_style_dto(SseDeserializer deserializer);
+
+  @protected
+  LetterTailDto sse_decode_letter_tail_dto(SseDeserializer deserializer);
+
+  @protected
+  LetterTailStyle sse_decode_letter_tail_style(SseDeserializer deserializer);
+
+  @protected
+  LetterTextAlign sse_decode_letter_text_align(SseDeserializer deserializer);
+
+  @protected
+  LetterTextDto sse_decode_letter_text_dto(SseDeserializer deserializer);
+
+  @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
 
   @protected
@@ -465,6 +602,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<DirtyTile> sse_decode_list_dirty_tile(SseDeserializer deserializer);
+
+  @protected
+  List<LetterFontDto> sse_decode_list_letter_font_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<LetterPresetDto> sse_decode_list_letter_preset_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<LetterPt> sse_decode_list_letter_pt(SseDeserializer deserializer);
+
+  @protected
+  List<List<LetterPt>> sse_decode_list_list_letter_pt(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<Float64List> sse_decode_list_list_prim_f_64_strict(
@@ -541,6 +696,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int? sse_decode_opt_box_autoadd_i_32(SseDeserializer deserializer);
+
+  @protected
+  LetterBalloonDto? sse_decode_opt_box_autoadd_letter_balloon_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  LetterRgb? sse_decode_opt_box_autoadd_letter_rgb(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  LetterTailDto? sse_decode_opt_box_autoadd_letter_tail_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  LetterTextDto? sse_decode_opt_box_autoadd_letter_text_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   PageRefDto? sse_decode_opt_box_autoadd_page_ref_dto(
@@ -734,6 +909,36 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_box_autoadd_i_32(int self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_letter_balloon_dto(
+    LetterBalloonDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_letter_rgb(
+    LetterRgb self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_letter_style_dto(
+    LetterStyleDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_letter_tail_dto(
+    LetterTailDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_letter_text_dto(
+    LetterTextDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_page_ref_dto(
     PageRefDto self,
     SseSerializer serializer,
@@ -812,6 +1017,63 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_lab_stats(LabStats self, SseSerializer serializer);
 
   @protected
+  void sse_encode_letter_balloon_dto(
+    LetterBalloonDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_letter_balloon_shape(
+    LetterBalloonShape self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_letter_fill_mode(
+    LetterFillMode self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_letter_font_dto(LetterFontDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_letter_preset_dto(
+    LetterPresetDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_letter_pt(LetterPt self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_letter_rgb(LetterRgb self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_letter_style_dto(
+    LetterStyleDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_letter_tail_dto(LetterTailDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_letter_tail_style(
+    LetterTailStyle self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_letter_text_align(
+    LetterTextAlign self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_letter_text_dto(LetterTextDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
 
   @protected
@@ -835,6 +1097,27 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_dirty_tile(
     List<DirtyTile> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_letter_font_dto(
+    List<LetterFontDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_letter_preset_dto(
+    List<LetterPresetDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_letter_pt(List<LetterPt> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_list_letter_pt(
+    List<List<LetterPt>> self,
     SseSerializer serializer,
   );
 
@@ -942,6 +1225,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_box_autoadd_i_32(int? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_letter_balloon_dto(
+    LetterBalloonDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_letter_rgb(
+    LetterRgb? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_letter_tail_dto(
+    LetterTailDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_letter_text_dto(
+    LetterTextDto? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_box_autoadd_page_ref_dto(

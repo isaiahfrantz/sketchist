@@ -161,6 +161,63 @@ Future<bool> docPageSave({
   pageId: pageId,
 );
 
+/// All top objects on a page as JSON strings (z-order: bottom first).
+Future<List<String>> libraryObjects({
+  required String bookId,
+  required String pageId,
+}) => RustLib.instance.api.crateLibraryLibraryObjects(
+  bookId: bookId,
+  pageId: pageId,
+);
+
+/// Add a top object (balloon or text) to a page; returns its id.
+/// `json` must carry an `"id"` and a `"kind"` ("balloon" | "text").
+Future<String?> pageAddObject({
+  required String bookId,
+  required String pageId,
+  required String json,
+}) => RustLib.instance.api.crateLibraryPageAddObject(
+  bookId: bookId,
+  pageId: pageId,
+  json: json,
+);
+
+/// Replace a top object by id (whole-object update; the Dart side sends the
+/// full JSON). Returns false when the id is unknown.
+Future<bool> pageUpdateObject({
+  required String bookId,
+  required String pageId,
+  required String json,
+}) => RustLib.instance.api.crateLibraryPageUpdateObject(
+  bookId: bookId,
+  pageId: pageId,
+  json: json,
+);
+
+/// Remove a top object by id.
+Future<bool> pageDeleteObject({
+  required String bookId,
+  required String pageId,
+  required String objectId,
+}) => RustLib.instance.api.crateLibraryPageDeleteObject(
+  bookId: bookId,
+  pageId: pageId,
+  objectId: objectId,
+);
+
+/// Move a top object to a new z-order index (0 = bottom, len-1 = topmost).
+Future<bool> pageMoveObject({
+  required String bookId,
+  required String pageId,
+  required String objectId,
+  required int index,
+}) => RustLib.instance.api.crateLibraryPageMoveObject(
+  bookId: bookId,
+  pageId: pageId,
+  objectId: objectId,
+  index: index,
+);
+
 /// Book metadata as crossed over to Dart (camelCase via frb).
 class BookMetaDto {
   final String id;

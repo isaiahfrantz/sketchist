@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1358676937;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1203198860;
 
 // Section: executor
 
@@ -1314,6 +1314,711 @@ fn wire__crate__lab_tick_impl(
         },
     )
 }
+fn wire__crate__lettering__letter_pt_default_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "letter_pt_default",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok = Ok::<_, ()>(crate::lettering::LetterPt::default())?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__lettering__letter_rgb_default_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "letter_rgb_default",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok = Ok::<_, ()>(crate::lettering::LetterRgb::default())?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__lettering__lettering_apply_preset_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "lettering_apply_preset",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_preset_id = <String>::sse_decode(&mut deserializer);
+            let api_base = <crate::lettering::LetterStyleDto>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok = Ok::<_, ()>(crate::lettering::lettering_apply_preset(
+                        api_preset_id,
+                        api_base,
+                    ))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__lettering__lettering_balloon_from_json_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "lettering_balloon_from_json",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_json = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok =
+                        Ok::<_, ()>(crate::lettering::lettering_balloon_from_json(api_json))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__lettering__lettering_balloon_polygon_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "lettering_balloon_polygon",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_balloon = <crate::lettering::LetterBalloonDto>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok =
+                        Ok::<_, ()>(crate::lettering::lettering_balloon_polygon(api_balloon))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__lettering__lettering_balloon_round_trip_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "lettering_balloon_round_trip",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_balloon = <crate::lettering::LetterBalloonDto>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok =
+                        Ok::<_, ()>(crate::lettering::lettering_balloon_round_trip(api_balloon))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__lettering__lettering_balloon_to_dto_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "lettering_balloon_to_dto",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_balloon = <crate::lettering::LetterBalloonDto>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok =
+                        Ok::<_, ()>(crate::lettering::lettering_balloon_to_dto(api_balloon))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__lettering__lettering_fit_font_size_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "lettering_fit_font_size",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_style = <crate::lettering::LetterStyleDto>::sse_decode(&mut deserializer);
+            let api_max_width = <f64>::sse_decode(&mut deserializer);
+            let api_max_height = <f64>::sse_decode(&mut deserializer);
+            let api_min_size = <f64>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok = Ok::<_, ()>(crate::lettering::lettering_fit_font_size(
+                        api_style,
+                        api_max_width,
+                        api_max_height,
+                        api_min_size,
+                    ))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__lettering__lettering_fonts_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "lettering_fonts",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok = Ok::<_, ()>(crate::lettering::lettering_fonts())?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__lettering__lettering_hit_test_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "lettering_hit_test",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_x = <f64>::sse_decode(&mut deserializer);
+            let api_y = <f64>::sse_decode(&mut deserializer);
+            let api_balloon = <crate::lettering::LetterBalloonDto>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok = Ok::<_, ()>(crate::lettering::lettering_hit_test(
+                        api_x,
+                        api_y,
+                        api_balloon,
+                    ))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__lettering__lettering_measure_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "lettering_measure",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_font_family = <String>::sse_decode(&mut deserializer);
+            let api_font_size = <f64>::sse_decode(&mut deserializer);
+            let api_bold = <bool>::sse_decode(&mut deserializer);
+            let api_all_caps = <bool>::sse_decode(&mut deserializer);
+            let api_text = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok = Ok::<_, ()>(crate::lettering::lettering_measure(
+                        api_font_family,
+                        api_font_size,
+                        api_bold,
+                        api_all_caps,
+                        api_text,
+                    ))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__lettering__lettering_object_from_json_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "lettering_object_from_json",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_json = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok =
+                        Ok::<_, ()>(crate::lettering::lettering_object_from_json(api_json))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__lettering__lettering_object_json_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "lettering_object_json",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_balloon = <crate::lettering::LetterBalloonDto>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok =
+                        Ok::<_, ()>(crate::lettering::lettering_object_json(api_balloon))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__lettering__lettering_presets_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "lettering_presets",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok = Ok::<_, ()>(crate::lettering::lettering_presets())?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__lettering__lettering_tail_polylines_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "lettering_tail_polylines",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_balloon = <crate::lettering::LetterBalloonDto>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok =
+                        Ok::<_, ()>(crate::lettering::lettering_tail_polylines(api_balloon))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__lettering__lettering_text_from_json_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "lettering_text_from_json",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_json = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok =
+                        Ok::<_, ()>(crate::lettering::lettering_text_from_json(api_json))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__lettering__lettering_text_json_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "lettering_text_json",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_text = <crate::lettering::LetterTextDto>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok = Ok::<_, ()>(crate::lettering::lettering_text_json(api_text))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__lettering__lettering_text_round_trip_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "lettering_text_round_trip",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_text = <crate::lettering::LetterTextDto>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok =
+                        Ok::<_, ()>(crate::lettering::lettering_text_round_trip(api_text))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__lettering__lettering_text_to_dto_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "lettering_text_to_dto",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_text = <crate::lettering::LetterTextDto>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok = Ok::<_, ()>(crate::lettering::lettering_text_to_dto(api_text))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__lettering__lettering_wrap_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "lettering_wrap",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_content = <String>::sse_decode(&mut deserializer);
+            let api_max_width = <f64>::sse_decode(&mut deserializer);
+            let api_font_family = <String>::sse_decode(&mut deserializer);
+            let api_font_size = <f64>::sse_decode(&mut deserializer);
+            let api_bold = <bool>::sse_decode(&mut deserializer);
+            let api_all_caps = <bool>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok = Ok::<_, ()>(crate::lettering::lettering_wrap(
+                        api_content,
+                        api_max_width,
+                        api_font_family,
+                        api_font_size,
+                        api_bold,
+                        api_all_caps,
+                    ))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__library__library_add_cell_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -1730,6 +2435,41 @@ fn wire__crate__library__library_list_impl(
         },
     )
 }
+fn wire__crate__library__library_objects_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "library_objects",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_book_id = <String>::sse_decode(&mut deserializer);
+            let api_page_id = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok =
+                        Ok::<_, ()>(crate::library::library_objects(api_book_id, api_page_id))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__library__library_pages_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -1830,6 +2570,45 @@ fn wire__crate__library__library_root_impl(
         },
     )
 }
+fn wire__crate__library__page_add_object_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "page_add_object",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_book_id = <String>::sse_decode(&mut deserializer);
+            let api_page_id = <String>::sse_decode(&mut deserializer);
+            let api_json = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok = Ok::<_, ()>(crate::library::page_add_object(
+                        api_book_id,
+                        api_page_id,
+                        api_json,
+                    ))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__selection__page_close_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -1857,6 +2636,86 @@ fn wire__crate__selection__page_close_impl(
             move |context| {
                 transform_result_sse::<_, ()>((move || {
                     let output_ok = Ok::<_, ()>(crate::selection::page_close(api_page))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__library__page_delete_object_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "page_delete_object",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_book_id = <String>::sse_decode(&mut deserializer);
+            let api_page_id = <String>::sse_decode(&mut deserializer);
+            let api_object_id = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok = Ok::<_, ()>(crate::library::page_delete_object(
+                        api_book_id,
+                        api_page_id,
+                        api_object_id,
+                    ))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__library__page_move_object_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "page_move_object",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_book_id = <String>::sse_decode(&mut deserializer);
+            let api_page_id = <String>::sse_decode(&mut deserializer);
+            let api_object_id = <String>::sse_decode(&mut deserializer);
+            let api_index = <i32>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok = Ok::<_, ()>(crate::library::page_move_object(
+                        api_book_id,
+                        api_page_id,
+                        api_object_id,
+                        api_index,
+                    ))?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -2045,6 +2904,45 @@ fn wire__crate__selection__page_stamp_impl(
                 transform_result_sse::<_, ()>((move || {
                     let output_ok = Ok::<_, ()>(crate::selection::page_stamp(
                         api_page, api_x, api_y, api_r, api_g, api_b,
+                    ))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__library__page_update_object_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "page_update_object",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_book_id = <String>::sse_decode(&mut deserializer);
+            let api_page_id = <String>::sse_decode(&mut deserializer);
+            let api_json = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok = Ok::<_, ()>(crate::library::page_update_object(
+                        api_book_id,
+                        api_page_id,
+                        api_json,
                     ))?;
                     std::result::Result::Ok(output_ok)
                 })())
@@ -4026,6 +4924,214 @@ impl SseDecode for crate::LabStats {
     }
 }
 
+impl SseDecode for crate::lettering::LetterBalloonDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_id = <String>::sse_decode(deserializer);
+        let mut var_shape = <crate::lettering::LetterBalloonShape>::sse_decode(deserializer);
+        let mut var_x = <f64>::sse_decode(deserializer);
+        let mut var_y = <f64>::sse_decode(deserializer);
+        let mut var_w = <f64>::sse_decode(deserializer);
+        let mut var_h = <f64>::sse_decode(deserializer);
+        let mut var_rotation = <f64>::sse_decode(deserializer);
+        let mut var_fillMode = <crate::lettering::LetterFillMode>::sse_decode(deserializer);
+        let mut var_fillColor = <crate::lettering::LetterRgb>::sse_decode(deserializer);
+        let mut var_borderColor = <crate::lettering::LetterRgb>::sse_decode(deserializer);
+        let mut var_borderWidth = <f64>::sse_decode(deserializer);
+        let mut var_tail = <Option<crate::lettering::LetterTailDto>>::sse_decode(deserializer);
+        let mut var_text = <crate::lettering::LetterStyleDto>::sse_decode(deserializer);
+        let mut var_containInCell = <bool>::sse_decode(deserializer);
+        return crate::lettering::LetterBalloonDto {
+            id: var_id,
+            shape: var_shape,
+            x: var_x,
+            y: var_y,
+            w: var_w,
+            h: var_h,
+            rotation: var_rotation,
+            fill_mode: var_fillMode,
+            fill_color: var_fillColor,
+            border_color: var_borderColor,
+            border_width: var_borderWidth,
+            tail: var_tail,
+            text: var_text,
+            contain_in_cell: var_containInCell,
+        };
+    }
+}
+
+impl SseDecode for crate::lettering::LetterBalloonShape {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::lettering::LetterBalloonShape::Ellipse,
+            1 => crate::lettering::LetterBalloonShape::Rect,
+            _ => unreachable!("Invalid variant for LetterBalloonShape: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::lettering::LetterFillMode {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::lettering::LetterFillMode::Opaque,
+            1 => crate::lettering::LetterFillMode::Transparent,
+            _ => unreachable!("Invalid variant for LetterFillMode: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::lettering::LetterFontDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_family = <String>::sse_decode(deserializer);
+        let mut var_style = <String>::sse_decode(deserializer);
+        let mut var_bundled = <bool>::sse_decode(deserializer);
+        return crate::lettering::LetterFontDto {
+            family: var_family,
+            style: var_style,
+            bundled: var_bundled,
+        };
+    }
+}
+
+impl SseDecode for crate::lettering::LetterPresetDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_id = <String>::sse_decode(deserializer);
+        let mut var_name = <String>::sse_decode(deserializer);
+        return crate::lettering::LetterPresetDto {
+            id: var_id,
+            name: var_name,
+        };
+    }
+}
+
+impl SseDecode for crate::lettering::LetterPt {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_x = <f64>::sse_decode(deserializer);
+        let mut var_y = <f64>::sse_decode(deserializer);
+        return crate::lettering::LetterPt { x: var_x, y: var_y };
+    }
+}
+
+impl SseDecode for crate::lettering::LetterRgb {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_r = <u8>::sse_decode(deserializer);
+        let mut var_g = <u8>::sse_decode(deserializer);
+        let mut var_b = <u8>::sse_decode(deserializer);
+        return crate::lettering::LetterRgb {
+            r: var_r,
+            g: var_g,
+            b: var_b,
+        };
+    }
+}
+
+impl SseDecode for crate::lettering::LetterStyleDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_content = <String>::sse_decode(deserializer);
+        let mut var_fontFamily = <String>::sse_decode(deserializer);
+        let mut var_fontSize = <f64>::sse_decode(deserializer);
+        let mut var_color = <crate::lettering::LetterRgb>::sse_decode(deserializer);
+        let mut var_bold = <bool>::sse_decode(deserializer);
+        let mut var_allCaps = <bool>::sse_decode(deserializer);
+        let mut var_smallCaps = <bool>::sse_decode(deserializer);
+        let mut var_align = <crate::lettering::LetterTextAlign>::sse_decode(deserializer);
+        let mut var_outline = <Option<crate::lettering::LetterRgb>>::sse_decode(deserializer);
+        let mut var_outlineWidth = <f64>::sse_decode(deserializer);
+        let mut var_autoFit = <bool>::sse_decode(deserializer);
+        return crate::lettering::LetterStyleDto {
+            content: var_content,
+            font_family: var_fontFamily,
+            font_size: var_fontSize,
+            color: var_color,
+            bold: var_bold,
+            all_caps: var_allCaps,
+            small_caps: var_smallCaps,
+            align: var_align,
+            outline: var_outline,
+            outline_width: var_outlineWidth,
+            auto_fit: var_autoFit,
+        };
+    }
+}
+
+impl SseDecode for crate::lettering::LetterTailDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_anchor = <crate::lettering::LetterPt>::sse_decode(deserializer);
+        let mut var_style = <crate::lettering::LetterTailStyle>::sse_decode(deserializer);
+        let mut var_curvature = <f64>::sse_decode(deserializer);
+        let mut var_width = <f64>::sse_decode(deserializer);
+        return crate::lettering::LetterTailDto {
+            anchor: var_anchor,
+            style: var_style,
+            curvature: var_curvature,
+            width: var_width,
+        };
+    }
+}
+
+impl SseDecode for crate::lettering::LetterTailStyle {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::lettering::LetterTailStyle::Pointed,
+            1 => crate::lettering::LetterTailStyle::Rounded,
+            2 => crate::lettering::LetterTailStyle::Thought,
+            3 => crate::lettering::LetterTailStyle::Shout,
+            _ => unreachable!("Invalid variant for LetterTailStyle: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::lettering::LetterTextAlign {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::lettering::LetterTextAlign::Left,
+            1 => crate::lettering::LetterTextAlign::Center,
+            2 => crate::lettering::LetterTextAlign::Right,
+            _ => unreachable!("Invalid variant for LetterTextAlign: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::lettering::LetterTextDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_id = <String>::sse_decode(deserializer);
+        let mut var_x = <f64>::sse_decode(deserializer);
+        let mut var_y = <f64>::sse_decode(deserializer);
+        let mut var_w = <f64>::sse_decode(deserializer);
+        let mut var_h = <f64>::sse_decode(deserializer);
+        let mut var_rotation = <f64>::sse_decode(deserializer);
+        let mut var_text = <crate::lettering::LetterStyleDto>::sse_decode(deserializer);
+        let mut var_containInCell = <bool>::sse_decode(deserializer);
+        let mut var_parent = <Option<String>>::sse_decode(deserializer);
+        return crate::lettering::LetterTextDto {
+            id: var_id,
+            x: var_x,
+            y: var_y,
+            w: var_w,
+            h: var_h,
+            rotation: var_rotation,
+            text: var_text,
+            contain_in_cell: var_containInCell,
+            parent: var_parent,
+        };
+    }
+}
+
 impl SseDecode for Vec<String> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -4083,6 +5189,56 @@ impl SseDecode for Vec<crate::stroke::DirtyTile> {
         let mut ans_ = Vec::with_capacity(len_ as usize);
         for idx_ in 0..len_ {
             ans_.push(<crate::stroke::DirtyTile>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::lettering::LetterFontDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::lettering::LetterFontDto>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::lettering::LetterPresetDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::lettering::LetterPresetDto>::sse_decode(
+                deserializer,
+            ));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::lettering::LetterPt> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::lettering::LetterPt>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<Vec<crate::lettering::LetterPt>> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<Vec<crate::lettering::LetterPt>>::sse_decode(deserializer));
         }
         return ans_;
     }
@@ -4318,6 +5474,52 @@ impl SseDecode for Option<i32> {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<i32>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::lettering::LetterBalloonDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::lettering::LetterBalloonDto>::sse_decode(
+                deserializer,
+            ));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::lettering::LetterRgb> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::lettering::LetterRgb>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::lettering::LetterTailDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::lettering::LetterTailDto>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::lettering::LetterTextDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::lettering::LetterTextDto>::sse_decode(deserializer));
         } else {
             return None;
         }
@@ -4842,85 +6044,149 @@ fn pde_ffi_dispatcher_primary_impl(
         32 => wire__crate__lab_reset_impl(port, ptr, rust_vec_len, data_len),
         33 => wire__crate__lab_stats_default_impl(port, ptr, rust_vec_len, data_len),
         34 => wire__crate__lab_tick_impl(port, ptr, rust_vec_len, data_len),
-        35 => wire__crate__library__library_add_cell_impl(port, ptr, rust_vec_len, data_len),
-        36 => wire__crate__library__library_add_page_impl(port, ptr, rust_vec_len, data_len),
-        37 => wire__crate__library__library_cells_impl(port, ptr, rust_vec_len, data_len),
-        38 => {
-            wire__crate__library__library_configure_storage_impl(port, ptr, rust_vec_len, data_len)
+        35 => wire__crate__lettering__letter_pt_default_impl(port, ptr, rust_vec_len, data_len),
+        36 => wire__crate__lettering__letter_rgb_default_impl(port, ptr, rust_vec_len, data_len),
+        37 => {
+            wire__crate__lettering__lettering_apply_preset_impl(port, ptr, rust_vec_len, data_len)
         }
-        39 => wire__crate__library__library_configured_impl(port, ptr, rust_vec_len, data_len),
-        40 => wire__crate__library__library_copy_pages_impl(port, ptr, rust_vec_len, data_len),
-        41 => wire__crate__library__library_create_book_impl(port, ptr, rust_vec_len, data_len),
-        42 => wire__crate__library__library_default_root_impl(port, ptr, rust_vec_len, data_len),
-        43 => wire__crate__library__library_delete_book_impl(port, ptr, rust_vec_len, data_len),
-        44 => wire__crate__library__library_delete_cell_impl(port, ptr, rust_vec_len, data_len),
-        45 => wire__crate__library__library_delete_page_impl(port, ptr, rust_vec_len, data_len),
-        46 => wire__crate__library__library_list_impl(port, ptr, rust_vec_len, data_len),
-        47 => wire__crate__library__library_pages_impl(port, ptr, rust_vec_len, data_len),
-        48 => wire__crate__library__library_rename_book_impl(port, ptr, rust_vec_len, data_len),
-        49 => wire__crate__library__library_root_impl(port, ptr, rust_vec_len, data_len),
-        50 => wire__crate__selection__page_close_impl(port, ptr, rust_vec_len, data_len),
-        51 => wire__crate__selection__page_open_impl(port, ptr, rust_vec_len, data_len),
-        52 => wire__crate__selection__page_pixel_impl(port, ptr, rust_vec_len, data_len),
-        53 => wire__crate__library__page_set_setup_impl(port, ptr, rust_vec_len, data_len),
-        54 => wire__crate__library__page_setup_impl(port, ptr, rust_vec_len, data_len),
-        55 => wire__crate__selection__page_stamp_impl(port, ptr, rust_vec_len, data_len),
-        56 => wire__crate__point_default_impl(port, ptr, rust_vec_len, data_len),
-        57 => wire__crate__providers__providers_active_impl(port, ptr, rust_vec_len, data_len),
-        58 => wire__crate__providers__providers_configure_impl(port, ptr, rust_vec_len, data_len),
-        59 => wire__crate__providers__providers_delete_impl(port, ptr, rust_vec_len, data_len),
-        60 => wire__crate__providers__providers_list_impl(port, ptr, rust_vec_len, data_len),
-        61 => wire__crate__providers__providers_set_active_impl(port, ptr, rust_vec_len, data_len),
-        62 => wire__crate__providers__providers_set_sync_target_impl(
+        38 => wire__crate__lettering__lettering_balloon_from_json_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        63 => wire__crate__providers__providers_sync_impl(port, ptr, rust_vec_len, data_len),
-        64 => wire__crate__providers__providers_sync_target_impl(port, ptr, rust_vec_len, data_len),
-        65 => wire__crate__providers__providers_test_impl(port, ptr, rust_vec_len, data_len),
-        66 => {
+        39 => wire__crate__lettering__lettering_balloon_polygon_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        40 => wire__crate__lettering__lettering_balloon_round_trip_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        41 => {
+            wire__crate__lettering__lettering_balloon_to_dto_impl(port, ptr, rust_vec_len, data_len)
+        }
+        42 => {
+            wire__crate__lettering__lettering_fit_font_size_impl(port, ptr, rust_vec_len, data_len)
+        }
+        43 => wire__crate__lettering__lettering_fonts_impl(port, ptr, rust_vec_len, data_len),
+        44 => wire__crate__lettering__lettering_hit_test_impl(port, ptr, rust_vec_len, data_len),
+        45 => wire__crate__lettering__lettering_measure_impl(port, ptr, rust_vec_len, data_len),
+        46 => wire__crate__lettering__lettering_object_from_json_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        47 => wire__crate__lettering__lettering_object_json_impl(port, ptr, rust_vec_len, data_len),
+        48 => wire__crate__lettering__lettering_presets_impl(port, ptr, rust_vec_len, data_len),
+        49 => {
+            wire__crate__lettering__lettering_tail_polylines_impl(port, ptr, rust_vec_len, data_len)
+        }
+        50 => {
+            wire__crate__lettering__lettering_text_from_json_impl(port, ptr, rust_vec_len, data_len)
+        }
+        51 => wire__crate__lettering__lettering_text_json_impl(port, ptr, rust_vec_len, data_len),
+        52 => wire__crate__lettering__lettering_text_round_trip_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        53 => wire__crate__lettering__lettering_text_to_dto_impl(port, ptr, rust_vec_len, data_len),
+        54 => wire__crate__lettering__lettering_wrap_impl(port, ptr, rust_vec_len, data_len),
+        55 => wire__crate__library__library_add_cell_impl(port, ptr, rust_vec_len, data_len),
+        56 => wire__crate__library__library_add_page_impl(port, ptr, rust_vec_len, data_len),
+        57 => wire__crate__library__library_cells_impl(port, ptr, rust_vec_len, data_len),
+        58 => {
+            wire__crate__library__library_configure_storage_impl(port, ptr, rust_vec_len, data_len)
+        }
+        59 => wire__crate__library__library_configured_impl(port, ptr, rust_vec_len, data_len),
+        60 => wire__crate__library__library_copy_pages_impl(port, ptr, rust_vec_len, data_len),
+        61 => wire__crate__library__library_create_book_impl(port, ptr, rust_vec_len, data_len),
+        62 => wire__crate__library__library_default_root_impl(port, ptr, rust_vec_len, data_len),
+        63 => wire__crate__library__library_delete_book_impl(port, ptr, rust_vec_len, data_len),
+        64 => wire__crate__library__library_delete_cell_impl(port, ptr, rust_vec_len, data_len),
+        65 => wire__crate__library__library_delete_page_impl(port, ptr, rust_vec_len, data_len),
+        66 => wire__crate__library__library_list_impl(port, ptr, rust_vec_len, data_len),
+        67 => wire__crate__library__library_objects_impl(port, ptr, rust_vec_len, data_len),
+        68 => wire__crate__library__library_pages_impl(port, ptr, rust_vec_len, data_len),
+        69 => wire__crate__library__library_rename_book_impl(port, ptr, rust_vec_len, data_len),
+        70 => wire__crate__library__library_root_impl(port, ptr, rust_vec_len, data_len),
+        71 => wire__crate__library__page_add_object_impl(port, ptr, rust_vec_len, data_len),
+        72 => wire__crate__selection__page_close_impl(port, ptr, rust_vec_len, data_len),
+        73 => wire__crate__library__page_delete_object_impl(port, ptr, rust_vec_len, data_len),
+        74 => wire__crate__library__page_move_object_impl(port, ptr, rust_vec_len, data_len),
+        75 => wire__crate__selection__page_open_impl(port, ptr, rust_vec_len, data_len),
+        76 => wire__crate__selection__page_pixel_impl(port, ptr, rust_vec_len, data_len),
+        77 => wire__crate__library__page_set_setup_impl(port, ptr, rust_vec_len, data_len),
+        78 => wire__crate__library__page_setup_impl(port, ptr, rust_vec_len, data_len),
+        79 => wire__crate__selection__page_stamp_impl(port, ptr, rust_vec_len, data_len),
+        80 => wire__crate__library__page_update_object_impl(port, ptr, rust_vec_len, data_len),
+        81 => wire__crate__point_default_impl(port, ptr, rust_vec_len, data_len),
+        82 => wire__crate__providers__providers_active_impl(port, ptr, rust_vec_len, data_len),
+        83 => wire__crate__providers__providers_configure_impl(port, ptr, rust_vec_len, data_len),
+        84 => wire__crate__providers__providers_delete_impl(port, ptr, rust_vec_len, data_len),
+        85 => wire__crate__providers__providers_list_impl(port, ptr, rust_vec_len, data_len),
+        86 => wire__crate__providers__providers_set_active_impl(port, ptr, rust_vec_len, data_len),
+        87 => wire__crate__providers__providers_set_sync_target_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        88 => wire__crate__providers__providers_sync_impl(port, ptr, rust_vec_len, data_len),
+        89 => wire__crate__providers__providers_sync_target_impl(port, ptr, rust_vec_len, data_len),
+        90 => wire__crate__providers__providers_test_impl(port, ptr, rust_vec_len, data_len),
+        91 => {
             wire__crate__stroke__purge_sessions_for_surface_impl(port, ptr, rust_vec_len, data_len)
         }
-        67 => wire__crate__selection__sel_erase_impl(port, ptr, rust_vec_len, data_len),
-        68 => wire__crate__selection__sel_extract_impl(port, ptr, rust_vec_len, data_len),
-        69 => wire__crate__selection__sel_flip_impl(port, ptr, rust_vec_len, data_len),
-        70 => wire__crate__selection__sel_flood_impl(port, ptr, rust_vec_len, data_len),
-        71 => wire__crate__selection__sel_grow_impl(port, ptr, rust_vec_len, data_len),
-        72 => wire__crate__selection__sel_invert_impl(port, ptr, rust_vec_len, data_len),
-        73 => wire__crate__selection__sel_paste_impl(port, ptr, rust_vec_len, data_len),
-        74 => wire__crate__selection__sel_recolor_impl(port, ptr, rust_vec_len, data_len),
-        75 => wire__crate__selection__sel_rotate_impl(port, ptr, rust_vec_len, data_len),
-        76 => wire__crate__selection__sel_shape_impl(port, ptr, rust_vec_len, data_len),
-        77 => wire__crate__selection__sel_shrink_impl(port, ptr, rust_vec_len, data_len),
-        78 => wire__crate__selection__sel_stretch_impl(port, ptr, rust_vec_len, data_len),
-        79 => {
+        92 => wire__crate__selection__sel_erase_impl(port, ptr, rust_vec_len, data_len),
+        93 => wire__crate__selection__sel_extract_impl(port, ptr, rust_vec_len, data_len),
+        94 => wire__crate__selection__sel_flip_impl(port, ptr, rust_vec_len, data_len),
+        95 => wire__crate__selection__sel_flood_impl(port, ptr, rust_vec_len, data_len),
+        96 => wire__crate__selection__sel_grow_impl(port, ptr, rust_vec_len, data_len),
+        97 => wire__crate__selection__sel_invert_impl(port, ptr, rust_vec_len, data_len),
+        98 => wire__crate__selection__sel_paste_impl(port, ptr, rust_vec_len, data_len),
+        99 => wire__crate__selection__sel_recolor_impl(port, ptr, rust_vec_len, data_len),
+        100 => wire__crate__selection__sel_rotate_impl(port, ptr, rust_vec_len, data_len),
+        101 => wire__crate__selection__sel_shape_impl(port, ptr, rust_vec_len, data_len),
+        102 => wire__crate__selection__sel_shrink_impl(port, ptr, rust_vec_len, data_len),
+        103 => wire__crate__selection__sel_stretch_impl(port, ptr, rust_vec_len, data_len),
+        104 => {
             wire__crate__stroke__session_count_for_surface_impl(port, ptr, rust_vec_len, data_len)
         }
-        80 => wire__crate__smooth_points_impl(port, ptr, rust_vec_len, data_len),
-        81 => wire__crate__stamps__stamps_clear_surface_impl(port, ptr, rust_vec_len, data_len),
-        82 => wire__crate__stamps__stamps_delete_impl(port, ptr, rust_vec_len, data_len),
-        83 => wire__crate__stamps__stamps_list_impl(port, ptr, rust_vec_len, data_len),
-        84 => wire__crate__stamps__stamps_load_rgba_surface_impl(port, ptr, rust_vec_len, data_len),
-        85 => wire__crate__stamps__stamps_load_surface_impl(port, ptr, rust_vec_len, data_len),
-        86 => wire__crate__stamps__stamps_save_impl(port, ptr, rust_vec_len, data_len),
-        87 => wire__crate__stamps__stamps_save_surface_impl(port, ptr, rust_vec_len, data_len),
-        88 => wire__crate__stroke__stroke_close_impl(port, ptr, rust_vec_len, data_len),
-        89 => wire__crate__stroke__stroke_open_impl(port, ptr, rust_vec_len, data_len),
-        90 => wire__crate__stroke__stroke_push_impl(port, ptr, rust_vec_len, data_len),
-        91 => wire__crate__stroke__stroke_set_stamp_mask_impl(port, ptr, rust_vec_len, data_len),
-        92 => wire__crate__stroke__stroke_set_stamp_mask_ex_impl(port, ptr, rust_vec_len, data_len),
-        93 => wire__crate__stroke__stroke_tile_impl(port, ptr, rust_vec_len, data_len),
-        94 => wire__crate__stroke__stroke_tile_png_impl(port, ptr, rust_vec_len, data_len),
-        95 => wire__crate__surface__surface_close_impl(port, ptr, rust_vec_len, data_len),
-        96 => wire__crate__stroke__surface_flood_fill_impl(port, ptr, rust_vec_len, data_len),
-        97 => wire__crate__stroke__surface_history_impl(port, ptr, rust_vec_len, data_len),
-        98 => wire__crate__surface__surface_open_impl(port, ptr, rust_vec_len, data_len),
-        99 => wire__crate__stroke__surface_redo_impl(port, ptr, rust_vec_len, data_len),
-        100 => wire__crate__surface__surface_tiles_impl(port, ptr, rust_vec_len, data_len),
-        101 => wire__crate__stroke__surface_undo_impl(port, ptr, rust_vec_len, data_len),
-        102 => wire__crate__stroke__tools_list_impl(port, ptr, rust_vec_len, data_len),
+        105 => wire__crate__smooth_points_impl(port, ptr, rust_vec_len, data_len),
+        106 => wire__crate__stamps__stamps_clear_surface_impl(port, ptr, rust_vec_len, data_len),
+        107 => wire__crate__stamps__stamps_delete_impl(port, ptr, rust_vec_len, data_len),
+        108 => wire__crate__stamps__stamps_list_impl(port, ptr, rust_vec_len, data_len),
+        109 => {
+            wire__crate__stamps__stamps_load_rgba_surface_impl(port, ptr, rust_vec_len, data_len)
+        }
+        110 => wire__crate__stamps__stamps_load_surface_impl(port, ptr, rust_vec_len, data_len),
+        111 => wire__crate__stamps__stamps_save_impl(port, ptr, rust_vec_len, data_len),
+        112 => wire__crate__stamps__stamps_save_surface_impl(port, ptr, rust_vec_len, data_len),
+        113 => wire__crate__stroke__stroke_close_impl(port, ptr, rust_vec_len, data_len),
+        114 => wire__crate__stroke__stroke_open_impl(port, ptr, rust_vec_len, data_len),
+        115 => wire__crate__stroke__stroke_push_impl(port, ptr, rust_vec_len, data_len),
+        116 => wire__crate__stroke__stroke_set_stamp_mask_impl(port, ptr, rust_vec_len, data_len),
+        117 => {
+            wire__crate__stroke__stroke_set_stamp_mask_ex_impl(port, ptr, rust_vec_len, data_len)
+        }
+        118 => wire__crate__stroke__stroke_tile_impl(port, ptr, rust_vec_len, data_len),
+        119 => wire__crate__stroke__stroke_tile_png_impl(port, ptr, rust_vec_len, data_len),
+        120 => wire__crate__surface__surface_close_impl(port, ptr, rust_vec_len, data_len),
+        121 => wire__crate__stroke__surface_flood_fill_impl(port, ptr, rust_vec_len, data_len),
+        122 => wire__crate__stroke__surface_history_impl(port, ptr, rust_vec_len, data_len),
+        123 => wire__crate__surface__surface_open_impl(port, ptr, rust_vec_len, data_len),
+        124 => wire__crate__stroke__surface_redo_impl(port, ptr, rust_vec_len, data_len),
+        125 => wire__crate__surface__surface_tiles_impl(port, ptr, rust_vec_len, data_len),
+        126 => wire__crate__stroke__surface_undo_impl(port, ptr, rust_vec_len, data_len),
+        127 => wire__crate__stroke__tools_list_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -5253,6 +6519,285 @@ impl flutter_rust_bridge::IntoDart for crate::LabStats {
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::LabStats {}
 impl flutter_rust_bridge::IntoIntoDart<crate::LabStats> for crate::LabStats {
     fn into_into_dart(self) -> crate::LabStats {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::lettering::LetterBalloonDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.id.into_into_dart().into_dart(),
+            self.shape.into_into_dart().into_dart(),
+            self.x.into_into_dart().into_dart(),
+            self.y.into_into_dart().into_dart(),
+            self.w.into_into_dart().into_dart(),
+            self.h.into_into_dart().into_dart(),
+            self.rotation.into_into_dart().into_dart(),
+            self.fill_mode.into_into_dart().into_dart(),
+            self.fill_color.into_into_dart().into_dart(),
+            self.border_color.into_into_dart().into_dart(),
+            self.border_width.into_into_dart().into_dart(),
+            self.tail.into_into_dart().into_dart(),
+            self.text.into_into_dart().into_dart(),
+            self.contain_in_cell.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::lettering::LetterBalloonDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::lettering::LetterBalloonDto>
+    for crate::lettering::LetterBalloonDto
+{
+    fn into_into_dart(self) -> crate::lettering::LetterBalloonDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::lettering::LetterBalloonShape {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Ellipse => 0.into_dart(),
+            Self::Rect => 1.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::lettering::LetterBalloonShape
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::lettering::LetterBalloonShape>
+    for crate::lettering::LetterBalloonShape
+{
+    fn into_into_dart(self) -> crate::lettering::LetterBalloonShape {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::lettering::LetterFillMode {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Opaque => 0.into_dart(),
+            Self::Transparent => 1.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::lettering::LetterFillMode
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::lettering::LetterFillMode>
+    for crate::lettering::LetterFillMode
+{
+    fn into_into_dart(self) -> crate::lettering::LetterFillMode {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::lettering::LetterFontDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.family.into_into_dart().into_dart(),
+            self.style.into_into_dart().into_dart(),
+            self.bundled.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::lettering::LetterFontDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::lettering::LetterFontDto>
+    for crate::lettering::LetterFontDto
+{
+    fn into_into_dart(self) -> crate::lettering::LetterFontDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::lettering::LetterPresetDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.id.into_into_dart().into_dart(),
+            self.name.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::lettering::LetterPresetDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::lettering::LetterPresetDto>
+    for crate::lettering::LetterPresetDto
+{
+    fn into_into_dart(self) -> crate::lettering::LetterPresetDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::lettering::LetterPt {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.x.into_into_dart().into_dart(),
+            self.y.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::lettering::LetterPt {}
+impl flutter_rust_bridge::IntoIntoDart<crate::lettering::LetterPt> for crate::lettering::LetterPt {
+    fn into_into_dart(self) -> crate::lettering::LetterPt {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::lettering::LetterRgb {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.r.into_into_dart().into_dart(),
+            self.g.into_into_dart().into_dart(),
+            self.b.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::lettering::LetterRgb {}
+impl flutter_rust_bridge::IntoIntoDart<crate::lettering::LetterRgb>
+    for crate::lettering::LetterRgb
+{
+    fn into_into_dart(self) -> crate::lettering::LetterRgb {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::lettering::LetterStyleDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.content.into_into_dart().into_dart(),
+            self.font_family.into_into_dart().into_dart(),
+            self.font_size.into_into_dart().into_dart(),
+            self.color.into_into_dart().into_dart(),
+            self.bold.into_into_dart().into_dart(),
+            self.all_caps.into_into_dart().into_dart(),
+            self.small_caps.into_into_dart().into_dart(),
+            self.align.into_into_dart().into_dart(),
+            self.outline.into_into_dart().into_dart(),
+            self.outline_width.into_into_dart().into_dart(),
+            self.auto_fit.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::lettering::LetterStyleDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::lettering::LetterStyleDto>
+    for crate::lettering::LetterStyleDto
+{
+    fn into_into_dart(self) -> crate::lettering::LetterStyleDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::lettering::LetterTailDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.anchor.into_into_dart().into_dart(),
+            self.style.into_into_dart().into_dart(),
+            self.curvature.into_into_dart().into_dart(),
+            self.width.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::lettering::LetterTailDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::lettering::LetterTailDto>
+    for crate::lettering::LetterTailDto
+{
+    fn into_into_dart(self) -> crate::lettering::LetterTailDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::lettering::LetterTailStyle {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Pointed => 0.into_dart(),
+            Self::Rounded => 1.into_dart(),
+            Self::Thought => 2.into_dart(),
+            Self::Shout => 3.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::lettering::LetterTailStyle
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::lettering::LetterTailStyle>
+    for crate::lettering::LetterTailStyle
+{
+    fn into_into_dart(self) -> crate::lettering::LetterTailStyle {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::lettering::LetterTextAlign {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Left => 0.into_dart(),
+            Self::Center => 1.into_dart(),
+            Self::Right => 2.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::lettering::LetterTextAlign
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::lettering::LetterTextAlign>
+    for crate::lettering::LetterTextAlign
+{
+    fn into_into_dart(self) -> crate::lettering::LetterTextAlign {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::lettering::LetterTextDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.id.into_into_dart().into_dart(),
+            self.x.into_into_dart().into_dart(),
+            self.y.into_into_dart().into_dart(),
+            self.w.into_into_dart().into_dart(),
+            self.h.into_into_dart().into_dart(),
+            self.rotation.into_into_dart().into_dart(),
+            self.text.into_into_dart().into_dart(),
+            self.contain_in_cell.into_into_dart().into_dart(),
+            self.parent.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::lettering::LetterTextDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::lettering::LetterTextDto>
+    for crate::lettering::LetterTextDto
+{
+    fn into_into_dart(self) -> crate::lettering::LetterTextDto {
         self
     }
 }
@@ -5877,6 +7422,169 @@ impl SseEncode for crate::LabStats {
     }
 }
 
+impl SseEncode for crate::lettering::LetterBalloonDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.id, serializer);
+        <crate::lettering::LetterBalloonShape>::sse_encode(self.shape, serializer);
+        <f64>::sse_encode(self.x, serializer);
+        <f64>::sse_encode(self.y, serializer);
+        <f64>::sse_encode(self.w, serializer);
+        <f64>::sse_encode(self.h, serializer);
+        <f64>::sse_encode(self.rotation, serializer);
+        <crate::lettering::LetterFillMode>::sse_encode(self.fill_mode, serializer);
+        <crate::lettering::LetterRgb>::sse_encode(self.fill_color, serializer);
+        <crate::lettering::LetterRgb>::sse_encode(self.border_color, serializer);
+        <f64>::sse_encode(self.border_width, serializer);
+        <Option<crate::lettering::LetterTailDto>>::sse_encode(self.tail, serializer);
+        <crate::lettering::LetterStyleDto>::sse_encode(self.text, serializer);
+        <bool>::sse_encode(self.contain_in_cell, serializer);
+    }
+}
+
+impl SseEncode for crate::lettering::LetterBalloonShape {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::lettering::LetterBalloonShape::Ellipse => 0,
+                crate::lettering::LetterBalloonShape::Rect => 1,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
+impl SseEncode for crate::lettering::LetterFillMode {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::lettering::LetterFillMode::Opaque => 0,
+                crate::lettering::LetterFillMode::Transparent => 1,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
+impl SseEncode for crate::lettering::LetterFontDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.family, serializer);
+        <String>::sse_encode(self.style, serializer);
+        <bool>::sse_encode(self.bundled, serializer);
+    }
+}
+
+impl SseEncode for crate::lettering::LetterPresetDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.id, serializer);
+        <String>::sse_encode(self.name, serializer);
+    }
+}
+
+impl SseEncode for crate::lettering::LetterPt {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <f64>::sse_encode(self.x, serializer);
+        <f64>::sse_encode(self.y, serializer);
+    }
+}
+
+impl SseEncode for crate::lettering::LetterRgb {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <u8>::sse_encode(self.r, serializer);
+        <u8>::sse_encode(self.g, serializer);
+        <u8>::sse_encode(self.b, serializer);
+    }
+}
+
+impl SseEncode for crate::lettering::LetterStyleDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.content, serializer);
+        <String>::sse_encode(self.font_family, serializer);
+        <f64>::sse_encode(self.font_size, serializer);
+        <crate::lettering::LetterRgb>::sse_encode(self.color, serializer);
+        <bool>::sse_encode(self.bold, serializer);
+        <bool>::sse_encode(self.all_caps, serializer);
+        <bool>::sse_encode(self.small_caps, serializer);
+        <crate::lettering::LetterTextAlign>::sse_encode(self.align, serializer);
+        <Option<crate::lettering::LetterRgb>>::sse_encode(self.outline, serializer);
+        <f64>::sse_encode(self.outline_width, serializer);
+        <bool>::sse_encode(self.auto_fit, serializer);
+    }
+}
+
+impl SseEncode for crate::lettering::LetterTailDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <crate::lettering::LetterPt>::sse_encode(self.anchor, serializer);
+        <crate::lettering::LetterTailStyle>::sse_encode(self.style, serializer);
+        <f64>::sse_encode(self.curvature, serializer);
+        <f64>::sse_encode(self.width, serializer);
+    }
+}
+
+impl SseEncode for crate::lettering::LetterTailStyle {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::lettering::LetterTailStyle::Pointed => 0,
+                crate::lettering::LetterTailStyle::Rounded => 1,
+                crate::lettering::LetterTailStyle::Thought => 2,
+                crate::lettering::LetterTailStyle::Shout => 3,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
+impl SseEncode for crate::lettering::LetterTextAlign {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::lettering::LetterTextAlign::Left => 0,
+                crate::lettering::LetterTextAlign::Center => 1,
+                crate::lettering::LetterTextAlign::Right => 2,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
+impl SseEncode for crate::lettering::LetterTextDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.id, serializer);
+        <f64>::sse_encode(self.x, serializer);
+        <f64>::sse_encode(self.y, serializer);
+        <f64>::sse_encode(self.w, serializer);
+        <f64>::sse_encode(self.h, serializer);
+        <f64>::sse_encode(self.rotation, serializer);
+        <crate::lettering::LetterStyleDto>::sse_encode(self.text, serializer);
+        <bool>::sse_encode(self.contain_in_cell, serializer);
+        <Option<String>>::sse_encode(self.parent, serializer);
+    }
+}
+
 impl SseEncode for Vec<String> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -5923,6 +7631,46 @@ impl SseEncode for Vec<crate::stroke::DirtyTile> {
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::stroke::DirtyTile>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::lettering::LetterFontDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::lettering::LetterFontDto>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::lettering::LetterPresetDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::lettering::LetterPresetDto>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::lettering::LetterPt> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::lettering::LetterPt>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<Vec<crate::lettering::LetterPt>> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <Vec<crate::lettering::LetterPt>>::sse_encode(item, serializer);
         }
     }
 }
@@ -6123,6 +7871,46 @@ impl SseEncode for Option<i32> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <i32>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::lettering::LetterBalloonDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::lettering::LetterBalloonDto>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::lettering::LetterRgb> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::lettering::LetterRgb>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::lettering::LetterTailDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::lettering::LetterTailDto>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::lettering::LetterTextDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::lettering::LetterTextDto>::sse_encode(value, serializer);
         }
     }
 }
