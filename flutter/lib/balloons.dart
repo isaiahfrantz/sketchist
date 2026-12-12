@@ -38,6 +38,7 @@ class BalloonSpec {
     this.fillHex = '#FFFFFF',
     this.borderHex = '#101014',
     this.borderWidth = 4.0,
+    this.tailWidth = 44.0,
   });
 
   final String id;
@@ -49,6 +50,9 @@ class BalloonSpec {
   /// Tail anchor (page space): the tapered tip for speech, the thinker end
   /// of the bubble trail for thought. Draggable.
   final double tailX, tailY;
+
+  /// Base width of the tapered tail where it meets the balloon body (px).
+  final double tailWidth;
 
   final String fillHex;
   final String borderHex;
@@ -104,6 +108,7 @@ class BalloonSpec {
         fillHex: m['fill'] is String ? m['fill'] as String : '#FFFFFF',
         borderHex: m['border'] is String ? m['border'] as String : '#101014',
         borderWidth: (m['borderWidth'] as num?)?.toDouble() ?? 4.0,
+        tailWidth: (m['tailWidth'] as num?)?.toDouble() ?? 44.0,
       );
     } catch (_) {
       return null;
@@ -124,6 +129,7 @@ class BalloonSpec {
         'fill': fillHex,
         'border': borderHex,
         'borderWidth': borderWidth,
+        'tailWidth': tailWidth,
       };
 
   String toJson() => jsonEncode(toJsonMap());
@@ -135,6 +141,7 @@ class BalloonSpec {
     double? h,
     double? tailX,
     double? tailY,
+    double? tailWidth,
     BalloonType? type,
   }) =>
       BalloonSpec(
@@ -146,6 +153,7 @@ class BalloonSpec {
         h: h ?? this.h,
         tailX: tailX ?? this.tailX,
         tailY: tailY ?? this.tailY,
+        tailWidth: tailWidth ?? this.tailWidth,
         fillHex: fillHex,
         borderHex: borderHex,
         borderWidth: borderWidth,
@@ -162,6 +170,43 @@ bool balloonBodyHit(Offset pagePt, BalloonSpec b) {
   final dx = (pagePt.dx - (b.x + b.w / 2)) / (b.w / 2);
   final dy = (pagePt.dy - (b.y + b.h / 2)) / (b.h / 2);
   return dx * dx + dy * dy <= 1.0;
+}
+
+/// The four corner resize handles of a balloon (page space), TL, TR, BR, BL.
+List<Offset> balloonCornerHandles(BalloonSpec b) => <Offset>[
+      Offset(b.x, b.y),
+      Offset(b.x + b.w, b.y),
+      Offset(b.x + b.w, b.y + b.h),
+      Offset(b.x, b.y + b.h),
+    ];
+
+/// Which corner (0-3) is under `pagePt`, or null. `radius` is page space.
+int? balloonCornerHit(Offset pagePt, BalloonSpec b, double radius) {
+  final handles = balloonCornerHandles(b);
+  for (var i = 0; i < handles.length; i++) {
+    if ((pagePt - handles[i]).distance <= radius) return i;
+  }
+  return null;
+}
+
+/// Resize [b] so corner [corner] follows [newCorner] while the opposite
+/// corner stays pinned at [fixed] (min 8x8). Pure; unit-tested.
+BalloonSpec balloonResize(
+  BalloonSpec b,
+  int corner,
+  Offset fixed,
+  Offset newCorner,
+) {
+  final left = math.min(fixed.dx, newCorner.dx);
+  final top = math.min(fixed.dy, newCorner.dy);
+  final w = (fixed.dx - newCorner.dx).abs();
+  final h = (fixed.dy - newCorner.dy).abs();
+  return b.copyWith(
+    x: left,
+    y: top,
+    w: math.max(w, 8),
+    h: math.max(h, 8),
+  );
 }
 
 /// Parses `#RRGGBB` (falls back to [fallback] on anything else).
@@ -228,6 +273,27 @@ class BalloonsPainter extends CustomPainter {
     if (showHandles || b.id == selectedId) {
       _paintHandle(canvas, b);
     }
+    if (b.id == selectedId) {
+      _paintResizeHandles(canvas, b);
+    }
+  }
+
+  /// Corner resize squares for the selected balloon (cell-gizmo look).
+  void _paintResizeHandles(Canvas canvas, BalloonSpec b) {
+    final s = vp.scale <= 0 ? 1.0 : vp.scale;
+    final hs = 5 / s;
+    final fill = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.fill;
+    final stroke = Paint()
+      ..color = const Color(0xFF1E88E5)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2 / s;
+    for (final pt in balloonCornerHandles(b)) {
+      final r = Rect.fromCenter(center: pt, width: hs * 2, height: hs * 2);
+      canvas.drawRect(r, fill);
+      canvas.drawRect(r, stroke);
+    }
   }
 
   /// Ellipse body + tapered tail pointing at the anchor (tail drawn behind
@@ -239,8 +305,10 @@ class BalloonsPainter extends CustomPainter {
     final ry = b.h / 2;
     final anchor = b.tailAnchor;
     final theta = math.atan2(anchor.dy - c.dy, anchor.dx - c.dx);
-    // Tail base half-angle; gives a tapered point at the anchor.
-    const delta = 0.32;
+    // Tail base half-width in px -> angular half-spread on the ellipse, so
+    // the base width is tunable while the tip stays a point at the anchor.
+    final halfBase = (b.tailWidth / 2).clamp(4.0, 240.0);
+    final delta = halfBase / math.max(24.0, (rx + ry) / 2);
     Offset edge(double a) =>
         Offset(c.dx + rx * math.cos(a), c.dy + ry * math.sin(a));
     final e1 = edge(theta - delta);

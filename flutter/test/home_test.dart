@@ -3934,4 +3934,41 @@ void main() {
     await tester.pumpAndSettle();
     expect(lettering.added, hasLength(2));
   });
+
+  testWidgets('balloon bar tail-width stepper persists', (tester) async {
+    final lettering = FakeLetteringBackend();
+    final lib = FakeLibraryBackend(isConfigured: true);
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          lettering: lettering,
+          selectionBackend: FakeSelectionBackend(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Create a speech bubble: letter mode + selected -> the balloon bar shows.
+    await tester.tap(find.byKey(const Key('balloon-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Speech bubble'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('balloon-bar')), findsOneWidget,
+        reason: 'selected balloon shows its settings bar');
+
+    await tester.tap(find.byKey(const Key('balloon-tailwidth-inc')));
+    await tester.pumpAndSettle();
+    expect(lettering.updated, hasLength(1),
+        reason: 'tail-width change persists');
+    expect(lettering.updated.single, contains('"tailWidth":46'));
+  });
 }

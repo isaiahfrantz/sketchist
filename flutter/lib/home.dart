@@ -788,6 +788,8 @@ class PageEditorState extends State<PageEditor> {
   String? _selectedBalloonId;
   String? _dragBalloonId;
   bool _dragBalloonTail = false;
+  int? _dragBalloonCorner;
+  Offset _balloonResizeFixed = Offset.zero;
   Offset _balloonDragGrab = Offset.zero;
   String? _sidebarHoveredCellId;
   bool _vertexEdit = false;
@@ -2634,6 +2636,86 @@ class PageEditorState extends State<PageEditor> {
     }
   }
 
+  /// Brings a balloon to the front of the top-object z-order (last clicked =
+  /// on top) and persists the reorder through the lettering backend.
+  Future<void> _bringBalloonToFront(String id) async {
+    final i = _balloons.indexWhere((b) => b.id == id);
+    if (i < 0 || i == _balloons.length - 1) return;
+    final b = _balloons[i];
+    setState(() {
+      final next = [..._balloons]..removeAt(i);
+      _balloons = [...next, b];
+    });
+    final pid = _pageId;
+    if (pid == null) return;
+    try {
+      await widget.lettering.moveObject(
+          widget.book.id, pid, id, _balloons.length - 1);
+    } catch (_) {}
+  }
+
+  /// Sets the selected balloon's tail base width (clamped) and persists it.
+  Future<void> _setBalloonTailWidth(double v) async {
+    final id = _selectedBalloonId;
+    if (id == null) return;
+    final i = _balloons.indexWhere((b) => b.id == id);
+    if (i < 0) return;
+    final next = v.clamp(8.0, 240.0);
+    setState(() => _balloons[i] = _balloons[i].copyWith(tailWidth: next));
+    final pid = _pageId;
+    if (pid == null) return;
+    try {
+      await widget.lettering.updateObject(
+          widget.book.id, pid, _balloons[i].toJson());
+    } catch (_) {}
+  }
+
+  /// Floating bottom bar for the selected balloon: tunable tail base width.
+  Widget _balloonBar(BuildContext context) {
+    final sel =
+        _balloons.where((b) => b.id == _selectedBalloonId).toList();
+    if (sel.isEmpty) return const SizedBox.shrink();
+    final b = sel.first;
+    final cs = Theme.of(context).colorScheme;
+    return Positioned(
+      left: 0,
+      right: 0,
+      bottom: 8,
+      child: Center(
+        child: Material(
+          key: const Key('balloon-bar'),
+          elevation: 4,
+          borderRadius: BorderRadius.circular(10),
+          color: cs.surfaceContainer,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Tooltip(
+                    message: 'Tail base width',
+                    child: _CompactStepper(
+                      leadingIcon: Icons.timeline,
+                      valueText: '${b.tailWidth.round()}px',
+                      decKey: const Key('balloon-tailwidth-dec'),
+                      incKey: const Key('balloon-tailwidth-inc'),
+                      decTooltip: 'Narrow the tail base (-2 px)',
+                      incTooltip: 'Widen the tail base (+2 px)',
+                      onDec: () => _setBalloonTailWidth(b.tailWidth - 2),
+                      onInc: () => _setBalloonTailWidth(b.tailWidth + 2),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _addCell() async {
     final pid = _pageId;
     if (pid == null) return;
@@ -3392,8 +3474,26 @@ class PageEditorState extends State<PageEditor> {
                           }
                           if (_mode == 'letter') {
                             final p = vp.screenToPage(e.localPosition);
+                            final sel = _balloons
+                                .where((b) => b.id == _selectedBalloonId)
+                                .toList();
+                            if (sel.isNotEmpty) {
+                              final corner =
+                                  balloonCornerHit(p, sel.first, 14 / vp.scale);
+                              if (corner != null) {
+                                setState(() {
+                                  _dragBalloonId = sel.first.id;
+                                  _dragBalloonCorner = corner;
+                                  _balloonResizeFixed =
+                                      balloonCornerHandles(sel.first)[
+                                          (corner + 2) % 4];
+                                });
+                                return;
+                              }
+                            }
                             final hit = _hitBalloon(p);
                             if (hit != null) {
+                              _bringBalloonToFront(hit.balloon.id);
                               setState(() {
                                 _selectedBalloonId = hit.balloon.id;
                                 _dragBalloonId = hit.balloon.id;
@@ -3496,6 +3596,22 @@ class PageEditorState extends State<PageEditor> {
                                 _dragPos = vp.screenToPage(e.localPosition));
                             return;
                           }
+                          if (_dragBalloonId != null &&
+                              _dragBalloonCorner != null) {
+                            final i = _balloons
+                                .indexWhere((b) => b.id == _dragBalloonId);
+                            if (i >= 0) {
+                              setState(() {
+                                _balloons[i] = balloonResize(
+                                  _balloons[i],
+                                  _dragBalloonCorner!,
+                                  _balloonResizeFixed,
+                                  vp.screenToPage(e.localPosition),
+                                );
+                              });
+                            }
+                            return;
+                          }
                           if (_dragBalloonId != null) {
                             setState(() => _moveBalloonDrag(
                                 vp.screenToPage(e.localPosition)));
@@ -3554,6 +3670,7 @@ class PageEditorState extends State<PageEditor> {
                           if (_dragBalloonId != null) {
                             _dragBalloonId = null;
                             _dragBalloonTail = false;
+                            _dragBalloonCorner = null;
                             _persistBalloon();
                             return;
                           }
@@ -3971,7 +4088,10 @@ class PageEditorState extends State<PageEditor> {
                         _stampContextBar(context)
                       else if ((_mode == 'draw' && _toolId != 'core.stamp') ||
                               _mode == 'fill')
-                        _toolSettingsBar(context),
+                        _toolSettingsBar(context)
+                      else if (_mode == 'letter' &&
+                          _selectedBalloonId != null)
+                        _balloonBar(context),
                       // Tool hover cursor: active tool icon with its top point
                       // aligned directly to the hovered pointer position.
                       ValueListenableBuilder<Offset?>(
