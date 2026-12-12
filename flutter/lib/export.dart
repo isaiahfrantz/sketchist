@@ -113,7 +113,8 @@ class PlatformShareBackend implements ShareBackend {
   Future<bool> openLocation(Uri uri) => openExportUri(uri);
 }
 
-/// Resolve the URI/URL to open after exporting to [dest] (`'local'`, `'webdav'`,
+/// Resolve the URI/URL to open after exporting to [dest] (`'local'`, a unique
+/// endpoint id like `'webdav-home-nas'`, or a legacy kind key like `'webdav'`,
 /// `'gdrive'`, `'icloud'`). For local exports, returns the enclosing `exports/`
 /// directory `file://` URI.
 Uri? exportDestinationUri({
@@ -129,16 +130,28 @@ Uri? exportDestinationUri({
   }
   ProviderRow? row;
   for (final r in rows) {
-    if (r.kind == dest) {
+    if (r.id == dest) {
       row = r;
       break;
     }
   }
-  switch (dest) {
+  if (row == null) {
+    for (final r in rows) {
+      if (r.kind == dest) {
+        row = r;
+        break;
+      }
+    }
+  }
+  final kind = row?.kind ?? dest;
+  switch (kind) {
     case 'webdav':
       final raw = row?.url.trim() ?? '';
       if (raw.isEmpty) return null;
-      final base = raw.replaceFirst(RegExp(r'/+$'), '');
+      final normalized = raw
+          .replaceFirst(RegExp(r'^davs://', caseSensitive: false), 'https://')
+          .replaceFirst(RegExp(r'^dav://', caseSensitive: false), 'http://');
+      final base = normalized.replaceFirst(RegExp(r'/+$'), '');
       final parsed = Uri.tryParse('$base/exports/');
       if (parsed != null &&
           (parsed.scheme == 'http' || parsed.scheme == 'https')) {

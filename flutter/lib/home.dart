@@ -374,12 +374,27 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
         title: const Text('Your books'),
         actions: [
           IconButton(
+            key: const Key('shelf-import-btn'),
+            icon: const Icon(Icons.cloud_download_outlined),
+            tooltip: 'Import from endpoint',
+            onPressed: () async {
+              await showDialog<void>(
+                context: context,
+                builder: (_) => _ImportDialog(providers: widget.providers),
+              );
+              if (mounted) _load();
+            },
+          ),
+          IconButton(
             icon: const Icon(Icons.cloud_sync_outlined),
             tooltip: 'Storage providers',
-            onPressed: () => showDialog<void>(
-              context: context,
-              builder: (_) => StorageDialog(providers: widget.providers),
-            ),
+            onPressed: () async {
+              await showDialog<void>(
+                context: context,
+                builder: (_) => StorageDialog(providers: widget.providers),
+              );
+              if (mounted) _load();
+            },
           ),
         ],
       ),
@@ -5156,9 +5171,9 @@ Future<List<CellShapeDto>> loadStockTemplateShapes(String id) async {
   }
 }
 
-/// Storage provider picker: kind dropdown, per-kind fields, save+activate and
-/// sync-now with a plain-text report. iCloud shows its capability probe state
-/// instead of fields (native-shell only, AGENTS.md rule 5).
+/// Storage endpoint manager: supports multiple uniquely-named endpoints per
+/// provider kind, per-endpoint sync/import & delete, and adding new endpoints.
+/// iCloud shows its capability probe state instead of fields (AGENTS.md rule 5).
 class StorageDialog extends StatefulWidget {
   const StorageDialog({super.key, required this.providers});
 
@@ -5172,6 +5187,8 @@ class _StorageDialogState extends State<StorageDialog> {
   List<ProviderRow> _rows = const [];
   String _active = 'local';
   String _kind = 'local';
+  String? _editingId;
+  final TextEditingController _name = TextEditingController();
   final TextEditingController _url = TextEditingController();
   final TextEditingController _user = TextEditingController();
   final TextEditingController _pass = TextEditingController();
@@ -5188,6 +5205,7 @@ class _StorageDialogState extends State<StorageDialog> {
 
   @override
   void dispose() {
+    _name.dispose();
     _url.dispose();
     _user.dispose();
     _pass.dispose();
@@ -5196,44 +5214,158 @@ class _StorageDialogState extends State<StorageDialog> {
     super.dispose();
   }
 
+  static String _kindLabel(String kind) => switch (kind) {
+        'local' => 'Local folder',
+        'webdav' => 'WebDAV',
+        'googleDrive' => 'Google Drive',
+        'iCloud' => 'iCloud Drive',
+        _ => kind,
+      };
+
+  /// Deduplicated provider-type options derived from `_rows` so the Provider
+  /// dropdown always has at most one item per provider kind.
+  List<({String kind, String label, bool available})> _kindOptions() {
+    final byKind = <String, ({String kind, String label, bool available})>{};
+    for (final r in _rows) {
+      byKind.putIfAbsent(
+        r.kind,
+        () => (
+          kind: r.kind,
+          label: _kindLabel(r.kind),
+          available: r.available,
+        ),
+      );
+    }
+    const order = ['local', 'webdav', 'googleDrive', 'iCloud'];
+    final out = <({String kind, String label, bool available})>[];
+    for (final k in order) {
+      final opt = byKind.remove(k);
+      if (opt != null) out.add(opt);
+    }
+    out.addAll(byKind.values);
+    return out;
+  }
+
+  List<ProviderRow> get _configuredEndpoints =>
+      _rows.where((r) => r.configured && r.kind != 'local').toList();
+
   Future<void> _load() async {
     final rows = await widget.providers.list();
     final active = await widget.providers.active();
     if (!mounted) return;
+    ProviderRow? activeRow;
+    for (final r in rows) {
+      if (r.id == active) {
+        activeRow = r;
+        break;
+      }
+    }
+    if (activeRow == null) {
+      for (final r in rows) {
+        if (r.kind == active) {
+          activeRow = r;
+          break;
+        }
+      }
+    }
     setState(() {
       _rows = rows;
       _active = active;
-      _kind = active;
+      _kind = activeRow?.kind ?? 'local';
+      if (activeRow != null &&
+          activeRow.configured &&
+          activeRow.kind != 'local') {
+        _editingId = activeRow.id;
+        _name.text = activeRow.name;
+        _url.text = activeRow.url;
+        _user.text = activeRow.user;
+        _folder.text = activeRow.folder;
+        _pass.clear();
+        _token.clear();
+      } else {
+        _editingId = null;
+        _name.clear();
+        _url.clear();
+        _user.clear();
+        _folder.clear();
+        _pass.clear();
+        _token.clear();
+      }
     });
   }
 
-  /// UX-R3-02: prefill the form from the saved (non-secret) config so users
-  /// never re-type url/user/folder on reopen.
-  void _prefill() {
-    ProviderRow? row;
-    for (final r in _rows) {
-      if (r.kind == _kind) row = r;
-    }
-    if (row == null) return;
-    _url.text = row.url;
-    _user.text = row.user;
-    _folder.text = row.folder;
+  void _selectEndpoint(ProviderRow row) {
+    setState(() {
+      _editingId = row.id;
+      _kind = row.kind;
+      _name.text = row.name;
+      _url.text = row.url;
+      _user.text = row.user;
+      _folder.text = row.folder;
+      _pass.clear();
+      _token.clear();
+      _report = '';
+    });
+  }
+
+  void _startNewEndpoint() {
+    final opts = _kindOptions();
+    final defaultKind = _kind != 'local'
+        ? _kind
+        : (opts.any((o) => o.kind == 'webdav') ? 'webdav' : 'local');
+    setState(() {
+      _editingId = null;
+      _kind = defaultKind;
+      _name.clear();
+      _url.clear();
+      _user.clear();
+      _pass.clear();
+      _token.clear();
+      _folder.clear();
+      _report = '';
+    });
   }
 
   Future<void> _save() async {
     // UX-R3-02: refuse to activate a provider this platform can't serve.
-    ProviderRow? row;
-    for (final r in _rows) {
-      if (r.kind == _kind) row = r;
+    final opts = _kindOptions();
+    bool available = true;
+    for (final o in opts) {
+      if (o.kind == _kind) {
+        available = o.available;
+        break;
+      }
     }
-    if (row != null && !row.available && _kind != 'local') {
+    if (!available && _kind != 'local') {
       setState(() => _report = '$_kind is unavailable on this platform');
       return;
+    }
+    final trimmedName = _name.text.trim();
+    if (_kind != 'local') {
+      if (trimmedName.isEmpty &&
+          _editingId == null &&
+          _configuredEndpoints.any((r) => r.kind == _kind)) {
+        setState(() =>
+            _report = 'Save failed: please enter a unique endpoint name.');
+        return;
+      }
+      if (trimmedName.isNotEmpty) {
+        final dup = _configuredEndpoints.any((r) =>
+            r.id != _editingId &&
+            r.name.trim().toLowerCase() == trimmedName.toLowerCase());
+        if (dup) {
+          setState(() => _report =
+              "Save failed: An endpoint named '$trimmedName' already exists; choose a unique name");
+          return;
+        }
+      }
     }
     setState(() => _busy = true);
     try {
       await widget.providers.configure(
         _kind,
+        id: _editingId ?? '',
+        name: trimmedName,
         url: _url.text,
         user: _user.text,
         pass: _pass.text,
@@ -5241,7 +5373,8 @@ class _StorageDialogState extends State<StorageDialog> {
         folder: _folder.text,
       );
       if (!mounted) return;
-      setState(() => _report = 'Saved and activated: $_kind');
+      final label = trimmedName.isEmpty ? _kind : trimmedName;
+      setState(() => _report = 'Saved and activated: $label');
     } catch (e) {
       if (!mounted) return;
       setState(() => _report = 'Save failed: $e');
@@ -5250,10 +5383,13 @@ class _StorageDialogState extends State<StorageDialog> {
     await _load();
   }
 
-  Future<void> _sync() async {
+  Future<void> _sync({String? endpointId}) async {
     setState(() => _busy = true);
     try {
-      final r = await widget.providers.sync();
+      final target = endpointId ?? _editingId;
+      final r = await widget.providers.sync(
+        kind: (target != null && target != 'local') ? target : null,
+      );
       if (!mounted) return;
       setState(() => _report = 'Synced: pushed ${r.pushed}, pulled ${r.pulled}'
           '${r.conflicts.isEmpty ? '' : ', conflicts ${r.conflicts.join(", ")}'}'
@@ -5265,95 +5401,399 @@ class _StorageDialogState extends State<StorageDialog> {
     if (mounted) setState(() => _busy = false);
   }
 
+  Future<void> _deleteEndpoint(String id) async {
+    setState(() => _busy = true);
+    try {
+      await widget.providers.deleteEndpoint(id);
+      if (!mounted) return;
+      setState(() => _report = 'Deleted endpoint');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _report = 'Delete failed: $e');
+    }
+    if (mounted) setState(() => _busy = false);
+    await _load();
+  }
+
   @override
   Widget build(BuildContext context) {
+    final kindOpts = _kindOptions();
+    final configured = _configuredEndpoints;
+    final theme = Theme.of(context);
     return AlertDialog(
       title: const Text('Storage providers'),
       content: SizedBox(
-        width: 420,
+        width: 460,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Configured endpoints',
+                      style: theme.textTheme.labelLarge,
+                    ),
+                  ),
+                  TextButton.icon(
+                    key: const Key('storage-new-endpoint-btn'),
+                    onPressed: _busy ? null : _startNewEndpoint,
+                    icon: const Icon(Icons.add, size: 16),
+                    label: const Text('New endpoint'),
+                  ),
+                ],
+              ),
+              if (configured.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    'No remote endpoints yet — choose a provider below to add one.',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                )
+              else
+                Column(
+                  children: [
+                    for (final r in configured)
+                      Container(
+                        key: Key('storage-endpoint-${r.id}'),
+                        margin: const EdgeInsets.only(bottom: 4),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: _editingId == r.id
+                                ? theme.colorScheme.primary
+                                : theme.dividerColor,
+                            width: _editingId == r.id ? 1.5 : 1,
+                          ),
+                        ),
+                        child: ListTile(
+                          dense: true,
+                          selected: _editingId == r.id,
+                          title: Text(
+                            '${r.name.isEmpty ? r.label : r.name}'
+                            '${r.id == _active ? ' (active)' : ''}',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text(
+                            '${_kindLabel(r.kind)}'
+                            '${r.url.isNotEmpty ? ' · ${r.url}' : ''}'
+                            '${r.folder.isNotEmpty ? ' · folder ${r.folder}' : ''}',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          onTap: _busy ? null : () => _selectEndpoint(r),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                key: Key('storage-sync-${r.id}'),
+                                icon: const Icon(Icons.sync, size: 18),
+                                tooltip:
+                                    'Sync / import ${r.name.isEmpty ? r.label : r.name}',
+                                onPressed: _busy
+                                    ? null
+                                    : () => _sync(endpointId: r.id),
+                              ),
+                              IconButton(
+                                key: Key('storage-delete-${r.id}'),
+                                icon:
+                                    const Icon(Icons.delete_outline, size: 18),
+                                tooltip:
+                                    'Delete ${r.name.isEmpty ? r.label : r.name}',
+                                onPressed: _busy
+                                    ? null
+                                    : () => _deleteEndpoint(r.id),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              const Divider(height: 16),
+              DropdownButtonFormField<String>(
+                value: kindOpts.any((o) => o.kind == _kind) ? _kind : 'local',
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Provider'),
+                items: [
+                  for (final o in kindOpts)
+                    DropdownMenuItem(
+                      // UX-R3-02: unavailable providers stay selectable for
+                      // viewing but cannot be saved/activated.
+                      enabled: o.available || o.kind == 'local',
+                      value: o.kind,
+                      child: Text(
+                        '${o.label}'
+                        '${o.kind == 'local' && _active == 'local' ? ' (active)' : ''}'
+                        '${o.available || o.kind == 'local' ? '' : ' [unavailable]'}',
+                      ),
+                    ),
+                ],
+                onChanged: (v) {
+                  final next = v ?? 'local';
+                  setState(() {
+                    _kind = next;
+                    if (_editingId != null) {
+                      final cur = _rows
+                          .where((r) => r.id == _editingId)
+                          .firstOrNull;
+                      if (cur == null || cur.kind != next) {
+                        _editingId = null;
+                        _name.clear();
+                        _url.clear();
+                        _user.clear();
+                        _pass.clear();
+                        _token.clear();
+                        _folder.clear();
+                      }
+                    }
+                  });
+                },
+              ),
+              if (_kind != 'local')
+                TextField(
+                  key: const Key('storage-name-field'),
+                  controller: _name,
+                  textInputAction: TextInputAction.next,
+                  onSubmitted: (_) {
+                    if (!_busy) _save();
+                  },
+                  decoration: const InputDecoration(
+                    labelText: 'Endpoint name (unique)',
+                    hintText: 'e.g. Home NAS, Work Drive',
+                  ),
+                ),
+              if (_kind == 'webdav') ...[
+                TextField(
+                  controller: _url,
+                  textInputAction: TextInputAction.next,
+                  onSubmitted: (_) {
+                    if (!_busy) _save();
+                  },
+                  decoration: const InputDecoration(
+                    labelText: 'URL',
+                    hintText:
+                        'https://nas.example/dav or dav://192.168.1.203:30035',
+                  ),
+                ),
+                TextField(
+                  controller: _user,
+                  textInputAction: TextInputAction.next,
+                  onSubmitted: (_) {
+                    if (!_busy) _save();
+                  },
+                  decoration: const InputDecoration(labelText: 'User'),
+                ),
+                TextField(
+                  controller: _pass,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) {
+                    if (!_busy) _save();
+                  },
+                  decoration: InputDecoration(
+                    labelText: 'Password',
+                    helperText: _editingId != null
+                        ? 'Leave blank to keep saved password'
+                        : null,
+                  ),
+                  obscureText: true,
+                ),
+              ],
+              if (_kind == 'googleDrive') ...[
+                TextField(
+                  controller: _token,
+                  textInputAction: TextInputAction.next,
+                  onSubmitted: (_) {
+                    if (!_busy) _save();
+                  },
+                  decoration: InputDecoration(
+                    labelText: 'Access token',
+                    helperText: _editingId != null
+                        ? 'Leave blank to keep saved token'
+                        : 'OAuth consent flow deferred; paste a token',
+                  ),
+                  obscureText: true,
+                ),
+                TextField(
+                  controller: _folder,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) {
+                    if (!_busy) _save();
+                  },
+                  decoration: const InputDecoration(labelText: 'Folder id'),
+                ),
+              ],
+              if (_kind == 'iCloud')
+                const Padding(
+                  padding: EdgeInsets.only(top: 8),
+                  child: Text(
+                    'iCloud Drive syncs through the native iOS shell (CloudKit). '
+                    'On this platform the provider reports unavailable.',
+                  ),
+                ),
+              if (_kind == 'local')
+                const Padding(
+                  padding: EdgeInsets.only(top: 8),
+                  child: Text('Books live in the local library folder.'),
+                ),
+              if (_report.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(_report),
+                ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.of(context).pop(),
+          child: const Text('Close'),
+        ),
+        OutlinedButton(
+          onPressed: _busy ? null : () => _sync(),
+          child: const Text('Sync now'),
+        ),
+        FilledButton(
+          onPressed: _busy ? null : _save,
+          child: const Text('Save & activate'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Import / pull books from a chosen named storage endpoint.
+class _ImportDialog extends StatefulWidget {
+  const _ImportDialog({required this.providers});
+
+  final ProvidersBackend providers;
+
+  @override
+  State<_ImportDialog> createState() => _ImportDialogState();
+}
+
+class _ImportDialogState extends State<_ImportDialog> {
+  List<ProviderRow> _endpoints = const [];
+  String? _selectedId;
+  String _report = '';
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final rows = await widget.providers.list();
+    final active = await widget.providers.active();
+    if (!mounted) return;
+    final configured =
+        rows.where((r) => r.configured && r.kind != 'local').toList();
+    String? next = _selectedId;
+    if (next == null || !configured.any((r) => r.id == next)) {
+      if (configured.any((r) => r.id == active)) {
+        next = active;
+      } else if (configured.isNotEmpty) {
+        next = configured.first.id;
+      } else {
+        next = null;
+      }
+    }
+    setState(() {
+      _endpoints = configured;
+      _selectedId = next;
+    });
+  }
+
+  Future<void> _runImport() async {
+    final id = _selectedId;
+    if (id == null) return;
+    setState(() => _busy = true);
+    try {
+      final r = await widget.providers.sync(kind: id);
+      if (!mounted) return;
+      final row = _endpoints.where((e) => e.id == id).firstOrNull;
+      final label = row?.label ?? id;
+      setState(() => _report = r.errors.isEmpty
+          ? 'Imported from $label: pulled ${r.pulled}, pushed ${r.pushed}'
+              '${r.conflicts.isEmpty ? '' : ', conflicts ${r.conflicts.join(", ")}'}'
+          : 'Import errors: ${r.errors.join(", ")}');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _report = 'Import failed: $e');
+    }
+    if (mounted) setState(() => _busy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final selected =
+        _endpoints.where((r) => r.id == _selectedId).firstOrNull;
+    return AlertDialog(
+      title: const Text('Import from endpoint'),
+      content: SizedBox(
+        width: 400,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            DropdownButtonFormField<String>(
-              value: _rows.any((r) => r.kind == _kind) ? _kind : 'local',
-              isExpanded: true,
-              decoration: const InputDecoration(labelText: 'Provider'),
-              items: [
-                for (final r in _rows)
-                  DropdownMenuItem(
-                    // UX-R3-02: unavailable providers stay selectable for
-                    // viewing but cannot be saved/activated.
-                    enabled: r.available || r.kind == 'local',
-                    value: r.kind,
-                    child: Text(
-                      '${r.label}'
-                      '${r.kind == _active ? ' (active)' : ''}'
-                      '${r.available ? '' : ' [unavailable]'}',
-                    ),
-                  ),
-              ],
-              onChanged: (v) {
-                setState(() => _kind = v ?? 'local');
-                _prefill();
-              },
-            ),
-            if (_kind == 'webdav') ...[
-              TextField(
-                controller: _url,
-                textInputAction: TextInputAction.done,
-                onSubmitted: (_) {
-                  if (!_busy) _save();
-                },
-                decoration: const InputDecoration(labelText: 'URL'),
-              ),
-              TextField(
-                controller: _user,
-                textInputAction: TextInputAction.done,
-                onSubmitted: (_) {
-                  if (!_busy) _save();
-                },
-                decoration: const InputDecoration(labelText: 'User'),
-              ),
-              TextField(
-                controller: _pass,
-                textInputAction: TextInputAction.done,
-                onSubmitted: (_) {
-                  if (!_busy) _save();
-                },
-                decoration: const InputDecoration(labelText: 'Password'),
-                obscureText: true,
-              ),
-            ],
-            if (_kind == 'googleDrive') ...[
-              TextField(
-                controller: _token,
-                textInputAction: TextInputAction.done,
-                onSubmitted: (_) {
-                  if (!_busy) _save();
-                },
-                decoration: const InputDecoration(
-                  labelText: 'Access token',
-                  helperText: 'OAuth consent flow deferred; paste a token',
+            Row(
+              children: [
+                Expanded(
+                  child: _endpoints.isEmpty
+                      ? const Text(
+                          'No remote endpoints configured yet. '
+                          'Click the gear icon to add one.',
+                        )
+                      : DropdownButtonFormField<String>(
+                          key: const Key('import-endpoint-dropdown'),
+                          value: _selectedId,
+                          isExpanded: true,
+                          decoration:
+                              const InputDecoration(labelText: 'Endpoint'),
+                          items: [
+                            for (final r in _endpoints)
+                              DropdownMenuItem(
+                                value: r.id,
+                                child: Text(
+                                  '${r.label}${r.available ? '' : ' [unavailable]'}',
+                                ),
+                              ),
+                          ],
+                          onChanged: (v) => setState(() => _selectedId = v),
+                        ),
                 ),
-                obscureText: true,
+                IconButton(
+                  icon: const Icon(Icons.settings),
+                  tooltip: 'Storage providers',
+                  onPressed: _busy
+                      ? null
+                      : () async {
+                          await showDialog<void>(
+                            context: context,
+                            builder: (_) =>
+                                StorageDialog(providers: widget.providers),
+                          );
+                          await _load();
+                        },
+                ),
+              ],
+            ),
+            if (selected != null &&
+                (selected.url.isNotEmpty || selected.folder.isNotEmpty))
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  selected.url.isNotEmpty
+                      ? selected.url
+                      : 'Folder: ${selected.folder}',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
               ),
-              TextField(
-                controller: _folder,
-                textInputAction: TextInputAction.done,
-                onSubmitted: (_) {
-                  if (!_busy) _save();
-                },
-                decoration: const InputDecoration(labelText: 'Folder id'),
-              ),
-            ],
-            if (_kind == 'iCloud')
-              const Text(
-                'iCloud Drive syncs through the native iOS shell (CloudKit). '
-                'On this platform the provider reports unavailable.',
-              ),
-            if (_kind == 'local')
-              const Text('Books live in the local library folder.'),
             if (_report.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
@@ -5367,13 +5807,10 @@ class _StorageDialogState extends State<StorageDialog> {
           onPressed: _busy ? null : () => Navigator.of(context).pop(),
           child: const Text('Close'),
         ),
-        OutlinedButton(
-          onPressed: _busy ? null : _sync,
-          child: const Text('Sync now'),
-        ),
         FilledButton(
-          onPressed: _busy ? null : _save,
-          child: const Text('Save & activate'),
+          key: const Key('import-confirm-btn'),
+          onPressed: (_busy || _selectedId == null) ? null : _runImport,
+          child: const Text('Import / Sync'),
         ),
       ],
     );
@@ -5453,6 +5890,10 @@ class _ExportDialogState extends State<_ExportDialog> {
       } else {
         final r = await widget.providers.sync(kind: _dest);
         if (!mounted) return;
+        final destRow = _rows.where((e) => e.id == _dest).firstOrNull;
+        final destLabel = (destRow != null && destRow.name.isNotEmpty)
+            ? destRow.label
+            : _dest;
         final uri = r.errors.isEmpty
             ? (exportDestinationUri(
                     dest: _dest, libraryRoot: root, rows: _rows) ??
@@ -5462,7 +5903,7 @@ class _ExportDialogState extends State<_ExportDialog> {
         setState(() {
           _exportedUri = uri;
           _report = r.errors.isEmpty
-              ? 'Synced $_dest: pushed ${r.pushed}, pulled ${r.pulled}'
+              ? 'Synced $destLabel: pushed ${r.pushed}, pulled ${r.pulled}'
               : 'Sync errors: ${r.errors.join(", ")}';
         });
       }
@@ -5557,7 +5998,7 @@ class _ExportDialogState extends State<_ExportDialog> {
               children: [
                 Expanded(
                   child: DropdownButtonFormField<String>(
-                    value: _rows.any((r) => r.kind == _dest) || _dest == 'local'
+                    value: _rows.any((r) => r.id == _dest) || _dest == 'local'
                         ? _dest
                         : 'local',
                     isExpanded: true,
@@ -5568,7 +6009,7 @@ class _ExportDialogState extends State<_ExportDialog> {
                       for (final r in _rows)
                         if (r.kind != 'local')
                           DropdownMenuItem(
-                            value: r.kind,
+                            value: r.id,
                             child: Text(
                               '${r.label}${r.available ? '' : ' [unavailable]'}',
                             ),
@@ -5587,7 +6028,15 @@ class _ExportDialogState extends State<_ExportDialog> {
                           StorageDialog(providers: widget.providers),
                     );
                     final rows = await widget.providers.list();
-                    if (mounted) setState(() => _rows = rows);
+                    if (mounted) {
+                      setState(() {
+                        _rows = rows;
+                        if (_dest != 'local' &&
+                            !_rows.any((r) => r.id == _dest)) {
+                          _dest = 'local';
+                        }
+                      });
+                    }
                   },
                 ),
               ],

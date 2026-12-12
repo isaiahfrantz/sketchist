@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use flutter_rust_bridge::frb;
 
 use gpen_storage::providers::{
-    build_remote, sync_two_way, LiveTransport, ProviderConfig, ProviderKind,
+    build_remote, normalize_webdav_url, sync_two_way, LiveTransport, ProviderConfig, ProviderKind,
 };
 use gpen_storage::PageStore;
 
@@ -69,7 +69,13 @@ fn load_configs() -> (String, HashMap<String, ProviderConfig>) {
     let mut configs: HashMap<String, ProviderConfig> = HashMap::new();
     if let Some(obj) = v["configs"].as_object() {
         for (k, val) in obj {
-            if let Ok(c) = serde_json::from_value::<ProviderConfig>(val.clone()) {
+            if let Ok(mut c) = serde_json::from_value::<ProviderConfig>(val.clone()) {
+                if c.id.trim().is_empty() {
+                    c.id = k.clone();
+                }
+                if c.name.trim().is_empty() {
+                    c.name = c.kind.label().to_string();
+                }
                 configs.insert(k.clone(), c);
             }
         }
@@ -106,17 +112,65 @@ fn kind_key(k: ProviderKind) -> &'static str {
 fn kind_of(key: &str) -> Option<ProviderKind> {
     match key {
         "local" => Some(ProviderKind::Local),
-        "webdav" => Some(ProviderKind::WebDav),
-        "googleDrive" => Some(ProviderKind::GoogleDrive),
-        "iCloud" => Some(ProviderKind::ICloud),
+        "webdav" | "webDav" => Some(ProviderKind::WebDav),
+        "googleDrive" | "gdrive" => Some(ProviderKind::GoogleDrive),
+        "iCloud" | "icloud" => Some(ProviderKind::ICloud),
         _ => None,
     }
 }
 
-/// One row of the storage picker in the UI.
+fn platform_available(k: ProviderKind) -> bool {
+    match k {
+        ProviderKind::Local => false,
+        ProviderKind::WebDav | ProviderKind::GoogleDrive => true,
+        ProviderKind::ICloud => cfg!(target_os = "ios"),
+    }
+}
+
+fn slug_for_endpoint(
+    kind: ProviderKind,
+    name: &str,
+    existing: &HashMap<String, ProviderConfig>,
+) -> String {
+    let mut slug: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    while slug.contains("--") {
+        slug = slug.replace("--", "-");
+    }
+    let slug = slug.trim_matches('-');
+    let base = if slug.is_empty() {
+        format!("{}-endpoint", kind_key(kind))
+    } else {
+        format!("{}-{slug}", kind_key(kind))
+    };
+    if !existing.contains_key(&base) && base != "local" {
+        return base;
+    }
+    for n in 2..10_000 {
+        let cand = format!("{base}-{n}");
+        if !existing.contains_key(&cand) {
+            return cand;
+        }
+    }
+    format!("{base}-x")
+}
+
+/// One storage endpoint row for the picker in the UI.
 #[frb]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProviderInfoDto {
+    /// Unique endpoint identifier (`"local"`, `"webdav-home-nas"`, etc.).
+    pub id: String,
+    /// User-chosen unique display name (empty on unconfigured kind placeholders).
+    pub name: String,
     pub kind: String,
     pub label: String,
     pub configured: bool,
@@ -138,101 +192,235 @@ pub struct SyncReportDto {
     pub errors: Vec<String>,
 }
 
-/// All four kinds with configured/available state (capability probe included).
+/// Local + every configured named remote endpoint + unconfigured placeholders
+/// for remote kinds that have no configured endpoint yet.
 #[frb]
 pub fn providers_list() -> Vec<ProviderInfoDto> {
     let (_, configs) = load_configs();
-    let kinds = [
-        ProviderKind::Local,
+    let mut out = vec![ProviderInfoDto {
+        id: "local".into(),
+        name: "Local folder".into(),
+        kind: "local".into(),
+        label: ProviderKind::Local.label().into(),
+        configured: false,
+        available: false,
+        url: String::new(),
+        user: String::new(),
+        folder: String::new(),
+    }];
+
+    // Collect all configured remote endpoints sorted stably by (kind, name, id).
+    let mut entries: Vec<(&String, &ProviderConfig)> = configs
+        .iter()
+        .filter(|(_, c)| c.kind != ProviderKind::Local)
+        .collect();
+    entries.sort_by(|a, b| {
+        (
+            kind_key(a.1.kind),
+            a.1.name.to_ascii_lowercase(),
+            a.0.as_str(),
+        )
+            .cmp(&(
+                kind_key(b.1.kind),
+                b.1.name.to_ascii_lowercase(),
+                b.0.as_str(),
+            ))
+    });
+
+    let mut seen_kinds = std::collections::HashSet::new();
+    for (id, cfg) in entries {
+        seen_kinds.insert(kind_key(cfg.kind));
+        let display_name = if cfg.name.trim().is_empty() {
+            cfg.kind.label().to_string()
+        } else {
+            cfg.name.clone()
+        };
+        let label = if display_name.eq_ignore_ascii_case(cfg.kind.label()) {
+            display_name.clone()
+        } else {
+            format!("{display_name} ({})", cfg.kind.label())
+        };
+        out.push(ProviderInfoDto {
+            id: id.clone(),
+            name: display_name,
+            kind: kind_key(cfg.kind).into(),
+            label,
+            configured: cfg.validate().is_ok(),
+            available: platform_available(cfg.kind),
+            url: cfg.url.clone(),
+            user: cfg.user.clone(),
+            folder: cfg.folder.clone(),
+        });
+    }
+
+    // Keep an unconfigured row for any remote kind that has 0 endpoints yet so
+    // the UI & legacy callers see all four kinds immediately.
+    for k in [
         ProviderKind::WebDav,
         ProviderKind::GoogleDrive,
         ProviderKind::ICloud,
-    ];
-    kinds
-        .iter()
-        .map(|k| {
-            let key = kind_key(*k);
-            let cfg = configs.get(key);
-            let configured = cfg.map(|c| c.validate().is_ok()).unwrap_or(false);
-            // `available` reports platform support (so unconfigured WebDAV and
-            // Google Drive remain selectable & configurable in StorageDialog),
-            // whereas Local is not a remote target and iCloud is iOS-only.
-            let available = match k {
-                ProviderKind::Local => false,
-                ProviderKind::WebDav | ProviderKind::GoogleDrive => true,
-                ProviderKind::ICloud => cfg!(target_os = "ios"),
-            };
-            ProviderInfoDto {
-                kind: key.into(),
-                label: k.label().into(),
-                configured,
-                available,
-                url: cfg.map(|c| c.url.clone()).unwrap_or_default(),
-                user: cfg.map(|c| c.user.clone()).unwrap_or_default(),
-                folder: cfg.map(|c| c.folder.clone()).unwrap_or_default(),
-            }
-        })
-        .collect()
+    ] {
+        let key = kind_key(k);
+        if seen_kinds.contains(key) {
+            continue;
+        }
+        out.push(ProviderInfoDto {
+            id: key.into(),
+            name: String::new(),
+            kind: key.into(),
+            label: k.label().into(),
+            configured: false,
+            available: platform_available(k),
+            url: String::new(),
+            user: String::new(),
+            folder: String::new(),
+        });
+    }
+    out
 }
 
-/// Validate + persist one provider config and make it active. Other kinds
-/// stay stored so switching back does not lose their settings.
+/// Validate + persist one named provider endpoint and make it active.
+/// Supports multiple endpoints per kind; endpoint names must be unique
+/// (case-insensitive) across all configured endpoints.
 #[frb]
 pub fn providers_configure(config_json: String) -> Result<(), String> {
-    let cfg: ProviderConfig =
+    let mut cfg: ProviderConfig =
         serde_json::from_str(&config_json).map_err(|e| format!("bad config: {e}"))?;
-    cfg.validate()?;
-    let key = kind_key(cfg.kind);
-    let mut configs = load_configs().1;
-    if cfg.kind == ProviderKind::Local {
-        configs.clear();
+    if cfg.kind == ProviderKind::WebDav {
+        cfg.url = normalize_webdav_url(&cfg.url);
     }
-    configs.insert(key.into(), cfg);
-    save_configs(key, &configs)
-}
-
-/// Activate an already-configured provider (Local needs nothing).
-#[frb]
-pub fn providers_set_active(kind: String) -> Result<(), String> {
-    let Some(k) = kind_of(&kind) else {
-        return Err(format!("unknown provider kind: {kind}"));
-    };
-    if k != ProviderKind::Local {
-        let configs = load_configs().1;
-        if !configs.contains_key(kind_key(k)) {
-            return Err(format!("{} is not configured", k.label()));
+    let mut configs = load_configs().1;
+    let trimmed_id = cfg.id.trim().to_string();
+    // Preserve saved secrets when editing an existing endpoint and leaving
+    // password / access token blank in the UI form.
+    if let Some(prev) = configs.get(&trimmed_id).filter(|p| p.kind == cfg.kind) {
+        if cfg.pass.is_empty() {
+            cfg.pass = prev.pass.clone();
+        }
+        if cfg.token.is_empty() {
+            cfg.token = prev.token.clone();
         }
     }
-    let (_, configs) = load_configs();
-    save_configs(kind_key(k), &configs)
+    cfg.validate()?;
+    if cfg.kind == ProviderKind::Local {
+        return save_configs("local", &configs);
+    }
+
+    let trimmed_name = cfg.name.trim().to_string();
+
+    let (target_id, final_name) = if trimmed_name.is_empty() {
+        // Legacy callers omitting name/id default to the kind label & key.
+        if !trimmed_id.is_empty() && kind_of(&trimmed_id).is_none() {
+            return Err("Endpoint needs a unique name".into());
+        }
+        (kind_key(cfg.kind).to_string(), cfg.kind.label().to_string())
+    } else {
+        // Determine target id: reuse explicit id when editing an existing
+        // endpoint, else mint a unique slug from (kind, name).
+        let tid = if !trimmed_id.is_empty()
+            && configs.contains_key(&trimmed_id)
+            && configs[&trimmed_id].kind == cfg.kind
+        {
+            trimmed_id
+        } else {
+            slug_for_endpoint(cfg.kind, &trimmed_name, &configs)
+        };
+        // Enforce case-insensitive uniqueness of name across all OTHER endpoints.
+        for (other_id, other_cfg) in &configs {
+            if other_id == &tid || other_cfg.kind == ProviderKind::Local {
+                continue;
+            }
+            if other_cfg.name.trim().eq_ignore_ascii_case(&trimmed_name) {
+                return Err(format!(
+                    "An endpoint named '{trimmed_name}' already exists; choose a unique name"
+                ));
+            }
+        }
+        (tid, trimmed_name)
+    };
+
+    cfg.id = target_id.clone();
+    cfg.name = final_name;
+    configs.insert(target_id.clone(), cfg);
+    save_configs(&target_id, &configs)
 }
 
-/// The active provider kind (defaults to "local").
+/// Remove a configured remote endpoint by its unique `id`.
+#[frb]
+pub fn providers_delete(id: String) -> Result<(), String> {
+    let (active, mut configs) = load_configs();
+    if id == "local" {
+        return Err("Local folder cannot be deleted".into());
+    }
+    if configs.remove(&id).is_none() {
+        return Err(format!("unknown endpoint: {id}"));
+    }
+    let next_active = if active == id {
+        "local".to_string()
+    } else {
+        active
+    };
+    save_configs(&next_active, &configs)
+}
+
+/// Resolve an endpoint id OR legacy provider kind key to the stored config key.
+fn resolve_endpoint_key<'a>(
+    target: &str,
+    configs: &'a HashMap<String, ProviderConfig>,
+) -> Option<&'a str> {
+    if let Some((k, _)) = configs.get_key_value(target) {
+        return Some(k.as_str());
+    }
+    let wanted_kind = kind_of(target)?;
+    configs
+        .iter()
+        .find(|(_, c)| c.kind == wanted_kind)
+        .map(|(k, _)| k.as_str())
+}
+
+/// Activate an already-configured endpoint by `id` (or legacy kind key).
+#[frb]
+pub fn providers_set_active(kind: String) -> Result<(), String> {
+    if kind == "local" {
+        let (_, configs) = load_configs();
+        return save_configs("local", &configs);
+    }
+    let (_, configs) = load_configs();
+    if let Some(resolved) = resolve_endpoint_key(&kind, &configs) {
+        let owned = resolved.to_string();
+        return save_configs(&owned, &configs);
+    }
+    if let Some(k) = kind_of(&kind) {
+        return Err(format!("{} is not configured", k.label()));
+    }
+    Err(format!("unknown provider endpoint: {kind}"))
+}
+
+/// The active endpoint id (defaults to "local").
 #[frb]
 pub fn providers_active() -> String {
     load_configs().0
 }
 
-/// Two-way sync of the local library against the active remote. `book_prefix`
-/// narrows the sync to one subtree (e.g. `books/<id>`); empty syncs everything.
-/// Note: the store lock is held for the duration (single-user sync UX).
+/// Two-way sync of the local library against the chosen endpoint `kind` (either
+/// a specific endpoint `id` or legacy kind key; defaults to the active endpoint).
 #[frb]
 pub fn providers_sync(
     book_prefix: Option<String>,
     kind: Option<String>,
 ) -> SyncReportDto {
     let (active, configs) = load_configs();
-    // UX-R3-02: sync the explicitly requested provider when given, else the
-    // active one.
-    let key = kind
-        .as_deref()
-        .and_then(kind_of)
-        .map(kind_key)
-        .unwrap_or_else(|| kind_of(&active).map(kind_key).unwrap_or("local"));
-    let cfg = configs
-        .get(key)
-        .cloned()
-        .unwrap_or_else(|| ProviderConfig::blank(ProviderKind::Local));
+    let target = kind.as_deref().unwrap_or(active.as_str());
+    let cfg = if target == "local" {
+        ProviderConfig::blank(ProviderKind::Local)
+    } else if let Some(resolved) = resolve_endpoint_key(target, &configs) {
+        configs
+            .get(resolved)
+            .cloned()
+            .unwrap_or_else(|| ProviderConfig::blank(ProviderKind::Local))
+    } else {
+        ProviderConfig::blank(ProviderKind::Local)
+    };
     let mut remote = build_remote(&cfg, Box::new(LiveTransport));
     let prefix = book_prefix.unwrap_or_default();
     // PERF-R3-01: never hold the global store mutex across network I/O —
@@ -360,6 +548,70 @@ mod tests {
         let (root, _guard) = setup();
         assert!(!crate::library::library_configure_storage("/".into()));
         assert!(!crate::library::library_configure_storage("/etc".into()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn multiple_named_webdav_endpoints_enforce_unique_names_and_dav_lan_urls() {
+        let (root, _guard) = setup();
+        // Lowercase "webdav" kind + dav:// LAN URL (exact user screenshot scenario)
+        let ep1 = serde_json::json!({
+            "kind": "webdav",
+            "name": "Home NAS",
+            "url": "dav://192.168.1.203:30035",
+            "user": "alice",
+            "pass": "secret",
+            "token": "",
+            "folder": "",
+        })
+        .to_string();
+        assert!(providers_configure(ep1).is_ok());
+
+        // Second WebDAV endpoint with a distinct unique name
+        let ep2 = serde_json::json!({
+            "kind": "webdav",
+            "name": "Work NAS",
+            "url": "https://work.example/dav",
+            "user": "bob",
+            "pass": "pw",
+            "token": "",
+            "folder": "",
+        })
+        .to_string();
+        assert!(providers_configure(ep2).is_ok());
+
+        // Duplicate name (case-insensitive) must be rejected
+        let dup = serde_json::json!({
+            "kind": "webdav",
+            "name": "home nas",
+            "url": "https://other.example/dav",
+            "user": "c",
+            "pass": "d",
+            "token": "",
+            "folder": "",
+        })
+        .to_string();
+        assert!(providers_configure(dup).is_err());
+
+        let list = providers_list();
+        let davs: Vec<&ProviderInfoDto> = list
+            .iter()
+            .filter(|p| p.kind == "webdav" && p.configured)
+            .collect();
+        assert_eq!(davs.len(), 2);
+        assert_eq!(davs[0].name, "Home NAS");
+        assert_eq!(davs[0].url, "http://192.168.1.203:30035");
+        assert_eq!(davs[1].name, "Work NAS");
+
+        // Deleting one endpoint leaves the other intact
+        assert!(providers_delete(davs[1].id.clone()).is_ok());
+        assert_eq!(providers_active(), "local");
+        let after: Vec<ProviderInfoDto> = providers_list()
+            .into_iter()
+            .filter(|p| p.kind == "webdav" && p.configured)
+            .collect();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].name, "Home NAS");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

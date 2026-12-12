@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1852361511;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -354626181;
 
 // Section: executor
 
@@ -1896,6 +1896,39 @@ fn wire__crate__providers__providers_configure_impl(
         },
     )
 }
+fn wire__crate__providers__providers_delete_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "providers_delete",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_id = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::providers::providers_delete(api_id)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__providers__providers_list_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -3675,6 +3708,8 @@ impl SseDecode for crate::stroke::PointerKindDto {
 impl SseDecode for crate::providers::ProviderInfoDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_id = <String>::sse_decode(deserializer);
+        let mut var_name = <String>::sse_decode(deserializer);
         let mut var_kind = <String>::sse_decode(deserializer);
         let mut var_label = <String>::sse_decode(deserializer);
         let mut var_configured = <bool>::sse_decode(deserializer);
@@ -3683,6 +3718,8 @@ impl SseDecode for crate::providers::ProviderInfoDto {
         let mut var_user = <String>::sse_decode(deserializer);
         let mut var_folder = <String>::sse_decode(deserializer);
         return crate::providers::ProviderInfoDto {
+            id: var_id,
+            name: var_name,
             kind: var_kind,
             label: var_label,
             configured: var_configured,
@@ -3970,42 +4007,43 @@ fn pde_ffi_dispatcher_primary_impl(
         49 => wire__crate__point_default_impl(port, ptr, rust_vec_len, data_len),
         50 => wire__crate__providers__providers_active_impl(port, ptr, rust_vec_len, data_len),
         51 => wire__crate__providers__providers_configure_impl(port, ptr, rust_vec_len, data_len),
-        52 => wire__crate__providers__providers_list_impl(port, ptr, rust_vec_len, data_len),
-        53 => wire__crate__providers__providers_set_active_impl(port, ptr, rust_vec_len, data_len),
-        54 => wire__crate__providers__providers_sync_impl(port, ptr, rust_vec_len, data_len),
-        55 => {
+        52 => wire__crate__providers__providers_delete_impl(port, ptr, rust_vec_len, data_len),
+        53 => wire__crate__providers__providers_list_impl(port, ptr, rust_vec_len, data_len),
+        54 => wire__crate__providers__providers_set_active_impl(port, ptr, rust_vec_len, data_len),
+        55 => wire__crate__providers__providers_sync_impl(port, ptr, rust_vec_len, data_len),
+        56 => {
             wire__crate__stroke__purge_sessions_for_surface_impl(port, ptr, rust_vec_len, data_len)
         }
-        56 => wire__crate__selection__sel_erase_impl(port, ptr, rust_vec_len, data_len),
-        57 => wire__crate__selection__sel_extract_impl(port, ptr, rust_vec_len, data_len),
-        58 => wire__crate__selection__sel_flip_impl(port, ptr, rust_vec_len, data_len),
-        59 => wire__crate__selection__sel_flood_impl(port, ptr, rust_vec_len, data_len),
-        60 => wire__crate__selection__sel_grow_impl(port, ptr, rust_vec_len, data_len),
-        61 => wire__crate__selection__sel_invert_impl(port, ptr, rust_vec_len, data_len),
-        62 => wire__crate__selection__sel_paste_impl(port, ptr, rust_vec_len, data_len),
-        63 => wire__crate__selection__sel_recolor_impl(port, ptr, rust_vec_len, data_len),
-        64 => wire__crate__selection__sel_rotate_impl(port, ptr, rust_vec_len, data_len),
-        65 => wire__crate__selection__sel_shape_impl(port, ptr, rust_vec_len, data_len),
-        66 => wire__crate__selection__sel_shrink_impl(port, ptr, rust_vec_len, data_len),
-        67 => wire__crate__selection__sel_stretch_impl(port, ptr, rust_vec_len, data_len),
-        68 => {
+        57 => wire__crate__selection__sel_erase_impl(port, ptr, rust_vec_len, data_len),
+        58 => wire__crate__selection__sel_extract_impl(port, ptr, rust_vec_len, data_len),
+        59 => wire__crate__selection__sel_flip_impl(port, ptr, rust_vec_len, data_len),
+        60 => wire__crate__selection__sel_flood_impl(port, ptr, rust_vec_len, data_len),
+        61 => wire__crate__selection__sel_grow_impl(port, ptr, rust_vec_len, data_len),
+        62 => wire__crate__selection__sel_invert_impl(port, ptr, rust_vec_len, data_len),
+        63 => wire__crate__selection__sel_paste_impl(port, ptr, rust_vec_len, data_len),
+        64 => wire__crate__selection__sel_recolor_impl(port, ptr, rust_vec_len, data_len),
+        65 => wire__crate__selection__sel_rotate_impl(port, ptr, rust_vec_len, data_len),
+        66 => wire__crate__selection__sel_shape_impl(port, ptr, rust_vec_len, data_len),
+        67 => wire__crate__selection__sel_shrink_impl(port, ptr, rust_vec_len, data_len),
+        68 => wire__crate__selection__sel_stretch_impl(port, ptr, rust_vec_len, data_len),
+        69 => {
             wire__crate__stroke__session_count_for_surface_impl(port, ptr, rust_vec_len, data_len)
         }
-        69 => wire__crate__smooth_points_impl(port, ptr, rust_vec_len, data_len),
-        70 => wire__crate__stroke__stroke_close_impl(port, ptr, rust_vec_len, data_len),
-        71 => wire__crate__stroke__stroke_open_impl(port, ptr, rust_vec_len, data_len),
-        72 => wire__crate__stroke__stroke_push_impl(port, ptr, rust_vec_len, data_len),
-        73 => wire__crate__stroke__stroke_set_stamp_mask_impl(port, ptr, rust_vec_len, data_len),
-        74 => wire__crate__stroke__stroke_tile_impl(port, ptr, rust_vec_len, data_len),
-        75 => wire__crate__stroke__stroke_tile_png_impl(port, ptr, rust_vec_len, data_len),
-        76 => wire__crate__surface__surface_close_impl(port, ptr, rust_vec_len, data_len),
-        77 => wire__crate__stroke__surface_flood_fill_impl(port, ptr, rust_vec_len, data_len),
-        78 => wire__crate__stroke__surface_history_impl(port, ptr, rust_vec_len, data_len),
-        79 => wire__crate__surface__surface_open_impl(port, ptr, rust_vec_len, data_len),
-        80 => wire__crate__stroke__surface_redo_impl(port, ptr, rust_vec_len, data_len),
-        81 => wire__crate__surface__surface_tiles_impl(port, ptr, rust_vec_len, data_len),
-        82 => wire__crate__stroke__surface_undo_impl(port, ptr, rust_vec_len, data_len),
-        83 => wire__crate__stroke__tools_list_impl(port, ptr, rust_vec_len, data_len),
+        70 => wire__crate__smooth_points_impl(port, ptr, rust_vec_len, data_len),
+        71 => wire__crate__stroke__stroke_close_impl(port, ptr, rust_vec_len, data_len),
+        72 => wire__crate__stroke__stroke_open_impl(port, ptr, rust_vec_len, data_len),
+        73 => wire__crate__stroke__stroke_push_impl(port, ptr, rust_vec_len, data_len),
+        74 => wire__crate__stroke__stroke_set_stamp_mask_impl(port, ptr, rust_vec_len, data_len),
+        75 => wire__crate__stroke__stroke_tile_impl(port, ptr, rust_vec_len, data_len),
+        76 => wire__crate__stroke__stroke_tile_png_impl(port, ptr, rust_vec_len, data_len),
+        77 => wire__crate__surface__surface_close_impl(port, ptr, rust_vec_len, data_len),
+        78 => wire__crate__stroke__surface_flood_fill_impl(port, ptr, rust_vec_len, data_len),
+        79 => wire__crate__stroke__surface_history_impl(port, ptr, rust_vec_len, data_len),
+        80 => wire__crate__surface__surface_open_impl(port, ptr, rust_vec_len, data_len),
+        81 => wire__crate__stroke__surface_redo_impl(port, ptr, rust_vec_len, data_len),
+        82 => wire__crate__surface__surface_tiles_impl(port, ptr, rust_vec_len, data_len),
+        83 => wire__crate__stroke__surface_undo_impl(port, ptr, rust_vec_len, data_len),
+        84 => wire__crate__stroke__tools_list_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -4330,6 +4368,8 @@ impl flutter_rust_bridge::IntoIntoDart<crate::stroke::PointerKindDto>
 impl flutter_rust_bridge::IntoDart for crate::providers::ProviderInfoDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
+            self.id.into_into_dart().into_dart(),
+            self.name.into_into_dart().into_dart(),
             self.kind.into_into_dart().into_dart(),
             self.label.into_into_dart().into_dart(),
             self.configured.into_into_dart().into_dart(),
@@ -5088,6 +5128,8 @@ impl SseEncode for crate::stroke::PointerKindDto {
 impl SseEncode for crate::providers::ProviderInfoDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.id, serializer);
+        <String>::sse_encode(self.name, serializer);
         <String>::sse_encode(self.kind, serializer);
         <String>::sse_encode(self.label, serializer);
         <bool>::sse_encode(self.configured, serializer);

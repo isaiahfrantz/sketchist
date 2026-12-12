@@ -7,39 +7,49 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `kind_key`, `kind_of`, `load_configs`, `migrate_legacy_providers_file`, `providers_config_path`, `read_providers_file`, `save_configs`, `write_providers_file`
+// These functions are ignored because they are not marked as `pub`: `kind_key`, `kind_of`, `load_configs`, `migrate_legacy_providers_file`, `platform_available`, `providers_config_path`, `read_providers_file`, `resolve_endpoint_key`, `save_configs`, `slug_for_endpoint`, `write_providers_file`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `eq`, `eq`, `fmt`, `fmt`
 
-/// All four kinds with configured/available state (capability probe included).
+/// Local + every configured named remote endpoint + unconfigured placeholders
+/// for remote kinds that have no configured endpoint yet.
 Future<List<ProviderInfoDto>> providersList() =>
     RustLib.instance.api.crateProvidersProvidersList();
 
-/// Validate + persist one provider config and make it active. Other kinds
-/// stay stored so switching back does not lose their settings.
+/// Validate + persist one named provider endpoint and make it active.
+/// Supports multiple endpoints per kind; endpoint names must be unique
+/// (case-insensitive) across all configured endpoints.
 Future<void> providersConfigure({required String configJson}) => RustLib
     .instance
     .api
     .crateProvidersProvidersConfigure(configJson: configJson);
 
-/// Activate an already-configured provider (Local needs nothing).
+/// Remove a configured remote endpoint by its unique `id`.
+Future<void> providersDelete({required String id}) =>
+    RustLib.instance.api.crateProvidersProvidersDelete(id: id);
+
+/// Activate an already-configured endpoint by `id` (or legacy kind key).
 Future<void> providersSetActive({required String kind}) =>
     RustLib.instance.api.crateProvidersProvidersSetActive(kind: kind);
 
-/// The active provider kind (defaults to "local").
+/// The active endpoint id (defaults to "local").
 Future<String> providersActive() =>
     RustLib.instance.api.crateProvidersProvidersActive();
 
-/// Two-way sync of the local library against the active remote. `book_prefix`
-/// narrows the sync to one subtree (e.g. `books/<id>`); empty syncs everything.
-/// Note: the store lock is held for the duration (single-user sync UX).
+/// Two-way sync of the local library against the chosen endpoint `kind` (either
+/// a specific endpoint `id` or legacy kind key; defaults to the active endpoint).
 Future<SyncReportDto> providersSync({String? bookPrefix, String? kind}) =>
     RustLib.instance.api.crateProvidersProvidersSync(
       bookPrefix: bookPrefix,
       kind: kind,
     );
 
-/// One row of the storage picker in the UI.
+/// One storage endpoint row for the picker in the UI.
 class ProviderInfoDto {
+  /// Unique endpoint identifier (`"local"`, `"webdav-home-nas"`, etc.).
+  final String id;
+
+  /// User-chosen unique display name (empty on unconfigured kind placeholders).
+  final String name;
   final String kind;
   final String label;
   final bool configured;
@@ -52,6 +62,8 @@ class ProviderInfoDto {
   final String folder;
 
   const ProviderInfoDto({
+    required this.id,
+    required this.name,
     required this.kind,
     required this.label,
     required this.configured,
@@ -63,6 +75,8 @@ class ProviderInfoDto {
 
   @override
   int get hashCode =>
+      id.hashCode ^
+      name.hashCode ^
       kind.hashCode ^
       label.hashCode ^
       configured.hashCode ^
@@ -76,6 +90,8 @@ class ProviderInfoDto {
       identical(this, other) ||
       other is ProviderInfoDto &&
           runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
           kind == other.kind &&
           label == other.label &&
           configured == other.configured &&

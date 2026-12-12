@@ -33,12 +33,16 @@ class FakeProvidersBackend implements ProvidersBackend {
 
   final List<ProviderRow> rows = const [
     ProviderRow(
+      id: 'local',
+      name: 'Local folder',
       kind: 'local',
       label: 'Local folder',
       configured: false,
       available: false,
     ),
     ProviderRow(
+      id: 'webdav',
+      name: '',
       kind: 'webdav',
       label: 'WebDAV',
       configured: false,
@@ -51,6 +55,14 @@ class FakeProvidersBackend implements ProvidersBackend {
   final syncKinds = <String?>[];
   SyncSummary nextSync = const SyncSummary();
 
+  static String _kindLabel(String kind) => switch (kind) {
+        'local' => 'Local folder',
+        'webdav' => 'WebDAV',
+        'googleDrive' => 'Google Drive',
+        'iCloud' => 'iCloud Drive',
+        _ => kind,
+      };
+
   @override
   Future<List<ProviderRow>> list() async => List.of(rows);
 
@@ -60,32 +72,105 @@ class FakeProvidersBackend implements ProvidersBackend {
   @override
   Future<void> configure(
     String kind, {
+    String id = '',
+    String name = '',
     String url = '',
     String user = '',
     String pass = '',
     String token = '',
     String folder = '',
   }) async {
-    if (kind == 'webdav' && url.trim().isEmpty) {
+    final normUrl = kind == 'webdav'
+        ? url
+            .trim()
+            .replaceFirst(RegExp(r'^davs://', caseSensitive: false), 'https://')
+            .replaceFirst(RegExp(r'^dav://', caseSensitive: false), 'http://')
+        : url;
+    if (kind == 'webdav' && normUrl.isEmpty) {
       throw StateError('WebDAV needs a URL');
     }
-    configs[kind] = {
-      'url': url,
+    if (kind == 'local') {
+      activeKind = 'local';
+      return;
+    }
+    final trimmedName = name.trim();
+    final trimmedId = id.trim();
+    final String targetId;
+    if (trimmedId.isNotEmpty && rows.any((r) => r.id == trimmedId && r.kind == kind)) {
+      targetId = trimmedId;
+    } else if (trimmedName.isEmpty) {
+      targetId = kind;
+    } else {
+      final slug = trimmedName
+          .toLowerCase()
+          .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+          .replaceAll(RegExp(r'^-|-$'), '');
+      targetId = '$kind-$slug';
+    }
+    if (trimmedName.isNotEmpty) {
+      final dup = rows.any((r) =>
+          r.configured &&
+          r.id != targetId &&
+          r.name.trim().toLowerCase() == trimmedName.toLowerCase());
+      if (dup) {
+        throw StateError(
+          "An endpoint named '$trimmedName' already exists; choose a unique name",
+        );
+      }
+    }
+    configs[targetId] = {
+      'name': trimmedName,
+      'url': normUrl,
       'user': user,
       'pass': pass,
       'token': token,
       'folder': folder,
     };
-    final i = rows.indexWhere((r) => r.kind == kind);
+    final displayName = trimmedName.isEmpty ? '' : trimmedName;
+    final kLabel = _kindLabel(kind);
+    final label = displayName.isEmpty ||
+            displayName.toLowerCase() == kLabel.toLowerCase()
+        ? kLabel
+        : '$displayName ($kLabel)';
+    final updated = ProviderRow(
+      id: targetId,
+      name: displayName,
+      kind: kind,
+      label: label,
+      configured: true,
+      available: true,
+      url: normUrl,
+      user: user,
+      folder: folder,
+    );
+    // Remove unconfigured placeholder for this kind once a configured endpoint exists.
+    rows.removeWhere((r) => r.kind == kind && !r.configured);
+    final i = rows.indexWhere((r) => r.id == targetId);
     if (i >= 0) {
-      rows[i] = ProviderRow(
-        kind: kind,
-        label: rows[i].label,
-        configured: true,
-        available: rows[i].available,
-      );
+      rows[i] = updated;
+    } else {
+      rows.add(updated);
     }
-    activeKind = kind;
+    activeKind = targetId;
+  }
+
+  @override
+  Future<void> deleteEndpoint(String id) async {
+    final idx = rows.indexWhere((r) => r.id == id);
+    if (idx < 0) throw StateError('unknown endpoint: $id');
+    final removed = rows.removeAt(idx);
+    configs.remove(id);
+    if (!rows.any((r) => r.kind == removed.kind)) {
+      rows.add(ProviderRow(
+        id: removed.kind,
+        name: '',
+        kind: removed.kind,
+        label: _kindLabel(removed.kind),
+        configured: false,
+        available: true,
+      ));
+    }
+    if (activeKind == id) activeKind = 'local';
   }
 
   @override
@@ -2543,12 +2628,145 @@ void main() {
     );
   });
 
+  testWidgets(
+      'multiple uniquely-named endpoints work for configure, import, and export',
+      (tester) async {
+    final lib = FakeLibraryBackend(isConfigured: true);
+    final exp = FakeExportBackend();
+    final share = FakeShareBackend();
+    final prov = FakeProvidersBackend()
+      ..nextSync = const SyncSummary(pushed: 1, pulled: 3);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeGate(
+          library: lib,
+          providers: prov,
+          backend: FakeRasterBackend(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Open Storage providers and add two uniquely-named WebDAV endpoints.
+    await tester.tap(find.byTooltip('Storage providers'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(DropdownButtonFormField<String>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('WebDAV').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('storage-name-field')),
+      'Home NAS',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'URL'),
+      'dav://192.168.1.203:30035',
+    );
+    await tester.tap(find.text('Save & activate'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('storage-endpoint-webdav-home-nas')),
+        findsOneWidget);
+    expect(prov.configs['webdav-home-nas']!['url'], 'http://192.168.1.203:30035');
+
+    // Attempt to create a second endpoint with a duplicate name (case-insensitive) -> rejected.
+    await tester.tap(find.byKey(const Key('storage-new-endpoint-btn')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('storage-name-field')),
+      'home nas',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'URL'),
+      'https://work.example/dav',
+    );
+    await tester.tap(find.text('Save & activate'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('already exists'), findsOneWidget);
+
+    // Change to a unique name -> second WebDAV endpoint succeeds.
+    await tester.enterText(
+      find.byKey(const Key('storage-name-field')),
+      'Work NAS',
+    );
+    await tester.tap(find.text('Save & activate'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('storage-endpoint-webdav-home-nas')),
+        findsOneWidget);
+    expect(find.byKey(const Key('storage-endpoint-webdav-work-nas')),
+        findsOneWidget);
+
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+
+    // Import dialog lets the user pick a specific named endpoint to import from.
+    await tester.tap(find.byKey(const Key('shelf-import-btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('Import from endpoint'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('import-endpoint-dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Home NAS (WebDAV)').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('import-confirm-btn')));
+    await tester.pumpAndSettle();
+    expect(prov.syncKinds.last, 'webdav-home-nas');
+    expect(find.textContaining('Imported from Home NAS (WebDAV): pulled 3'),
+        findsOneWidget);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+
+    // Export dialog also lets the user pick between both named endpoints and
+    // opens that specific endpoint's URL when tapping the folder button.
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          exportBackend: exp,
+          shareBackend: share,
+          providers: prov,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Export'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(DropdownButtonFormField<String>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Home NAS (WebDAV)').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save export'));
+    await tester.pumpAndSettle();
+    expect(prov.syncKinds.last, 'webdav-home-nas');
+    await tester.tap(find.byKey(const Key('export-open-location-btn')));
+    await tester.pumpAndSettle();
+    expect(share.opened.last, Uri.parse('http://192.168.1.203:30035/exports/'));
+  });
+
   test('exportDestinationUri resolves local, WebDAV, Google Drive, and iCloud URIs',
       () {
     const rows = [
       ProviderRow(
+        id: 'webdav-home',
+        name: 'Home',
         kind: 'webdav',
-        label: 'WebDAV',
+        label: 'Home (WebDAV)',
+        configured: true,
+        available: true,
+        url: 'dav://192.168.1.203:30035',
+      ),
+      ProviderRow(
+        id: 'webdav-work',
+        name: 'Work',
+        kind: 'webdav',
+        label: 'Work (WebDAV)',
         configured: true,
         available: true,
         url: 'https://dav.example/files/',
@@ -2571,7 +2789,15 @@ void main() {
     );
     expect(
       exportDestinationUri(
-        dest: 'webdav',
+        dest: 'webdav-home',
+        libraryRoot: '/home/user/GutterPen',
+        rows: rows,
+      ),
+      Uri.parse('http://192.168.1.203:30035/exports/'),
+    );
+    expect(
+      exportDestinationUri(
+        dest: 'webdav-work',
         libraryRoot: '/home/user/GutterPen',
         rows: rows,
       ),

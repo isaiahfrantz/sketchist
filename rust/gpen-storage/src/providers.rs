@@ -97,8 +97,11 @@ impl Transport for LiveTransport {
 #[serde(rename_all = "camelCase")]
 pub enum ProviderKind {
     Local,
+    #[serde(alias = "webdav")]
     WebDav,
+    #[serde(alias = "gdrive")]
     GoogleDrive,
+    #[serde(alias = "icloud")]
     ICloud,
 }
 
@@ -113,11 +116,52 @@ impl ProviderKind {
     }
 }
 
-/// Per-provider connection settings, persisted as JSON next to the config.
+/// Normalize `dav://` → `http://` and `davs://` → `https://` so standard Linux/
+/// macOS file-manager WebDAV URIs work cleanly with reqwest.
+pub fn normalize_webdav_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("davs://") {
+        format!("https://{}", &trimmed[7..])
+    } else if lower.starts_with("dav://") {
+        format!("http://{}", &trimmed[6..])
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// True for loopback and private RFC-1918 / link-local / mDNS LAN hosts where
+/// cleartext `http://` / `dav://` is common (e.g. a home NAS on `192.168.x.x`).
+fn is_local_or_lan_host(host: &str) -> bool {
+    let h = host.trim_matches(['[', ']']).to_ascii_lowercase();
+    if matches!(h.as_str(), "localhost" | "127.0.0.1" | "::1")
+        || h.ends_with(".local")
+        || h.ends_with(".lan")
+        || h.ends_with(".home")
+    {
+        return true;
+    }
+    if let Ok(ip) = h.parse::<std::net::Ipv4Addr>() {
+        return ip.is_loopback() || ip.is_private() || ip.is_link_local();
+    }
+    if let Ok(ip) = h.parse::<std::net::Ipv6Addr>() {
+        return ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00;
+    }
+    false
+}
+
+/// Per-endpoint connection settings, persisted as JSON next to the config.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProviderConfig {
+    /// Unique endpoint identifier (e.g. `"webdav-home-nas"`). Empty on legacy
+    /// single-endpoint configs; filled on load/configure.
+    #[serde(default)]
+    pub id: String,
+    /// User-chosen unique display name (e.g. `"Home NAS"`).
+    #[serde(default)]
+    pub name: String,
     pub kind: ProviderKind,
-    /// WebDAV base URL (e.g. https://nas.example/dav/gpen).
+    /// WebDAV base URL (e.g. `https://nas.example/dav/gpen` or `dav://192.168.1.203:30035`).
     pub url: String,
     pub user: String,
     pub pass: String,
@@ -130,6 +174,8 @@ pub struct ProviderConfig {
 impl ProviderConfig {
     pub fn blank(kind: ProviderKind) -> Self {
         Self {
+            id: String::new(),
+            name: String::new(),
             kind,
             url: String::new(),
             user: String::new(),
@@ -144,27 +190,32 @@ impl ProviderConfig {
         match self.kind {
             ProviderKind::Local => Ok(()),
             ProviderKind::WebDav => {
-                let url = self.url.trim();
-                if url.is_empty() {
+                let normalized = normalize_webdav_url(&self.url);
+                if normalized.is_empty() {
                     return Err("WebDAV needs a URL".into());
                 }
-                // SEC-R3-03: https everywhere except explicit loopback dev,
-                // so Basic-Auth credentials never travel cleartext.
-                let lower = url.to_ascii_lowercase();
+                // SEC-R3-03: https/davs everywhere on the public internet;
+                // http/dav permitted on loopback and private LAN hosts (e.g. NAS).
+                let lower = normalized.to_ascii_lowercase();
                 let rest = if let Some(r) = lower.strip_prefix("https://") {
                     r
                 } else if let Some(r) = lower.strip_prefix("http://") {
-                    let host = r.split(['/', '?', '#']).next().unwrap_or("");
-                    let host = host.rsplit('@').next().unwrap_or(host);
-                    let host = host.split(':').next().unwrap_or(host);
-                    if !matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]") {
+                    let authority = r.split(['/', '?', '#']).next().unwrap_or("");
+                    let hostport = authority.rsplit('@').next().unwrap_or(authority);
+                    let host = if hostport.starts_with('[') {
+                        hostport.split(']').next().unwrap_or(hostport)
+                    } else {
+                        hostport.split(':').next().unwrap_or(hostport)
+                    };
+                    if !is_local_or_lan_host(host) {
                         return Err(
-                            "WebDAV needs https:// (http only on loopback)".into(),
+                            "WebDAV needs https:// or davs:// (http/dav allowed on loopback/LAN only)"
+                                .into(),
                         );
                     }
                     r
                 } else {
-                    return Err("WebDAV URL needs an http(s):// scheme".into());
+                    return Err("WebDAV URL needs an http(s):// or dav(s):// scheme".into());
                 };
                 if rest.is_empty() {
                     return Err("WebDAV URL needs a host".into());
@@ -299,7 +350,7 @@ pub struct WebDavStore {
 impl WebDavStore {
     pub fn new(base: String, user: String, pass: String, t: Box<dyn Transport>) -> Self {
         Self {
-            base: base.trim_end_matches('/').to_string(),
+            base: normalize_webdav_url(&base).trim_end_matches('/').to_string(),
             // BUG-R3-02: RFC 7617 scheme prefix; bare base64 401s everywhere.
             auth: format!("Basic {}", basic_auth(&user, &pass)),
             t,
@@ -1231,9 +1282,17 @@ mod tests {
     fn validate_enforces_https_and_safe_folder_ids() {
         let mut c = ProviderConfig::blank(ProviderKind::WebDav);
         c.url = "http://cloud.example.com/dav".into();
-        assert!(c.validate().is_err(), "cleartext basic auth");
+        assert!(c.validate().is_err(), "cleartext basic auth on public host");
+        c.url = "dav://cloud.example.com/dav".into();
+        assert!(c.validate().is_err(), "dav:// cleartext on public host");
         c.url = "http://localhost:8080/dav".into();
         assert!(c.validate().is_ok(), "loopback dev allowed");
+        c.url = "dav://192.168.1.203:30035".into();
+        assert!(c.validate().is_ok(), "private LAN dav:// allowed");
+        c.url = "http://10.0.0.5:8080/dav".into();
+        assert!(c.validate().is_ok(), "private LAN http:// allowed");
+        c.url = "davs://nas.example/dav".into();
+        assert!(c.validate().is_ok(), "davs:// maps to https://");
         c.url = "https://x.example/dav".into();
         assert!(c.validate().is_ok());
         c.url = "ftp://x.example".into();
