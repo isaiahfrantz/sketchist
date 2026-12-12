@@ -106,6 +106,15 @@ foreach(bundled_library ${PLUGIN_BUNDLED_LIBRARIES})
     COMPONENT Runtime)
 endforeach(bundled_library)
 
+# Bundle the Rust FFI library when present so host `flutter build linux`
+# outputs a self-contained, relocatable bundle/ directory.
+set(GPEN_FFI_LIB "${CMAKE_CURRENT_SOURCE_DIR}/../../rust/target/release/libgpen_ffi.so")
+if(EXISTS "${GPEN_FFI_LIB}")
+  install(FILES "${GPEN_FFI_LIB}"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+endif()
+
 # Copy the native assets provided by the hook/build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/linux/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"

@@ -1,0 +1,58 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
+    show ExternalLibrary;
+
+/// Candidate paths for a bundled `gpen_ffi` native library next to the
+/// compiled application executable (making release bundles fully relocatable).
+/// Returns the first existing path, or `null` in dev/test runs where the
+/// default `../rust/target/release/` bridge path should be used instead.
+String? bundledRustLibraryPath(
+  String executablePath, {
+  bool? isLinux,
+  bool? isMacOS,
+  bool? isWindows,
+  bool Function(String path)? fileExists,
+}) {
+  if (executablePath.isEmpty) return null;
+  final linux = isLinux ?? Platform.isLinux;
+  final mac = isMacOS ?? Platform.isMacOS;
+  final win = isWindows ?? Platform.isWindows;
+  final exists = fileExists ?? (String p) => File(p).existsSync();
+
+  final sep = win ? '\\' : '/';
+  final lastSlash = executablePath.lastIndexOf(RegExp(r'[/\\]'));
+  if (lastSlash < 0) return null;
+  final exeDir = executablePath.substring(0, lastSlash);
+
+  final candidates = <String>[
+    if (linux) ...[
+      '$exeDir/lib/libgpen_ffi.so',
+      '$exeDir/libgpen_ffi.so',
+    ],
+    if (mac) ...[
+      '$exeDir/../Frameworks/libgpen_ffi.dylib',
+      '$exeDir/libgpen_ffi.dylib',
+    ],
+    if (win) ...[
+      '$exeDir${sep}gpen_ffi.dll',
+      '$exeDir${sep}lib${sep}gpen_ffi.dll',
+    ],
+  ];
+  for (final c in candidates) {
+    if (exists(c)) return c;
+  }
+  return null;
+}
+
+/// Resolve a bundled `gpen_ffi` [ExternalLibrary] next to the executable so
+/// packaged desktop bundles work from any working directory and any install
+/// location. Returns `null` on web or in dev/test runs so [RustLib.init]
+/// falls back to its default loader configuration.
+ExternalLibrary? resolveBundledRustLibrary() {
+  if (kIsWeb) return null;
+  final path = bundledRustLibraryPath(Platform.resolvedExecutable);
+  if (path == null) return null;
+  return ExternalLibrary.open(path);
+}

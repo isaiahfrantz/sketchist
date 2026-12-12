@@ -22,6 +22,7 @@ import 'package:gutterpen/export.dart';
 import 'package:gutterpen/home.dart';
 import 'package:gutterpen/library.dart';
 import 'package:gutterpen/main.dart' show GutterPenApp;
+import 'package:gutterpen/native_lib.dart';
 import 'package:gutterpen/orientation.dart';
 import 'package:gutterpen/providers.dart';
 import 'package:gutterpen/raster_pane.dart';
@@ -3787,5 +3788,50 @@ void main() {
   test('colorName maps known inks', () {
     expect(colorName(const Color(0xFF101014)), 'black');
     expect(colorName(const Color(0xFFFF0000)), '#ff0000');
+  });
+
+  test('bundledRustLibraryPath resolves relocatable bundle lib per OS', () {
+    expect(
+      bundledRustLibraryPath(
+        '/opt/gutterpen/gutterpen',
+        isLinux: true,
+        isMacOS: false,
+        isWindows: false,
+        fileExists: (p) => p == '/opt/gutterpen/lib/libgpen_ffi.so',
+      ),
+      '/opt/gutterpen/lib/libgpen_ffi.so',
+    );
+    expect(
+      bundledRustLibraryPath(
+        '/Applications/GutterPen.app/Contents/MacOS/gutterpen',
+        isLinux: false,
+        isMacOS: true,
+        isWindows: false,
+        fileExists: (p) =>
+            p == '/Applications/GutterPen.app/Contents/MacOS/../Frameworks/libgpen_ffi.dylib',
+      ),
+      '/Applications/GutterPen.app/Contents/MacOS/../Frameworks/libgpen_ffi.dylib',
+    );
+    expect(
+      bundledRustLibraryPath(
+        r'C:\Apps\GutterPen\gutterpen.exe',
+        isLinux: false,
+        isMacOS: false,
+        isWindows: true,
+        fileExists: (p) => p == r'C:\Apps\GutterPen\gpen_ffi.dll',
+      ),
+      r'C:\Apps\GutterPen\gpen_ffi.dll',
+    );
+    // Dev/test run without a bundled library falls back to null.
+    expect(
+      bundledRustLibraryPath(
+        '/home/dev/flutter/build/linux/gutterpen',
+        isLinux: true,
+        isMacOS: false,
+        isWindows: false,
+        fileExists: (_) => false,
+      ),
+      isNull,
+    );
   });
 }

@@ -8,9 +8,9 @@
 # The repo is copied into the container MINUS rust/target, flutter/build,
 # flutter/.dart_tool and .git, so host tooling caches never see container-SDK
 # paths (a package_config.json pointing into /root/.pub-cache would break
-# host-side `flutter test`). The bundle is copied back to build/linux/ and the
-# binary runs on the host with cwd=flutter/ so the generated bridge's
-# '../rust/target/release/' io dir resolves to the host-built native lib.
+# host-side `flutter test`). The bundle is copied back to build/linux/bundle/
+# together with the host-built libgpen_ffi.so inside bundle/lib/, making
+# build/linux/bundle/ completely relocatable and runnable from any directory.
 set -eu
 cd "$(dirname "$0")/.."
 IMG="${GUTTERPEN_BUILD_IMG:-gutterpen-flutter-build:latest}"
@@ -48,21 +48,29 @@ build_in_container() {
       echo "bundle at: /out (host: build/linux/)"'
 }
 
-run_in_host() {
+stage_native_lib() {
   echo "==> native lib (host cargo, incremental)"
   (cd rust && cargo build -p gpen-ffi --release)
+  mkdir -p "$BUNDLE_DIR/bundle/lib"
+  cp -f rust/target/release/libgpen_ffi.so "$BUNDLE_DIR/bundle/lib/libgpen_ffi.so"
+  echo "relocatable bundle ready at: $BUNDLE_DIR/bundle/"
+}
+
+run_in_host() {
   local bin="$BUNDLE_DIR/bundle/gutterpen"
   [ -x "$bin" ] || { echo "bundle missing at $bin — run build first" >&2; exit 1; }
-  echo "==> launching (cwd=flutter so the bridge io dir resolves)"
-  (cd flutter && exec "$bin" "$@")
+  echo "==> launching relocatable bundle: $bin"
+  exec "$bin" "$@"
 }
 
 case "$MODE" in
   build)
     build_in_container
+    stage_native_lib
     ;;
   run)
     build_in_container
+    stage_native_lib
     run_in_host "$@"
     ;;
   shell)

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'bridge/frb_generated.dart';
 import 'home.dart';
 import 'lab.dart';
+import 'native_lib.dart';
 import 'orientation.dart';
 import 'viewport.dart';
 
@@ -13,11 +14,11 @@ const double tile = 256;
 
 Future<void> main() async {
   // BUG-FFI-01: the native library must be initialized before the first
-  // pointer event reaches the Rust-backed lab/stroke paths. Bundling the
-  // compiled lib per platform (Cargokit/build hooks) is the remaining step;
-  // `just ffi-lib` builds the host lib for desktop dev runs.
+  // pointer event reaches the Rust-backed lab/stroke paths. Prefer a bundled
+  // lib next to the executable (relocatable release bundles), falling back to
+  // `../rust/target/release/` for desktop dev/test runs (`just ffi-lib`).
   WidgetsFlutterBinding.ensureInitialized();
-  await RustLib.init();
+  await RustLib.init(externalLibrary: resolveBundledRustLibrary());
   runApp(const GutterPenApp(home: HomeGate()));
 }
 
