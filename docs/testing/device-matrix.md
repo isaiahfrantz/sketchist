@@ -1,20 +1,14 @@
 # Device test matrix
 
-Fill per release. Stylus-lab (`apps/stylus-lab`) is the probe tool;
-probe exports live in `docs/testing/probes/`, headed smoke evidence in
-`docs/testing/screenshots/`.
-
-- Probe every Chromium browser: `node scripts/probe-browsers.mjs`
-- Vivaldi quirk (this build hangs under playwright's pipe-launch and native
-  `--headless`; headed + CDP port works): `scripts/probe-vivaldi-cdp.mjs`
-- Headed smoke + screenshot: `node scripts/smoke-headed.mjs [browserExe]`
-- Full E2E against any browser: `GPEN_E2E_BROWSER=/path/to/browser pnpm test:e2e`
-- Clean-room build/test (no host toolchain): `podman build -t gutterpen-build . && podman run --rm gutterpen-build pnpm test`
-- Tablet/phone testing over wifi: `pnpm dev:lan` or `pnpm preview:lan`
-  (`scripts/serve-lan.sh`) serves the web app on `0.0.0.0` and prints the LAN
-  URL; on a plain-http origin persistence falls back to IndexedDB
-  (`e2e/idb-fallback.mjs` locks this in) — see dev-quickstart §"Testing on
-  tablets / other devices over LAN".
+Fill per release. **Current era (Flutter + Rust):** device testing is manual
+real-device runs — the browser-era probe tooling (stylus-lab, `probe-browsers.mjs`,
+`serve-lan.sh`, the browser E2E suite) was retired with the TS app (`f005dbe`);
+probe exports in `docs/testing/probes/` and smoke evidence in
+`docs/testing/screenshots/` below are historical. There is no Flutter
+`integration_test/` suite yet (HANDOVER Remaining #3/#6) — until one exists, fill
+this matrix by running the app on the device under test (`just container-build` →
+`build/linux/bundle/`, or `flutter run -d <device>` on Android), drawing with
+pen/finger/mouse, and recording pressure / tilt / palm rejection / latency feel.
 
 ## Stylus hardware inventory
 
@@ -36,8 +30,8 @@ form factor (pen tablet / pen display / pen PC), display server (Linux: X11 vs W
 | Ubuntu 26.10 / Wayland | Firefox 161.0.1 (snap) | expected ✓ | expected ✓ | expected ✓ | pending | n/a | pending | **Automation blocked**: snap confinement — playwright cannot launch the snap build (both wrapper and inner binary); run manually when convenient (FF ≥148 → rawUpdate per spec table) |
 | desktop Chrome | | | | | n/a | | | not installed on this box |
 | desktop Safari (rented Mac, later) | | | | | n/a | | | |
-| iPad (model, iPadOS) | Safari | | | | | | | pending TestFlight build (M6); web build testable **now** via `pnpm dev:lan` over wifi (IndexedDB fallback on plain http) |
-| iPad (model, iPadOS) | WKWebView (TestFlight) | | | | | | | pending (M6) |
-| Android tablet (model) | Chrome | | | | | | | pending (M6); web build testable **now** via `pnpm dev:lan` over wifi (IndexedDB fallback on plain http) |
+| iPad (model, iPadOS) | Sketchist iOS (TestFlight) | | | | | | | pending TestFlight build (M6); native build only — the web build is retired |
+| iPad (model, iPadOS) | Safari (reference only) | | | | | | | historical (TS era) |
+| Android tablet (model) | Sketchist Android | | | | | | | pending (M6); `flutter build apk` from the Linux dev box |
 
-Capability source: `detectStylusCapabilities` (API presence — `coalesced/predicted/altAzTilt/rawUpdate/secureContext` all true on every probed browser, localhost = secure context). Real-pen columns (pressure feel, hover, palm rejection, latency) need the hardware inventory filled — run stylus-lab on the pen device and export the JSON.
+Capability source (historical, TS era): `detectStylusCapabilities` (API presence — `coalesced/predicted/altAzTilt/rawUpdate/secureContext` all true on every probed browser, localhost = secure context). Real-pen columns (pressure feel, hover, palm rejection, latency) need the hardware inventory filled — run the Flutter app on the pen device and record what you observe. In the Flutter app, stylus input arrives as `PointerDeviceKind.stylus` samples (pressure/tilt natively; no coalesced/predicted event API — the Rust stabilizer does the smoothing).

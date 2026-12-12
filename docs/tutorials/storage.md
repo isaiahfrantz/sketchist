@@ -1,96 +1,116 @@
 # Storage setup & troubleshooting
 
-How GutterPen's storage systems connect, and what to do when one fails.
-(`DESIGN.md` §5.1 is the design source of truth.)
+How Sketchist's storage systems connect, and what to do when one fails.
+(`DESIGN.md` §5.1 is the design source of truth. This guide covers the current
+Flutter + Rust app — the browser-era version of this doc died with the TS app.)
 
-## Local disk
+## Where things live
 
-- **Browser storage (OPFS)** — default; lives inside the browser's own storage
-  area. Nothing to configure.
-- **Real folder** — File System Access API (Chromium/Edge desktop only). The
-  folder handle is persisted; the browser may ask you to re-grant permission
-  after a while ("choose the folder again" in the status line).
-- **Desktop app** — the export dialog's **Save to disk…** uses a native
-  Save-as… dialog and writes through the Electron main process: any folder you
-  like, no browser sandbox in the way. (Browser builds cannot open native
-  dialogs — that is the sandbox, not a bug.)
-- **Cloud sync without any API key** — install Google Drive for Desktop (or
-  rclone / Syncthing / Dropbox), let it create a local folder, then add a
-  **Local disk → real folder** storage pointing at that folder. The provider's
-  own client does the syncing; GutterPen never talks to Google at all.
+- **Library** (local): under `~/.local/share/sketchist/` — `library/index.json`
+  (book metadata), `books/<id>/book.json`, `docs/<docId>/tiles/<tx>,<ty>.png`
+  (raster tiles), `docs/<docId>/history.json` (persisted undo/redo tile diffs).
+  Layout details: `docs/format-v0.md`.
+- **Config & credentials**: `~/.config/sketchist/` (XDG) — `config.json` (library
+  pointer), `providers.json` (endpoint credentials, **0600**, atomic tmp+rename
+  writes), `settings.json` (shortcuts etc.). A legacy `~/.config/gutterpen/`
+  directory is migrated automatically on first run (credentials and 0600 perms
+  preserved; the old dir is left intact as a backup).
+- **Remote sync root**: `.books/<bookId>/` on the provider — SHA-256 manifest per
+  copy; conflict backups go to `copies/<copyId>/`.
+- Provider credentials are **never synced**: an `is_sync_excluded` denylist keeps
+  secret/internal paths out of `sync_two_way`.
 
-## WebDAV (Nextcloud, Koofr, NAS, …)
+## Provider setup (StorageDialog)
 
-Enter the server URL (e.g.
-`https://cloud.example.com/remote.php/dav/files/user/`), username and password,
-then **Test connection** (creates the target directory, default `gutterpen`).
+Open **Storage** from the bookshelf. Each provider kind supports **multiple named
+endpoints** (unique, case-insensitive names); **Test** verifies the connection
+before saving; endpoints can be Synced or Deleted individually. Import/export
+dialogs pick a destination by exact endpoint id. All three dialogs show live
+progress indicators and a collapsible activity trace.
 
-### "Cannot reach server …" / connection fails in the browser only
+### Local disk
 
-A web page may only talk to your server if the server answers the browser's
-**CORS preflight**. `PROPFIND`/`PUT` with an `Authorization` header are not
-"simple" requests, so the browser sends an `OPTIONS` first and the server must
-reply with `Access-Control-Allow-Origin` (matching your GutterPen origin),
-`Access-Control-Allow-Methods` (including `PROPFIND, MKCOL, PUT, DELETE`) and
-`Access-Control-Allow-Headers` (including `Authorization, Depth,
-Content-Type`). Native WebDAV clients ignore CORS — which is exactly why the
-server can work everywhere else but not in a browser tab.
+The default library root — any folder. (The browser-era OPFS / File-System-Access
+routes died with the web app.)
 
-- **Desktop app**: no server changes needed — the shell proxies WebDAV through
-  its main process (Node fetch), which is not CORS-bound.
-- **Browser**: enable CORS on the server, e.g. nginx:
+### WebDAV (Nextcloud, Koofr, NAS, …)
 
-  ```nginx
-  add_header Access-Control-Allow-Origin  "$http_origin" always;
-  add_header Access-Control-Allow-Methods "GET,PUT,PROPFIND,PROPPATCH,MKCOL,COPY,MOVE,DELETE,OPTIONS" always;
-  add_header Access-Control-Allow-Headers "Authorization,Depth,Content-Type,Destination,Overwrite" always;
-  if ($request_method = OPTIONS) { return 204; }
-  ```
+Enter the server URL, username, password. `dav://` / `davs://` are normalized to
+`http://` / `https://`; private-LAN hosts are accepted; non-loopback requires
+https by default. **Test connection** probes write access (`PROPFIND Depth: 1` +
+`PUT`/`DELETE`) and lists discovered writable subfolders when `/` is read-only.
 
-  Apache: equivalent `mod_headers` lines. Nextcloud: set
-  `cors.allowed-domains` in `config.php` to your GutterPen origin.
+Server-side behavior the client handles (hardened 2026-12-10→12):
 
-Other causes of "cannot reach server":
+- **MKCOL 403/409** on existing folders → treated as OK after a `PROPFIND Depth: 0`
+  check; MKCOL is sent canonical (no trailing slash).
+- **Apache `mod_dav` 301 → `<dir>/`** on MKCOL when the directory already exists →
+  proceeds straight to PUT (repeated exports/syncs to the same folder work).
+- Path-only `<*:href>` parsing (case/namespace-insensitive), percent-decoding,
+  2xx-gated PROPFIND, visited+depth loop guard, visited-host scoping for NAS
+  shared roots.
+- Shared reqwest client with connect/read timeouts + a 32 MB response cap; the
+  store mutex is released before network I/O.
 
-- **Mixed content** — an `https://` page cannot talk to an `http://` server.
-  Put TLS on the WebDAV server (or serve GutterPen over http locally).
-- **Untrusted TLS certificate** — self-signed NAS certs must be installed in
-  the OS/browser trust store first; browsers refuse them silently otherwise.
-- **Wrong URL shape** — point at the DAV root (for Nextcloud usually
-  `…/remote.php/dav/files/<user>/`), not the web UI root.
-- The error message now names these causes explicitly; the storage page's
-  "Connection fails in the browser? Server CORS help" panel has the snippets.
+No CORS or mixed-content concerns — the app talks HTTP natively (no browser).
+Untrusted TLS certificates (self-signed NAS) must be installed in the OS trust
+store; the client does not bypass verification.
 
-## Google Drive
+### Google Drive
 
-Two supported routes:
+The Rust provider takes a **Google Drive API access token** (paste it into the
+endpoint form) — the full in-app OAuth consent flow is deferred
+(`rust/sketchist-storage/src/providers.rs`). Drive v3 maps store paths to flat
+file names (`/` → `~`), with folder validation, `nextPageToken` pagination, and
+segment-boundary/`~`-escaping handled.
 
-1. **OAuth (API route)** — add a Google Drive storage, click **Connect Google
-   account**, approve. Scope is `drive.file`: GutterPen only ever sees the
-   files it created. Two sub-cases:
-   - *Bundled client ID*: if the build was made with
-     `VITE_GDRIVE_CLIENT_ID` set, no setup is needed at all — the form says so
-     and you just Connect. (App authors: create an OAuth **Web application**
-     client once in Google Cloud Console, authorize your origin(s); client IDs
-     are not secrets. Build with the env var set.)
-   - *Bring your own*: paste a client ID you created (Web application type,
-     this site's origin in "Authorized JavaScript origins").
-2. **No API at all** — Google Drive for Desktop (or rclone/Syncthing) + a
-   **Local disk → real folder** storage pointed at your Drive folder (see
-   above). The sync happens in Google's client; GutterPen only sees a folder.
+- **No-API-key route**: run Google Drive for Desktop (or rclone/Syncthing) and put
+  the library (or a book export folder) inside the synced folder — Sketchist only
+  ever sees a local folder.
 
-Why not an in-app browser around the Drive web page? Google blocks embedding
-its pages (X-Frame-Options / CSP), a web page cannot host an in-app browser at
-all, and automating Drive's UI would violate Google's terms and break on every
-release. The two routes above are the supported ones.
+### iCloud
 
-## SFTP (desktop app only)
+Capability-probed (iOS only) — ships with M6; not functional on desktop yet.
 
-Host/port/username/password; the target directory is created during
-**Test connection**. Implemented in the Electron main process (Node `ssh2`).
+### SFTP
 
-## Backups
+**Not ported** to the Flutter app (it was Electron-only in the TS era). Open
+parity gap — HANDOVER Remaining #5.
 
-**Full backup** zips the library (books, pages, docs — *not* storage configs,
-so secrets never leave the machine) and can download, email/share, or write to
-any configured system.
+## Book sync (`.books/`)
+
+Designate a sync location in StorageDialog, then use **Sync books** on the
+bookshelf (`BookSyncDialog`): push/pull per book, **pull as new local book**,
+**offload** (move a book off-device keeping a remote copy), multiple copies
+(primary + named backups), and selective remote-copy deletion. The manifest is a
+pure-Rust FIPS 180-4 SHA-256 over `.books/<bookId>/`; conflicts are backed up to
+`copies/<copyId>/` rather than overwritten. The editor also has
+**Page → Copy pages…** for copying pages between local books. `sync_two_way`
+fails fast on connectivity/auth errors, skips redundant GETs, and fast-uploads
+single-file exports. **Import from endpoint** on the bookshelf pulls books back
+onto this device.
+
+## Export destinations
+
+The export dialog writes into the library's `exports/` folder and can target a
+configured endpoint (exact endpoint id); sync errors are surfaced. **Email** is
+disabled with a tooltip + manual-export hint on platforms where `share_plus`
+file sharing is unimplemented (Linux/web). After any export, a folder icon opens
+the enclosing local `exports/` folder or the remote provider URL.
+
+## Troubleshooting
+
+- **"Google Drive needs an access token"** → paste a valid Drive API token; the
+  consent flow is deferred (see above).
+- **WebDAV 401** → check username/password; Basic auth is sent with the
+  `Basic ` scheme (fixed 2026-12-10).
+- **Sync/export hangs** → fixed 2026-12-12 (`strip_base` for root LAN URLs,
+  fail-fast on connectivity/auth, single-file fast-upload). For diagnostics set
+  `SKETCHIST_DEBUG_REMOTE=1` (or legacy `GPEN_DEBUG_REMOTE=1`): release builds
+  are otherwise silent; you get `[sketchist-remote]` stderr logs + HTTP traces.
+- **Read-only provider path** → the Test probe lists writable subfolders; point
+  the endpoint at one of them.
+- **Repeated exports to the same folder fail** → the Apache `mod_dav` 301-on-MKCOL
+  case is fixed (2026-12-12); update the app if you see it.
+- Traces: StorageDialog / Import / Export dialogs show live progress + a
+  collapsible trace box; non-2xx responses include sanitized body snippets.

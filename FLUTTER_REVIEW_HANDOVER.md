@@ -1,8 +1,15 @@
 # Flutter + Rust Review & Remediation Handover (Round 3)
 
 **Audited commit:** `d0b0b35` on branch `flutter` (`9dc1d42..d0b0b35`, 20 commits across 60 files)  
-**Audit date:** 2026-04-19  
+**Audit date:** 2026-12-10 (date typo "2026-04-19" corrected 2026-12-12 — `d0b0b35` is dated 2026-12-10)  
 **Focus areas:** Performance · Security · Correctness & Data Integrity · UI/UX & Feature Parity
+
+> **Status (2026-12-12):** all three remediation phases landed 2026-12-10 (Phase N
+> security/cloud hardening, Phase O canvas/persistence/input, Phase P export +
+> first-run UX — see HANDOVER.md *Last updated* + DESIGN.md §11). The Phase P
+> checkboxes below are checked to match; the round-3 gate numbers in §1.1 are the
+> point-in-time audit state, not current (current gates: HANDOVER.md). Remaining
+> follow-ups live in HANDOVER.md *Remaining*.
 
 ---
 
@@ -318,6 +325,6 @@ The Rust core crates (`gpen-core`, `gpen-ffi`) already implement almost all unde
 - [x] Share real `PointerEvent` → `SampleDto` conversion (`pressure`, `tilt`, `mouse` 0.5 sentinel, `invertedStylus` eraser) with `PageEditor`, queue `begin()` + initial pointer-down sample together on `_feedQ`, and handle `onPointerCancel` (`BUG-R3-04`).
 
 ### Phase P — Export, First-Run Mobile Storage & Core Editor UX (`BUG-R3-05`, `06`, `PERF-R3-02`, `UX-R3-02`, `03`)
-- [ ] Flush active page save before exporting, use `grid.copy_tiles_into` in `compose_page`, composite paper background + cells + balloons/lettering, add multi-page book PDF export, validate `scale`/`rgba.len()`, box-filter PDF downsampling, sync against `_dest` (reporting `syncResult.errors`), and use a real file-save picker/share flow for local exports (`BUG-R3-05`, `PERF-R3-02`).
-- [ ] Purge `docs/<page_doc_id>*` tiles on `library_delete_page` / `library_delete_cell`, use unique cell IDs, and align cell JSON with `gpen-core::cells` (`BUG-R3-06`).
-- [ ] Resolve writable app storage directory on iOS/Android/desktop (`WelcomeScreen`), format `updatedAt` timestamps cleanly, add delete confirmation dialogs for books & pages, enlarge swatches/buttons to `≥ 44×44 dp` with `Semantics` + active ring, pre-populate `StorageDialog` fields, and add mouse-wheel zoom / pan + Undo/Redo (`UX-R3-02`) before wiring the remaining tools, cell clipping/templates, selection bar, and lettering (`UX-R3-03`).
+- [x] Flush active page save before exporting, use `grid.copy_tiles_into` in `compose_page`, composite paper background + cells + balloons/lettering, add multi-page book PDF export, validate `scale`/`rgba.len()`, box-filter PDF downsampling, sync against `_dest` (reporting `syncResult.errors`), and use a real file-save picker/share flow for local exports (`BUG-R3-05`, `PERF-R3-02`) — *landed 2026-12-10 (Phase P parts 1–2) except **balloons/lettering export compositing** (the compositor paints paper + cells + borders, not top objects — open, HANDOVER Remaining #5).*
+- [x] Purge `docs/<page_doc_id>*` tiles on `library_delete_page` / `library_delete_cell`, use unique cell IDs, and align cell JSON with `gpen-core::cells` (`BUG-R3-06`) — *landed 2026-12-10 (Phase P part 1; cell JSON unified in gap-fix A).*
+- [x] Resolve writable app storage directory on iOS/Android/desktop (`WelcomeScreen`), format `updatedAt` timestamps cleanly, add delete confirmation dialogs for books & pages, enlarge swatches/buttons to `≥ 44×44 dp` with `Semantics` + active ring, pre-populate `StorageDialog` fields, and add mouse-wheel zoom / pan + Undo/Redo (`UX-R3-02`) before wiring the remaining tools, cell clipping/templates, selection bar, and lettering (`UX-R3-03`) — *landed 2026-12-10→12 (Phase P part 2 bundle + gap-fixes A/C/E/I + M5 lettering) except **first-run writable-directory resolution on iOS/Android** (open, HANDOVER Remaining #5).*
