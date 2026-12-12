@@ -17,6 +17,7 @@ import 'bridge/cells.dart';
 import 'bridge/library.dart';
 import 'bridge/selection.dart';
 import 'bridge/stroke.dart';
+import 'cell_editor.dart';
 import 'editor_widgets.dart';
 import 'library.dart';
 import 'providers.dart';
@@ -710,6 +711,7 @@ class PageEditorState extends State<PageEditor> {
   String? _pageId;
   List<PageRefDto> _pages = const [];
   List<String> _cellJson = const [];
+  List<ParsedCell> _parsedCells = const [];
   List<List<Offset>> _cellBorders = const [];
   List<_StyledCellBorder> _cellRenders = const [];
 
@@ -728,14 +730,32 @@ class PageEditorState extends State<PageEditor> {
   final ValueNotifier<Offset?> _hoverPos = ValueNotifier<Offset?>(null);
   Offset? _lastCursorPage;
 
-  // Cell authoring state: sidebar selection + vertex drag-edit, and the
-  // polygon-placement mode (tap corners on the page, Finish commits).
+  // Cell authoring state: sidebar/canvas selection, move/resize/rotate/vertex
+  // drag-edit, custom polygon placement, and freehand closed-loop drawing.
   String? _selectedCellId;
+  String? _hoveredCellId;
   bool _vertexEdit = false;
   int? _dragVertex;
   Offset? _dragPos;
   bool _polyMode = false;
   final List<Offset> _polyPts = [];
+  bool _polyNearStart = false;
+  bool _freehandMode = false;
+  final List<Offset> _freehandPts = [];
+  bool _freehandDrawing = false;
+  bool _freehandNearStart = false;
+
+  // Live cell manipulation state (cellEdit mode & vertex pulls).
+  CellHandleHit? _activeCellHandle;
+  ParsedCell? _dragStartCell;
+  Rect? _dragStartBounds;
+  Offset? _dragStartPage;
+  double _dragStartAngle = 0;
+  List<String>? _dragStartCellsJson;
+  (String, List<double>)? _dragLatestShape;
+  bool _previewInFlight = false;
+  (String, List<double>)? _previewQueuedShape;
+  double? _liveBorderWidth;
 
   bool _drawing = false;
   List<ToolDto> _tools = const [];
@@ -1298,6 +1318,7 @@ class PageEditorState extends State<PageEditor> {
   }
 
   String get _activeCursorToolKey {
+    if (_mode == 'cellEdit') return 'cellEdit';
     if (_mode == 'select') {
       return _selShapeTool == 'magic' ? 'magic' : 'select';
     }
@@ -1576,14 +1597,27 @@ class PageEditorState extends State<PageEditor> {
     if (_pageId == null) return;
     final choice = await showMenu<String>(
       context: context,
-      position: _menuBelow(_cellsBtnKey, width: 170),
+      position: _menuBelow(_cellsBtnKey, width: 210),
       items: [
         const PopupMenuItem(
           value: 'add',
           child: Row(children: [
-            Icon(Icons.crop_square, size: 18),
+            Icon(Icons.add_box_outlined, size: 18),
             SizedBox(width: 8),
-            Text('Add cell'),
+            Flexible(child: Text('Add cell', overflow: TextOverflow.ellipsis)),
+          ]),
+        ),
+        PopupMenuItem(
+          value: 'edit',
+          child: Row(children: [
+            const Icon(Icons.open_with, size: 18),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                _mode == 'cellEdit' ? 'Move / edit (active)' : 'Move / edit',
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
           ]),
         ),
         const PopupMenuItem(
@@ -1591,7 +1625,7 @@ class PageEditorState extends State<PageEditor> {
           child: Row(children: [
             Icon(Icons.grid_view, size: 18),
             SizedBox(width: 8),
-            Text('Layout'),
+            Flexible(child: Text('Layout', overflow: TextOverflow.ellipsis)),
           ]),
         ),
         const PopupMenuItem(
@@ -1599,15 +1633,20 @@ class PageEditorState extends State<PageEditor> {
           child: Row(children: [
             Icon(Icons.grid_on, size: 18),
             SizedBox(width: 8),
-            Text('Grid'),
+            Flexible(child: Text('Grid', overflow: TextOverflow.ellipsis)),
           ]),
         ),
         PopupMenuItem(
           value: 'polygon',
           child: Row(children: [
-            Icon(Icons.polyline, size: 18),
+            const Icon(Icons.polyline, size: 18),
             const SizedBox(width: 8),
-            Text(_polyMode ? 'Polygon (active)' : 'Polygon'),
+            Flexible(
+              child: Text(
+                _polyMode ? 'Polygon (active)' : 'Polygon',
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
           ]),
         ),
       ],
@@ -1616,6 +1655,12 @@ class PageEditorState extends State<PageEditor> {
     switch (choice) {
       case 'add':
         await _addCell();
+      case 'edit':
+        _commitFloatingPaste();
+        setState(() {
+          _mode = _mode == 'cellEdit' ? 'select' : 'cellEdit';
+          _hoveredCellId = null;
+        });
       case 'layout':
         await _pickLayout();
       case 'grid':
@@ -1624,6 +1669,10 @@ class PageEditorState extends State<PageEditor> {
         setState(() {
           _polyMode = !_polyMode;
           _polyPts.clear();
+          _polyNearStart = false;
+          _freehandMode = false;
+          _freehandPts.clear();
+          _freehandDrawing = false;
         });
     }
   }
@@ -1844,13 +1893,16 @@ class PageEditorState extends State<PageEditor> {
     if (!mounted) return;
     setState(() {
       _cellJson = cellJson;
+      _parsedCells = _parseAllCells(cellJson);
       _cellRenders = renders;
       _cellBorders = borders;
       _cellsByPage[id] = cellJson;
       _bordersByPage[id] = borders;
       if (cellJson.isNotEmpty) _expandedCellPages.add(id);
       _selectedCellId = null;
+      _hoveredCellId = null;
       _vertexEdit = false;
+      _liveBorderWidth = null;
     });
     await _refreshHistory();
     await _clipGutters();
@@ -2072,6 +2124,7 @@ class PageEditorState extends State<PageEditor> {
     final ids = {for (final raw in cellJson) _cellId(raw)};
     setState(() {
       _cellJson = cellJson;
+      _parsedCells = _parseAllCells(cellJson);
       _cellRenders = renders;
       _cellBorders = borders;
       _cellsByPage[pid] = cellJson;
@@ -2080,16 +2133,81 @@ class PageEditorState extends State<PageEditor> {
       if (_selectedCellId != null && !ids.contains(_selectedCellId)) {
         _selectedCellId = null;
         _vertexEdit = false;
+        _liveBorderWidth = null;
       }
     });
     await _clipGutters();
   }
 
+  List<ParsedCell> _parseAllCells(List<String> rawList) => [
+        for (final raw in rawList) ?parseCellJson(raw),
+      ];
+
+  ParsedCell? _parsedCellById(String? id) {
+    if (id == null) return null;
+    for (final c in _parsedCells) {
+      if (c.id == id) return c;
+    }
+    return null;
+  }
+
+  /// Open the Add Cell shape-chooser dialog: circle/oval, square/rect,
+  /// triangle, trapezoid (configurable point count), custom polygon, or
+  /// freehand closed-loop drawing.
   Future<void> _addCell() async {
     final pid = _pageId;
     if (pid == null) return;
-    await widget.library.addCell(widget.book.id, pid);
+    final choice = await showDialog<AddCellChoice>(
+      context: context,
+      builder: (_) => const AddCellDialog(),
+    );
+    if (choice == null || !mounted) return;
+    if (choice.kind == AddCellShapeKind.custom) {
+      setState(() {
+        _polyMode = true;
+        _polyPts.clear();
+        _polyNearStart = false;
+        _freehandMode = false;
+        _freehandPts.clear();
+        _freehandDrawing = false;
+        _freehandNearStart = false;
+      });
+      return;
+    }
+    if (choice.kind == AddCellShapeKind.freehand) {
+      setState(() {
+        _freehandMode = true;
+        _freehandPts.clear();
+        _freehandDrawing = false;
+        _freehandNearStart = false;
+        _polyMode = false;
+        _polyPts.clear();
+        _polyNearStart = false;
+      });
+      return;
+    }
+    final (kind, pts) = buildPresetCellShape(
+      choice,
+      pageW: pageW,
+      pageH: pageH,
+      existingCount: _cellJson.length,
+    );
+    final created = await widget.library.addShape(
+      widget.book.id,
+      pid,
+      kind,
+      pts,
+    );
     await _refreshCells();
+    if (!mounted) return;
+    if (created != null) {
+      setState(() {
+        _selectedCellId = created;
+        _mode = 'cellEdit';
+        _vertexEdit = false;
+        _liveBorderWidth = null;
+      });
+    }
   }
 
   /// Stock panel-grid template picker (gpen-core cells templates).
@@ -2127,6 +2245,7 @@ class PageEditorState extends State<PageEditor> {
   void _cancelPolygon() => setState(() {
         _polyMode = false;
         _polyPts.clear();
+        _polyNearStart = false;
       });
 
   Future<void> _finishPolygon() async {
@@ -2135,72 +2254,288 @@ class PageEditorState extends State<PageEditor> {
     final pts = <double>[
       for (final p in _polyPts) ...[p.dx, p.dy],
     ];
-    await widget.library.addShape(widget.book.id, pid, 'polygon', pts);
+    final created =
+        await widget.library.addShape(widget.book.id, pid, 'polygon', pts);
     setState(() {
       _polyMode = false;
       _polyPts.clear();
+      _polyNearStart = false;
     });
+    await _refreshCells();
+    if (!mounted || created == null) return;
+    setState(() {
+      _selectedCellId = created;
+      _mode = 'cellEdit';
+      _vertexEdit = false;
+      _liveBorderWidth = null;
+    });
+  }
+
+  void _cancelFreehand() => setState(() {
+        _freehandMode = false;
+        _freehandPts.clear();
+        _freehandDrawing = false;
+        _freehandNearStart = false;
+      });
+
+  Future<void> _finishFreehand() async {
+    final pid = _pageId;
+    if (pid == null || _freehandPts.length < 3) return;
+    final simplified = simplifyFreehandPath(_freehandPts);
+    if (simplified.length < 3) return;
+    final pts = <double>[
+      for (final p in simplified) ...[p.dx, p.dy],
+    ];
+    final created =
+        await widget.library.addShape(widget.book.id, pid, 'freehand', pts);
+    setState(() {
+      _freehandMode = false;
+      _freehandPts.clear();
+      _freehandDrawing = false;
+      _freehandNearStart = false;
+    });
+    await _refreshCells();
+    if (!mounted || created == null) return;
+    setState(() {
+      _selectedCellId = created;
+      _mode = 'cellEdit';
+      _vertexEdit = false;
+      _liveBorderWidth = null;
+    });
+  }
+
+  Future<void> _flipSelectedCell({required bool horizontal}) async {
+    final pid = _pageId;
+    final sel = _parsedCellById(_selectedCellId);
+    if (pid == null || sel == null) return;
+    final (kind, pts) = flipCellShape(sel, horizontal: horizontal);
+    await widget.library.updateShape(widget.book.id, pid, sel.id, kind, pts);
     await _refreshCells();
   }
 
-  /// Page-space vertices of the selected cell (for the drag-edit overlay).
-  /// Rect cells expand to all 4 corners `[TL, TR, BR, BL]` so every corner
-  /// gets an interactive handle (matching Rust `cells_move_vertex` promotion).
-  List<Offset>? get _selectedVertices {
-    final id = _selectedCellId;
-    if (id == null) return null;
-    for (final raw in _cellJson) {
-      if (_cellId(raw) != id) continue;
+  Future<void> _applyInlineCellStyle(
+    ParsedCell cell, {
+    double? borderWidth,
+    bool keepBorderWidth = true,
+    String? borderColorHex,
+    bool keepBorderColor = true,
+    bool? gutterEnabled,
+    bool? onTop,
+  }) async {
+    final pid = _pageId;
+    if (pid == null) return;
+    await widget.library.setCellStyle(
+      widget.book.id,
+      pid,
+      cell.id,
+      borderWidth: keepBorderWidth ? cell.borderWidth : borderWidth,
+      borderColor: keepBorderColor ? cell.borderColorHex : borderColorHex,
+      gutterEnabled: gutterEnabled ?? cell.gutterEnabled,
+      onTop: onTop ?? cell.onTop,
+    );
+    await _refreshCells();
+  }
+
+  Future<void> _pickInlineCellBorderColor(ParsedCell cell) async {
+    final current = cell.borderColorHex != null
+        ? parseHexColor(cell.borderColorHex, fallback: _borderColor)
+        : _borderColor;
+    final picked = await showDialog<Color>(
+      context: context,
+      builder: (_) => _InkPaletteDialog(initial: current),
+    );
+    if (picked == null || !mounted) return;
+    await _applyInlineCellStyle(
+      cell,
+      keepBorderColor: false,
+      borderColorHex: colorToHex(picked),
+    );
+  }
+
+  /// Apply a live preview list of cell JSON strings directly to the canvas
+  /// overlay (without disk I/O) so neighbor cells dynamically reform as the
+  /// user drags a cell or its handles.
+  Future<void> _applyLivePreviewJson(List<String> previewJson) async {
+    final renders = await _styledBordersFor(previewJson);
+    if (!mounted || _activeCellHandle == null) return;
+    final borders = [for (final r in renders) ...r.polygons];
+    setState(() {
+      _cellJson = previewJson;
+      _parsedCells = _parseAllCells(previewJson);
+      _cellRenders = renders;
+      _cellBorders = borders;
+    });
+  }
+
+  /// Local fallback updater when native Rust preview is absent (e.g., tests).
+  List<String> _replaceCellShapeInJson(
+    List<String> snapshot,
+    String id,
+    String kind,
+    List<double> points,
+  ) {
+    return [
+      for (final raw in snapshot)
+        if (_cellId(raw) == id)
+          (() {
+            try {
+              final map = jsonDecode(raw) as Map<String, dynamic>;
+              map['shape'] = {'kind': kind, 'points': points};
+              return jsonEncode(map);
+            } catch (_) {
+              return raw;
+            }
+          })()
+        else
+          raw,
+    ];
+  }
+
+  void _scheduleLiveReformPreview(
+    String cellId,
+    String kind,
+    List<double> points,
+  ) {
+    _dragLatestShape = (kind, points);
+    if (_previewInFlight) {
+      _previewQueuedShape = (kind, points);
+      return;
+    }
+    _runLiveReformPreview(cellId, kind, points);
+  }
+
+  Future<void> _runLiveReformPreview(
+    String cellId,
+    String kind,
+    List<double> points,
+  ) async {
+    final snapshot = _dragStartCellsJson;
+    if (snapshot == null) return;
+    _previewInFlight = true;
+    try {
+      List<String> nextJson;
       try {
-        final map = jsonDecode(raw) as Map<String, dynamic>;
-        final shape = map['shape'] as Map<String, dynamic>?;
-        if (shape == null) return const [];
-        final kind = shape['kind'] as String? ?? 'rect';
-        final flat = shape['points'];
-        if (kind == 'rect') {
-          if (flat is List && flat.length >= 4) {
-            final x0 = (flat[0] as num).toDouble();
-            final y0 = (flat[1] as num).toDouble();
-            final x1 = (flat[2] as num).toDouble();
-            final y1 = (flat[3] as num).toDouble();
-            final minX = math.min(x0, x1);
-            final maxX = math.max(x0, x1);
-            final minY = math.min(y0, y1);
-            final maxY = math.max(y0, y1);
-            return [
-              Offset(minX, minY),
-              Offset(maxX, minY),
-              Offset(maxX, maxY),
-              Offset(minX, maxY),
-            ];
-          }
-          if (shape['x'] != null) {
-            final x = (shape['x'] as num).toDouble();
-            final y = (shape['y'] as num).toDouble();
-            final w = (shape['w'] as num).toDouble();
-            final h = (shape['h'] as num).toDouble();
-            return [
-              Offset(x, y),
-              Offset(x + w, y),
-              Offset(x + w, y + h),
-              Offset(x, y + h),
-            ];
-          }
-          return const [];
-        }
-        if (flat is! List) return const [];
-        return [
-          for (var i = 0; i + 1 < flat.length; i += 2)
-            Offset(
-              (flat[i] as num).toDouble(),
-              (flat[i + 1] as num).toDouble(),
-            ),
-        ];
+        nextJson = await widget.library.previewReform(
+          snapshot,
+          cellId,
+          kind,
+          points,
+          _setupGutter,
+        );
       } catch (_) {
-        return const [];
+        nextJson = _replaceCellShapeInJson(snapshot, cellId, kind, points);
+      }
+      if (nextJson.isEmpty) {
+        nextJson = _replaceCellShapeInJson(snapshot, cellId, kind, points);
+      }
+      await _applyLivePreviewJson(nextJson);
+    } finally {
+      _previewInFlight = false;
+      final queued = _previewQueuedShape;
+      _previewQueuedShape = null;
+      if (queued != null && _activeCellHandle != null) {
+        _runLiveReformPreview(cellId, queued.$1, queued.$2);
       }
     }
-    return null;
+  }
+
+  void _updateCellTransformDrag(Offset pagePt) {
+    final hit = _activeCellHandle;
+    final start = _dragStartCell;
+    final startBounds = _dragStartBounds;
+    final startPage = _dragStartPage;
+    if (hit == null || start == null || startBounds == null || startPage == null) {
+      return;
+    }
+    final (String kind, List<double> pts) = switch (hit.kind) {
+      CellHandleKind.move => translateCellShape(start, pagePt - startPage),
+      CellHandleKind.vertex =>
+        moveCellVertex(start, hit.vertexIndex ?? 0, pagePt),
+      CellHandleKind.rotate => rotateCellShape(
+          start,
+          startBounds.center,
+          math.atan2(
+                pagePt.dy - startBounds.center.dy,
+                pagePt.dx - startBounds.center.dx,
+              ) -
+              _dragStartAngle,
+        ),
+      _ => resizeCellShape(start, startBounds, hit.kind, pagePt),
+    };
+    _scheduleLiveReformPreview(start.id, kind, pts);
+  }
+
+  Future<void> _commitCellTransformDrag() async {
+    final pid = _pageId;
+    final hit = _activeCellHandle;
+    final start = _dragStartCell;
+    final latest = _dragLatestShape;
+    final lastPt = _lastCursorPage;
+    setState(() {
+      _activeCellHandle = null;
+      _dragStartCell = null;
+      _dragStartBounds = null;
+      _dragStartPage = null;
+      _dragStartCellsJson = null;
+      _dragLatestShape = null;
+      _previewQueuedShape = null;
+    });
+    if (pid == null || hit == null || start == null || latest == null) return;
+    if (hit.kind == CellHandleKind.vertex &&
+        hit.vertexIndex != null &&
+        lastPt != null &&
+        start.allowsVertexEdit) {
+      await widget.library.moveVertex(
+        widget.book.id,
+        pid,
+        start.id,
+        hit.vertexIndex!,
+        lastPt.dx,
+        lastPt.dy,
+      );
+    } else {
+      await widget.library.updateShape(
+        widget.book.id,
+        pid,
+        start.id,
+        latest.$1,
+        latest.$2,
+      );
+    }
+    await _refreshCells();
+  }
+
+  Future<void> _cancelCellTransformDrag() async {
+    final snapshot = _dragStartCellsJson;
+    setState(() {
+      _activeCellHandle = null;
+      _dragStartCell = null;
+      _dragStartBounds = null;
+      _dragStartPage = null;
+      _dragStartCellsJson = null;
+      _dragLatestShape = null;
+      _previewQueuedShape = null;
+    });
+    if (snapshot != null) {
+      final renders = await _styledBordersFor(snapshot);
+      if (!mounted) return;
+      final borders = [for (final r in renders) ...r.polygons];
+      setState(() {
+        _cellJson = snapshot;
+        _parsedCells = _parseAllCells(snapshot);
+        _cellRenders = renders;
+        _cellBorders = borders;
+      });
+    }
+  }
+
+  /// Page-space vertices of the selected cell (for the drag-edit overlay).
+  /// Rect cells expand to all 4 corners `[TL, TR, BR, BL]`. Freehand and
+  /// ellipse cells do not expose individual vertex handles.
+  List<Offset>? get _selectedVertices {
+    final cell = _parsedCellById(_selectedCellId);
+    if (cell == null) return null;
+    return cell.editableVertices();
   }
 
   /// Vertex handles to draw (selected cell + live drag preview).
@@ -2320,9 +2655,44 @@ class PageEditorState extends State<PageEditor> {
                   cursor: SystemMouseCursors.none,
                   onHover: (e) {
                     _hoverPos.value = e.localPosition;
-                    _lastCursorPage = vp.screenToPage(e.localPosition);
+                    final pagePt = vp.screenToPage(e.localPosition);
+                    _lastCursorPage = pagePt;
+                    if (_polyMode && _polyPts.length >= 3) {
+                      final near = (vp.pageToScreen(_polyPts.first) -
+                                  e.localPosition)
+                              .distance <=
+                          18.0;
+                      if (near != _polyNearStart) {
+                        setState(() => _polyNearStart = near);
+                      }
+                    } else if (_freehandMode && _freehandPts.length >= 4) {
+                      final near = (vp.pageToScreen(_freehandPts.first) -
+                                  e.localPosition)
+                              .distance <=
+                          20.0;
+                      if (near != _freehandNearStart) {
+                        setState(() => _freehandNearStart = near);
+                      }
+                    } else if (_mode == 'cellEdit' &&
+                        _activeCellHandle == null) {
+                      final hit = hitTestCells(pagePt, _parsedCells);
+                      if (hit?.id != _hoveredCellId) {
+                        setState(() => _hoveredCellId = hit?.id);
+                      }
+                    }
                   },
-                  onExit: (_) => _hoverPos.value = null,
+                  onExit: (_) {
+                    _hoverPos.value = null;
+                    if (_hoveredCellId != null ||
+                        _polyNearStart ||
+                        _freehandNearStart) {
+                      setState(() {
+                        _hoveredCellId = null;
+                        _polyNearStart = false;
+                        _freehandNearStart = false;
+                      });
+                    }
+                  },
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
@@ -2351,8 +2721,101 @@ class PageEditorState extends State<PageEditor> {
                             return;
                           }
                           if (_polyMode) {
+                            // Clicking the starting free-end handle closes and
+                            // finishes the custom polygon cell.
+                            if (_polyPts.length >= 3 &&
+                                (vp.pageToScreen(_polyPts.first) -
+                                            e.localPosition)
+                                        .distance <=
+                                    18.0) {
+                              _finishPolygon();
+                              return;
+                            }
                             _polyPts.add(vp.screenToPage(e.localPosition));
                             setState(() {});
+                            return;
+                          }
+                          if (_freehandMode) {
+                            if (!_isDrawKind(e.kind)) return;
+                            final p = vp.screenToPage(e.localPosition);
+                            if (_freehandPts.isEmpty) {
+                              setState(() {
+                                _freehandPts.add(p);
+                                _freehandDrawing = true;
+                                _freehandNearStart = false;
+                              });
+                            } else if (_freehandPts.length >= 4 &&
+                                (vp.pageToScreen(_freehandPts.first) -
+                                            e.localPosition)
+                                        .distance <=
+                                    20.0) {
+                              _finishFreehand();
+                            } else {
+                              setState(() {
+                                _freehandDrawing = true;
+                                _freehandPts.add(p);
+                              });
+                            }
+                            return;
+                          }
+                          // Cell Move / Edit mode: direct handle manipulation
+                          // (vertex pull, rotate, enlarge/shrink, move) plus
+                          // click-to-select any cell on the page.
+                          if (_mode == 'cellEdit' && _isDrawKind(e.kind)) {
+                            final sel = _parsedCellById(_selectedCellId);
+                            if (sel != null) {
+                              final hit = hitTestCellGizmo(
+                                sel,
+                                vp,
+                                e.localPosition,
+                                allowTransformBox: true,
+                              );
+                              if (hit != null) {
+                                final p = vp.screenToPage(e.localPosition);
+                                final bounds = sel.bounds();
+                                setState(() {
+                                  _activeCellHandle = hit;
+                                  _dragStartCell = sel;
+                                  _dragStartBounds = bounds;
+                                  _dragStartPage = p;
+                                  _dragStartAngle = math.atan2(
+                                    p.dy - bounds.center.dy,
+                                    p.dx - bounds.center.dx,
+                                  );
+                                  _dragStartCellsJson =
+                                      List<String>.of(_cellJson);
+                                  _dragLatestShape = null;
+                                });
+                                return;
+                              }
+                            }
+                            final p = vp.screenToPage(e.localPosition);
+                            final hitCell = hitTestCells(p, _parsedCells);
+                            if (hitCell != null) {
+                              final bounds = hitCell.bounds();
+                              setState(() {
+                                _selectedCellId = hitCell.id;
+                                _hoveredCellId = hitCell.id;
+                                _vertexEdit = false;
+                                _liveBorderWidth = null;
+                                _activeCellHandle =
+                                    const CellHandleHit(CellHandleKind.move);
+                                _dragStartCell = hitCell;
+                                _dragStartBounds = bounds;
+                                _dragStartPage = p;
+                                _dragStartAngle = 0;
+                                _dragStartCellsJson =
+                                    List<String>.of(_cellJson);
+                                _dragLatestShape = null;
+                              });
+                            } else {
+                              setState(() {
+                                _selectedCellId = null;
+                                _hoveredCellId = null;
+                                _vertexEdit = false;
+                                _liveBorderWidth = null;
+                              });
+                            }
                             return;
                           }
                           // Vertex handle editing takes precedence over
@@ -2444,6 +2907,34 @@ class PageEditorState extends State<PageEditor> {
                             _panLast = e.position;
                             return;
                           }
+                          if (_freehandMode && _freehandDrawing) {
+                            final p = vp.screenToPage(e.localPosition);
+                            final startScreen =
+                                vp.pageToScreen(_freehandPts.first);
+                            final distToStart =
+                                (startScreen - e.localPosition).distance;
+                            if (_freehandPts.isEmpty ||
+                                (p - _freehandPts.last).distance >= 3.0) {
+                              _freehandPts.add(p);
+                            }
+                            if (_freehandPts.length >= 8 &&
+                                distToStart <= 18.0) {
+                              _freehandDrawing = false;
+                              _finishFreehand();
+                              return;
+                            }
+                            setState(() {
+                              _freehandNearStart =
+                                  _freehandPts.length >= 6 &&
+                                      distToStart <= 22.0;
+                            });
+                            return;
+                          }
+                          if (_activeCellHandle != null) {
+                            _updateCellTransformDrag(
+                                vp.screenToPage(e.localPosition));
+                            return;
+                          }
                           if (_floatingHandle != null) {
                             _updateFloatingDrag(
                                 vp.screenToPage(e.localPosition));
@@ -2469,6 +2960,24 @@ class PageEditorState extends State<PageEditor> {
                           if (_panDrag) {
                             _panDrag = false;
                             _panLast = null;
+                            return;
+                          }
+                          if (_freehandMode && _freehandDrawing) {
+                            _freehandDrawing = false;
+                            if (_freehandPts.length >= 6 &&
+                                _lastCursorPage != null &&
+                                (vp.pageToScreen(_freehandPts.first) -
+                                            vp.pageToScreen(_lastCursorPage!))
+                                        .distance <=
+                                    24.0) {
+                              _finishFreehand();
+                            } else {
+                              setState(() {});
+                            }
+                            return;
+                          }
+                          if (_activeCellHandle != null) {
+                            _commitCellTransformDrag();
                             return;
                           }
                           if (_floatingHandle != null) {
@@ -2506,6 +3015,10 @@ class PageEditorState extends State<PageEditor> {
                         },
                         onPointerCancel: (_) {
                           _swallowGestureAfterAutoHide = false;
+                          _freehandDrawing = false;
+                          if (_activeCellHandle != null) {
+                            _cancelCellTransformDrag();
+                          }
                           _floatingHandle = null;
                           _floatingDragStartPage = null;
                           _floatingStartRect = null;
@@ -2610,6 +3123,8 @@ class PageEditorState extends State<PageEditor> {
                               return;
                             }
                             if (_polyMode ||
+                                _freehandMode ||
+                                _activeCellHandle != null ||
                                 _selDragStart != null ||
                                 _floatingHandle != null ||
                                 _mode == 'eyedropper') {
@@ -2647,8 +3162,22 @@ class PageEditorState extends State<PageEditor> {
                             _cellRenders,
                             vp,
                             selectedCellId: _selectedCellId,
+                            hoveredCellId:
+                                _mode == 'cellEdit' ? _hoveredCellId : null,
+                            gizmo: _mode == 'cellEdit' &&
+                                    _selectedCellId != null &&
+                                    _parsedCellById(_selectedCellId) != null
+                                ? CellTransformGizmo.forCell(
+                                    _parsedCellById(_selectedCellId)!,
+                                    vp.scale,
+                                  )
+                                : null,
                             draggingVertex: _dragVertex != null,
                             polyPts: _polyPts,
+                            polyNearStart: _polyNearStart,
+                            freehandPts: _freehandPts,
+                            freehandNearStart: _freehandNearStart,
+                            hoverPagePt: _lastCursorPage,
                             handles: _vertexHandles(),
                             selRect: _selDragStart != null &&
                                     _selDragNow != null
@@ -2672,6 +3201,7 @@ class PageEditorState extends State<PageEditor> {
                           right: 0,
                           child: Center(
                             child: Material(
+                              key: const Key('custom-cell-banner'),
                               color:
                                   Theme.of(context).colorScheme.inverseSurface,
                               borderRadius: BorderRadius.circular(8),
@@ -2682,8 +3212,11 @@ class PageEditorState extends State<PageEditor> {
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
                                     Text(
-                                      'Polygon cell: tap to add corners '
-                                      '(${_polyPts.length})',
+                                      _polyPts.length < 3
+                                          ? 'Custom cell: click to place corners '
+                                              '(${_polyPts.length})'
+                                          : 'Custom cell: click green start handle '
+                                              'to finish (${_polyPts.length})',
                                       style: TextStyle(
                                         color: Theme.of(context)
                                             .colorScheme
@@ -2699,6 +3232,51 @@ class PageEditorState extends State<PageEditor> {
                                     ),
                                     TextButton(
                                       onPressed: _cancelPolygon,
+                                      child: const Text('Cancel'),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      if (_freehandMode)
+                        Positioned(
+                          top: 8,
+                          left: 0,
+                          right: 0,
+                          child: Center(
+                            child: Material(
+                              key: const Key('freehand-cell-banner'),
+                              color:
+                                  Theme.of(context).colorScheme.inverseSurface,
+                              borderRadius: BorderRadius.circular(8),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 12, vertical: 6),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      _freehandPts.isEmpty
+                                          ? 'Freehand cell: draw from start handle '
+                                              'and return to it to complete'
+                                          : 'Freehand cell: return to green start '
+                                              'handle to complete',
+                                      style: TextStyle(
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .onInverseSurface,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    if (_freehandPts.length >= 4)
+                                      TextButton(
+                                        onPressed: _finishFreehand,
+                                        child: const Text('Finish'),
+                                      ),
+                                    TextButton(
+                                      onPressed: _cancelFreehand,
                                       child: const Text('Cancel'),
                                     ),
                                   ],
@@ -2811,70 +3389,10 @@ class PageEditorState extends State<PageEditor> {
                             ),
                           ),
                         )
-                      else if (_selectedCellId != null)
-                        Positioned(
-                          left: 0,
-                          right: 0,
-                          bottom: 8,
-                          child: Center(
-                            child: Material(
-                              key: const Key('selected-cell-bar'),
-                              elevation: 4,
-                              borderRadius: BorderRadius.circular(10),
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .surfaceContainer,
-                              child: Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 8),
-                                child: SingleChildScrollView(
-                                  scrollDirection: Axis.horizontal,
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Text(
-                                        _selectedCellId!,
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .labelMedium,
-                                      ),
-                                      const SizedBox(width: 4),
-                                      _selBtn(
-                                        _vertexEdit
-                                            ? 'Done editing vertices'
-                                            : 'Edit vertices',
-                                        _vertexEdit
-                                            ? Icons.check
-                                            : Icons.edit_attributes,
-                                        () => setState(
-                                            () => _vertexEdit = !_vertexEdit),
-                                      ),
-                                      _selBtn(
-                                        'Cell style',
-                                        Icons.tune,
-                                        () =>
-                                            _openCellStyle(_selectedCellId!),
-                                      ),
-                                      _selBtn(
-                                        'Delete cell',
-                                        Icons.delete_outline,
-                                        () => _deleteCell(_selectedCellId!),
-                                      ),
-                                      _selBtn(
-                                        'Deselect cell',
-                                        Icons.close,
-                                        () => setState(() {
-                                          _selectedCellId = null;
-                                          _vertexEdit = false;
-                                        }),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
+                      else if (_selectedCellId != null &&
+                          _parsedCellById(_selectedCellId) != null)
+                        _selectedCellBar(
+                            context, _parsedCellById(_selectedCellId)!),
                       // Tool hover cursor: active tool icon with its top point
                       // aligned directly to the hovered pointer position.
                       ValueListenableBuilder<Offset?>(
@@ -3221,6 +3739,38 @@ class PageEditorState extends State<PageEditor> {
               ),
               onPressed: _pageId == null ? null : _showCellsMenu,
             ),
+            Semantics(
+              button: true,
+              selected: _mode == 'cellEdit',
+              label: 'Move / edit cells',
+              child: Tooltip(
+                message: 'Move / edit cells',
+                child: IconButton(
+                  key: const Key('tool-cell-edit'),
+                  icon: Icon(
+                    Icons.open_with,
+                    color: _mode == 'cellEdit'
+                        ? Theme.of(context).colorScheme.primary
+                        : null,
+                  ),
+                  style: _mode == 'cellEdit'
+                      ? IconButton.styleFrom(
+                          backgroundColor:
+                              Theme.of(context).colorScheme.primaryContainer,
+                        )
+                      : null,
+                  onPressed: _pageId == null
+                      ? null
+                      : () {
+                          _commitFloatingPaste();
+                          setState(() {
+                            _mode = _mode == 'cellEdit' ? 'select' : 'cellEdit';
+                            _hoveredCellId = null;
+                          });
+                        },
+                ),
+              ),
+            ),
             FilledButton.tonalIcon(
               icon: const Icon(Icons.file_download_outlined),
               label: const Text('Export'),
@@ -3333,6 +3883,188 @@ class PageEditorState extends State<PageEditor> {
     );
   }
 
+  Widget _selectedCellBar(BuildContext context, ParsedCell cell) {
+    final cs = Theme.of(context).colorScheme;
+    final effWidth =
+        (_liveBorderWidth ?? cell.borderWidth ?? _borderWidth).clamp(0.0, 12.0);
+    final effColor = cell.borderColorHex != null
+        ? parseHexColor(cell.borderColorHex, fallback: _borderColor)
+        : _borderColor;
+    return Positioned(
+      left: 0,
+      right: 0,
+      bottom: 8,
+      child: Center(
+        child: Material(
+          key: const Key('selected-cell-bar'),
+          elevation: 4,
+          borderRadius: BorderRadius.circular(10),
+          color: cs.surfaceContainer,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    cell.id,
+                    style: Theme.of(context).textTheme.labelMedium,
+                  ),
+                  const SizedBox(width: 8),
+                  Tooltip(
+                    message: 'Border thickness: ${effWidth.toStringAsFixed(1)}',
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.line_weight, size: 16),
+                        SizedBox(
+                          width: 96,
+                          child: Slider(
+                            key: const Key('inline-cell-border-slider'),
+                            min: 0,
+                            max: 12,
+                            divisions: 24,
+                            value: effWidth,
+                            label: effWidth.toStringAsFixed(1),
+                            onChanged: (v) {
+                              setState(() {
+                                _liveBorderWidth = v;
+                                _cellRenders = [
+                                  for (final r in _cellRenders)
+                                    r.id == cell.id
+                                        ? _StyledCellBorder(
+                                            id: r.id,
+                                            polygons: r.polygons,
+                                            borderWidth: v,
+                                            borderColor: r.borderColor,
+                                            gutterEnabled: r.gutterEnabled,
+                                            onTop: r.onTop,
+                                          )
+                                        : r,
+                                ];
+                              });
+                            },
+                            onChangeEnd: (v) async {
+                              setState(() => _liveBorderWidth = null);
+                              await _applyInlineCellStyle(
+                                cell,
+                                keepBorderWidth: false,
+                                borderWidth: v,
+                              );
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Tooltip(
+                    message: 'Cell border color: ${colorName(effColor)}',
+                    child: InkWell(
+                      key: const Key('inline-cell-border-color'),
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: () => _pickInlineCellBorderColor(cell),
+                      child: Padding(
+                        padding: const EdgeInsets.all(6),
+                        child: Container(
+                          width: 22,
+                          height: 22,
+                          decoration: BoxDecoration(
+                            color: effColor,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: cs.outline, width: 1.5),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  _selBtn(
+                    'Flip cell horizontal',
+                    Icons.flip,
+                    () => _flipSelectedCell(horizontal: true),
+                  ),
+                  _selBtn(
+                    'Flip cell vertical',
+                    Icons.flip,
+                    () => _flipSelectedCell(horizontal: false),
+                    quarterTurns: 1,
+                  ),
+                  Tooltip(
+                    message: cell.onTop
+                        ? 'In front (click to send behind)'
+                        : 'Behind (click to bring in front)',
+                    child: TextButton.icon(
+                      key: const Key('inline-cell-stacking-btn'),
+                      icon: Icon(
+                        cell.onTop ? Icons.flip_to_front : Icons.flip_to_back,
+                        size: 16,
+                      ),
+                      label: Text(cell.onTop ? 'In front' : 'Behind'),
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      onPressed: () => _applyInlineCellStyle(
+                        cell,
+                        onTop: !cell.onTop,
+                      ),
+                    ),
+                  ),
+                  Tooltip(
+                    message: cell.gutterEnabled
+                        ? 'Gutter on (other cells reform around this cell)'
+                        : 'Gutter off (allows overlap)',
+                    child: TextButton.icon(
+                      key: const Key('inline-cell-gutter-btn'),
+                      icon: Icon(
+                        cell.gutterEnabled ? Icons.grid_4x4 : Icons.layers,
+                        size: 16,
+                      ),
+                      label: Text(cell.gutterEnabled ? 'Gutter' : 'Overlap'),
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      onPressed: () => _applyInlineCellStyle(
+                        cell,
+                        gutterEnabled: !cell.gutterEnabled,
+                      ),
+                    ),
+                  ),
+                  if (cell.allowsVertexEdit)
+                    _selBtn(
+                      _vertexEdit ? 'Done editing vertices' : 'Edit vertices',
+                      _vertexEdit ? Icons.check : Icons.edit_attributes,
+                      () => setState(() => _vertexEdit = !_vertexEdit),
+                    ),
+                  _selBtn(
+                    'Cell style',
+                    Icons.tune,
+                    () => _openCellStyle(cell.id),
+                  ),
+                  _selBtn(
+                    'Delete cell',
+                    Icons.delete_outline,
+                    () => _deleteCell(cell.id),
+                  ),
+                  _selBtn(
+                    'Deselect cell',
+                    Icons.close,
+                    () => setState(() {
+                      _selectedCellId = null;
+                      _vertexEdit = false;
+                      _liveBorderWidth = null;
+                    }),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   static String _cellId(String raw) {
     try {
       final map = jsonDecode(raw) as Map<String, dynamic>;
@@ -3372,8 +4104,14 @@ class _CellOverlayPainter extends CustomPainter {
     this.cells,
     this.vp, {
     this.selectedCellId,
+    this.hoveredCellId,
+    this.gizmo,
     this.draggingVertex = false,
     this.polyPts = const [],
+    this.polyNearStart = false,
+    this.freehandPts = const [],
+    this.freehandNearStart = false,
+    this.hoverPagePt,
     this.handles = const [],
     this.selRect,
   }) : super(repaint: vp);
@@ -3381,12 +4119,20 @@ class _CellOverlayPainter extends CustomPainter {
   final List<_StyledCellBorder> cells;
   final CanvasViewport vp;
   final String? selectedCellId;
+  final String? hoveredCellId;
+  final CellTransformGizmo? gizmo;
   final bool draggingVertex;
 
-  /// In-progress polygon placement (page space).
+  /// In-progress custom polygon placement (page space).
   final List<Offset> polyPts;
+  final bool polyNearStart;
 
-  /// Vertex handles of the cell being drag-edited (page space).
+  /// In-progress freehand cell drawing (page space).
+  final List<Offset> freehandPts;
+  final bool freehandNearStart;
+  final Offset? hoverPagePt;
+
+  /// Vertex handles of the cell being drag-edited outside cellEdit mode.
   final List<Offset> handles;
 
   /// In-progress shape-selection drag box (page space).
@@ -3445,6 +4191,16 @@ class _CellOverlayPainter extends CustomPainter {
             Path.combine(PathOperation.difference, pageBoundsPath, higherUnion),
           );
         }
+        if (cell.id == hoveredCellId && cell.id != selectedCellId) {
+          canvas.drawPath(
+            cellPath,
+            Paint()
+              ..color = const Color(0xBBFF9800)
+              ..style = PaintingStyle.stroke
+              ..strokeJoin = StrokeJoin.miter
+              ..strokeWidth = (math.max(cell.borderWidth, 2.0) + 5) / s,
+          );
+        }
         if (cell.id == selectedCellId) {
           canvas.drawPath(
             cellPath,
@@ -3470,19 +4226,136 @@ class _CellOverlayPainter extends CustomPainter {
       }
     }
 
-    if (polyPts.length >= 2) {
-      final paint = Paint()
+    // Active Cell Move/Edit transform gizmo: dashed outer box, corner/edge
+    // resize squares, top-center rotate knob, and circular vertex handles
+    // (omitted on freehand & ellipse cells).
+    final g = gizmo;
+    if (g != null) {
+      final boxPaint = Paint()
+        ..color = const Color(0xCC1E88E5)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5 / s;
+      canvas.drawRect(g.boxRect, boxPaint);
+      // Stem to rotate handle
+      canvas.drawLine(g.boxRect.topCenter, g.rotateHandle, boxPaint);
+
+      final fill = Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.fill;
+      final stroke = Paint()
         ..color = const Color(0xFF1E88E5)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 2 / s;
-      final path = Path()..moveTo(polyPts.first.dx, polyPts.first.dy);
-      for (final p in polyPts.skip(1)) {
-        path.lineTo(p.dx, p.dy);
+
+      // Resize handles (squares)
+      final hs = 5 / s;
+      for (final pt in g.resizeHandles.values) {
+        final r = Rect.fromCenter(center: pt, width: hs * 2, height: hs * 2);
+        canvas.drawRect(r, fill);
+        canvas.drawRect(r, stroke);
       }
-      canvas.drawPath(path, paint);
+
+      // Rotate knob (circle with amber/blue accent)
+      canvas.drawCircle(g.rotateHandle, 6.5 / s, fill);
+      canvas.drawCircle(
+        g.rotateHandle,
+        6.5 / s,
+        Paint()
+          ..color = const Color(0xFFF57C00)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2 / s,
+      );
+
+      // Individual vertex handles (circles directly on vertices; empty for
+      // freehand & ellipse cells).
+      for (final v in g.vertexHandles) {
+        canvas.drawCircle(v, 5.5 / s, fill);
+        canvas.drawCircle(v, 5.5 / s, stroke);
+      }
     }
 
-    if (handles.isNotEmpty) {
+    // Custom polygon placement: connected segments + rubber-band preview +
+    // handle on every connection point + green closeable start handle.
+    if (polyPts.isNotEmpty) {
+      final linePaint = Paint()
+        ..color = const Color(0xFF1E88E5)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2 / s;
+      if (polyPts.length >= 2) {
+        final path = Path()..moveTo(polyPts.first.dx, polyPts.first.dy);
+        for (final p in polyPts.skip(1)) {
+          path.lineTo(p.dx, p.dy);
+        }
+        canvas.drawPath(path, linePaint);
+      }
+      if (hoverPagePt != null) {
+        canvas.drawLine(
+          polyPts.last,
+          polyNearStart ? polyPts.first : hoverPagePt!,
+          Paint()
+            ..color = const Color(0x881E88E5)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.5 / s,
+        );
+      }
+      final dot = Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.fill;
+      final ring = Paint()
+        ..color = const Color(0xFF1E88E5)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2 / s;
+      for (var i = 1; i < polyPts.length; i++) {
+        canvas.drawCircle(polyPts[i], 5.5 / s, dot);
+        canvas.drawCircle(polyPts[i], 5.5 / s, ring);
+      }
+      // Start handle (free end to click and attach/finish)
+      final startFill = Paint()
+        ..color = polyNearStart
+            ? const Color(0xFF2E7D32)
+            : (polyPts.length >= 3 ? const Color(0xFFE8F5E9) : Colors.white)
+        ..style = PaintingStyle.fill;
+      final startRing = Paint()
+        ..color = const Color(0xFF2E7D32)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.5 / s;
+      canvas.drawCircle(polyPts.first, (polyNearStart ? 9 : 7.5) / s, startFill);
+      canvas.drawCircle(polyPts.first, (polyNearStart ? 9 : 7.5) / s, startRing);
+    }
+
+    // Freehand cell drawing: path + green start handle to close on.
+    if (freehandPts.isNotEmpty) {
+      if (freehandPts.length >= 2) {
+        final path = Path()..moveTo(freehandPts.first.dx, freehandPts.first.dy);
+        for (final p in freehandPts.skip(1)) {
+          path.lineTo(p.dx, p.dy);
+        }
+        canvas.drawPath(
+          path,
+          Paint()
+            ..color = const Color(0xFF1E88E5)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2 / s
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round,
+        );
+      }
+      final startFill = Paint()
+        ..color = freehandNearStart
+            ? const Color(0xFF2E7D32)
+            : const Color(0xFFE8F5E9)
+        ..style = PaintingStyle.fill;
+      final startRing = Paint()
+        ..color = const Color(0xFF2E7D32)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.5 / s;
+      canvas.drawCircle(
+          freehandPts.first, (freehandNearStart ? 9.5 : 8) / s, startFill);
+      canvas.drawCircle(
+          freehandPts.first, (freehandNearStart ? 9.5 : 8) / s, startRing);
+    }
+
+    if (handles.isNotEmpty && g == null) {
       if (draggingVertex && handles.length >= 3) {
         canvas.drawPath(
           Path()..addPolygon(handles, true),
@@ -3522,8 +4395,14 @@ class _CellOverlayPainter extends CustomPainter {
   bool shouldRepaint(_CellOverlayPainter old) =>
       old.cells != cells ||
       old.selectedCellId != selectedCellId ||
+      old.hoveredCellId != hoveredCellId ||
+      old.gizmo != gizmo ||
       old.draggingVertex != draggingVertex ||
       old.polyPts != polyPts ||
+      old.polyNearStart != polyNearStart ||
+      old.freehandPts != freehandPts ||
+      old.freehandNearStart != freehandNearStart ||
+      old.hoverPagePt != hoverPagePt ||
       old.handles != handles ||
       old.selRect != selRect;
 }

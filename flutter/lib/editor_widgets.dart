@@ -58,6 +58,7 @@ IconData gimpToolIcon(String id) => switch (id) {
       'fill' => Icons.format_color_fill, // GIMP Bucket Fill
       'eyedropper' => Icons.colorize, // GIMP Color Picker
       'magic' => Icons.auto_fix_high, // GIMP Fuzzy / Magic Select
+      'cellEdit' => Icons.open_with, // Move / edit cells
       _ => Icons.create,
     };
 

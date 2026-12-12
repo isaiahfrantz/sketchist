@@ -22,6 +22,7 @@ import 'package:gutterpen/library.dart';
 import 'package:gutterpen/providers.dart';
 import 'package:gutterpen/raster_pane.dart';
 import 'package:gutterpen/bridge/stroke.dart';
+import 'package:gutterpen/cell_editor.dart';
 import 'package:gutterpen/selection.dart';
 import 'package:gutterpen/viewport.dart';
 
@@ -117,6 +118,10 @@ class FakeLibraryBackend implements LibraryBackend {
   final List<(String, String, double, double, String)> setupCalls = [];
   final List<(String, String, String, int, double, double)> moveVertexCalls =
       [];
+  final List<(String, String, String, List<double>)> addShapeCalls = [];
+  final List<(String, String, String, String, List<double>)> updateShapeCalls =
+      [];
+  int previewReformCalls = 0;
   final List<
       ({
         String bookId,
@@ -260,8 +265,16 @@ class FakeLibraryBackend implements LibraryBackend {
     String pageId,
     String kind,
     List<double> points,
-  ) async =>
-      null;
+  ) async {
+    addShapeCalls.add((bookId, pageId, kind, List<double>.of(points)));
+    final list = cellsByPage.putIfAbsent('$bookId/$pageId', () => []);
+    final id = 'cell-${list.length + 1}';
+    list.add(jsonEncode({
+      'id': id,
+      'shape': {'kind': kind, 'points': points},
+    }));
+    return id;
+  }
 
   @override
   Future<bool> moveVertex(
@@ -274,6 +287,52 @@ class FakeLibraryBackend implements LibraryBackend {
   ) async {
     moveVertexCalls.add((bookId, pageId, cellId, index, x, y));
     return true;
+  }
+
+  @override
+  Future<bool> updateShape(
+    String bookId,
+    String pageId,
+    String cellId,
+    String kind,
+    List<double> points,
+  ) async {
+    updateShapeCalls
+        .add((bookId, pageId, cellId, kind, List<double>.of(points)));
+    final list = cellsByPage['$bookId/$pageId'];
+    if (list != null) {
+      for (var i = 0; i < list.length; i++) {
+        final map = jsonDecode(list[i]) as Map<String, dynamic>;
+        if (map['id'] == cellId) {
+          map['shape'] = {'kind': kind, 'points': points};
+          list[i] = jsonEncode(map);
+          break;
+        }
+      }
+    }
+    return true;
+  }
+
+  @override
+  Future<List<String>> previewReform(
+    List<String> cellsJson,
+    String activeId,
+    String kind,
+    List<double> points,
+    double gutter,
+  ) async {
+    previewReformCalls++;
+    return [
+      for (final raw in cellsJson)
+        (() {
+          final map = jsonDecode(raw) as Map<String, dynamic>;
+          if (map['id'] == activeId) {
+            map['shape'] = {'kind': kind, 'points': points};
+            return jsonEncode(map);
+          }
+          return raw;
+        })(),
+    ];
   }
 
   @override
@@ -616,6 +675,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Add cell'));
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('add-cell-confirm')));
+    await tester.pumpAndSettle();
     // Return to the home shelf: PopScope flushes pageSave before popping,
     // then shelf reloads the updated book title and refreshed thumbnail.
     await tester.tap(find.byType(BackButton));
@@ -737,7 +798,15 @@ void main() {
     expect(find.text('Polygon'), findsOneWidget);
     await tester.tap(find.text('Add cell'));
     await tester.pumpAndSettle();
-    expect(find.text('cell-1'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('add-cell-confirm')));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('page-thumbnail-sidebar')),
+        matching: find.text('cell-1'),
+      ),
+      findsOneWidget,
+    );
     // Page connected popout exposes New, Delete, Clear
     await tester.tap(find.text('Page'));
     await tester.pumpAndSettle();
@@ -1411,16 +1480,28 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Add cell'));
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('add-cell-confirm')));
+    await tester.pumpAndSettle();
     expect(find.byType(InputChip), findsNothing);
-    expect(find.text('cell-1'), findsOneWidget);
+    final sidebar = find.byKey(const Key('page-thumbnail-sidebar'));
+    expect(
+      find.descendant(of: sidebar, matching: find.text('cell-1')),
+      findsOneWidget,
+    );
     // Collapse the cells list under p1 thumbnail
     await tester.tap(find.byKey(const Key('cells-toggle-p1')));
     await tester.pump();
-    expect(find.text('cell-1'), findsNothing);
+    expect(
+      find.descendant(of: sidebar, matching: find.text('cell-1')),
+      findsNothing,
+    );
     // Re-expand it
     await tester.tap(find.byKey(const Key('cells-toggle-p1')));
     await tester.pump();
-    expect(find.text('cell-1'), findsOneWidget);
+    expect(
+      find.descendant(of: sidebar, matching: find.text('cell-1')),
+      findsOneWidget,
+    );
     // Sidebar divider rail starts with left-pointing triangle; clicking hides
     // thumbnails, moves rail to x=0, and flips triangle to point right.
     expect(find.byKey(const Key('sidebar-tri-left')), findsOneWidget);
@@ -1841,6 +1922,281 @@ void main() {
     expect(st.borderColor, '#1976D2');
     expect(st.gutterEnabled, isFalse);
     expect(st.onTop, isFalse);
+  });
+
+  testWidgets(
+      'add cell dialog creates circle/oval, triangle, and configurable-point trapezoid',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final lib = FakeLibraryBackend(isConfigured: true);
+    lib.pagesByBook['b1'] = [const PageRefDto(id: 'p1', docId: 'b1--p1')];
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Circle / Oval
+    await tester.tap(find.text('Cells'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add cell'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('add-cell-circle')), findsOneWidget);
+    expect(find.byKey(const Key('add-cell-rect')), findsOneWidget);
+    expect(find.byKey(const Key('add-cell-triangle')), findsOneWidget);
+    expect(find.byKey(const Key('add-cell-trapezoid')), findsOneWidget);
+    expect(find.byKey(const Key('add-cell-custom')), findsOneWidget);
+    expect(find.byKey(const Key('add-cell-freehand')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('add-cell-circle')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('add-cell-confirm')));
+    await tester.pumpAndSettle();
+    expect(lib.addShapeCalls.last.$3, 'ellipse');
+    // Newly created circle is selected in cellEdit mode with 8 handles (oval stretching).
+    final overlay = tester.widget<CustomPaint>(
+      find.byKey(const Key('cell-overlay-paint')),
+    );
+    final dynamic painter = overlay.painter;
+    final gizmo = painter.gizmo as CellTransformGizmo;
+    expect(gizmo.resizeHandles.length, 8,
+        reason: 'circle/oval must expose cardinal + corner handles to stretch into oval');
+
+    // 2. Triangle (3 points)
+    await tester.tap(find.text('Cells'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add cell'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('add-cell-triangle')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('add-cell-confirm')));
+    await tester.pumpAndSettle();
+    expect(lib.addShapeCalls.last.$3, 'polygon');
+    expect(lib.addShapeCalls.last.$4.length, 6);
+
+    // 3. Trapezoid with configurable point count (drag slider up -> >4 points)
+    await tester.tap(find.text('Cells'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add cell'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('add-cell-trapezoid')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('add-cell-points-slider')), findsOneWidget);
+    await tester.drag(
+      find.byKey(const Key('add-cell-points-slider')),
+      const Offset(80, 0),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('add-cell-confirm')));
+    await tester.pumpAndSettle();
+    expect(lib.addShapeCalls.last.$3, 'polygon');
+    expect(lib.addShapeCalls.last.$4.length, greaterThan(8),
+        reason: 'increasing points slider creates N-point polygon');
+  });
+
+  testWidgets(
+      'custom polygon closes on clicking start handle; freehand closes on start handle and disables vertex editing',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final lib = FakeLibraryBackend(isConfigured: true);
+    lib.pagesByBook['b1'] = [const PageRefDto(id: 'p1', docId: 'b1--p1')];
+    final vp = CanvasViewport();
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          viewport: vp,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Custom polygon: click 3 points, then click back on start handle to close.
+    await tester.tap(find.text('Cells'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add cell'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('add-cell-custom')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('add-cell-confirm')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('custom-cell-banner')), findsOneWidget);
+
+    final paneTopLeft =
+        tester.getTopLeft(find.byKey(const Key('cell-overlay-paint')));
+    final p1 = paneTopLeft + vp.pageToScreen(const Offset(300, 300));
+    final p2 = paneTopLeft + vp.pageToScreen(const Offset(700, 300));
+    final p3 = paneTopLeft + vp.pageToScreen(const Offset(500, 700));
+    for (final pt in [p1, p2, p3, p1]) {
+      final g = await tester.startGesture(pt, kind: PointerDeviceKind.mouse);
+      await tester.pump();
+      await g.up();
+      await tester.pumpAndSettle();
+    }
+    expect(find.byKey(const Key('custom-cell-banner')), findsNothing,
+        reason: 'clicking start handle must close and finish custom polygon');
+    expect(lib.addShapeCalls, hasLength(1));
+    expect(lib.addShapeCalls.last.$3, 'polygon');
+    expect(lib.addShapeCalls.last.$4.length, 6);
+
+    // Freehand: draw from start handle around a loop and back to start handle.
+    await tester.tap(find.text('Cells'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add cell'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('add-cell-freehand')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('add-cell-confirm')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('freehand-cell-banner')), findsOneWidget);
+
+    final center = paneTopLeft + vp.pageToScreen(const Offset(900, 900));
+    const r = 60.0;
+    final start = center + const Offset(r, 0);
+    final fg = await tester.startGesture(start, kind: PointerDeviceKind.mouse);
+    await tester.pump();
+    for (var i = 1; i <= 12; i++) {
+      final a = (2 * 3.1415926535 * i) / 12;
+      final dx = r * (i == 12 ? 1.0 : (a == 0 ? 1.0 : (i == 3 ? 0.0 : (i == 6 ? -1.0 : (i == 9 ? 0.0 : (i < 3 || i > 9 ? 0.7 : -0.7))))));
+      final dy = r * (i == 12 ? 0.0 : (i == 3 ? 1.0 : (i == 6 ? 0.0 : (i == 9 ? -1.0 : (i < 6 ? 0.7 : -0.7)))));
+      await fg.moveTo(center + Offset(dx, dy));
+      await tester.pump();
+    }
+    await fg.up();
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('freehand-cell-banner')), findsNothing,
+        reason: 'returning to start handle must complete freehand cell');
+    expect(lib.addShapeCalls.last.$3, 'freehand');
+
+    // Freehand cell must NOT expose vertex handles or Edit vertices button,
+    // only resize, rotate, flip, and move.
+    expect(find.byTooltip('Edit vertices'), findsNothing);
+    final overlay = tester.widget<CustomPaint>(
+      find.byKey(const Key('cell-overlay-paint')),
+    );
+    final dynamic painter = overlay.painter;
+    final gizmo = painter.gizmo as CellTransformGizmo;
+    expect(gizmo.vertexHandles, isEmpty,
+        reason: 'freehand cells disallow individual vertex pulling');
+    expect(gizmo.resizeHandles.length, 8);
+
+    // Flip horizontal works on the freehand cell.
+    await tester.tap(find.byTooltip('Flip cell horizontal'));
+    await tester.pumpAndSettle();
+    expect(lib.updateShapeCalls, hasLength(1));
+    expect(lib.updateShapeCalls.single.$4, 'freehand');
+  });
+
+  testWidgets(
+      'move cell icon highlights on hover, drags with live reform, and inline bar edits thickness, color, and stacking',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final lib = FakeLibraryBackend(isConfigured: true);
+    lib.pagesByBook['b1'] = [const PageRefDto(id: 'p1', docId: 'b1--p1')];
+    lib.cellsByPage['b1/p1'] = [
+      '{"id":"cell-1","shape":{"kind":"rect","points":[200,200,600,600]}}',
+      '{"id":"cell-2","shape":{"kind":"rect","points":[700,200,1100,600]}}',
+    ];
+    final vp = CanvasViewport();
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          viewport: vp,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Activate Move / edit cells icon in toolbar.
+    await tester.tap(find.byKey(const Key('tool-cell-edit')));
+    await tester.pumpAndSettle();
+
+    // Hover over cell-1 -> border highlight activates on cell-1.
+    final paneTopLeft =
+        tester.getTopLeft(find.byKey(const Key('cell-overlay-paint')));
+    final cellCenter = paneTopLeft + vp.pageToScreen(const Offset(400, 400));
+    final hover = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await hover.addPointer(location: Offset.zero);
+    addTearDown(hover.removePointer);
+    await hover.moveTo(cellCenter);
+    await tester.pumpAndSettle();
+    final dynamic hoverPainter = tester
+        .widget<CustomPaint>(find.byKey(const Key('cell-overlay-paint')))
+        .painter;
+    expect(hoverPainter.hoveredCellId, 'cell-1');
+
+    // Click and drag cell-1 right -> live previewReform fires and updateShape commits.
+    final drag =
+        await tester.startGesture(cellCenter, kind: PointerDeviceKind.mouse);
+    await tester.pump();
+    await drag.moveTo(cellCenter + const Offset(50, 0));
+    await tester.pumpAndSettle();
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(lib.previewReformCalls, greaterThan(0),
+        reason: 'dragging a cell dynamically previews neighbor reforming');
+    expect(lib.updateShapeCalls, hasLength(1));
+    expect(lib.updateShapeCalls.single.$3, 'cell-1');
+
+    // Inline cell bar: slider changes border thickness, color picker changes
+    // color, and In front / Behind button toggles stacking.
+    expect(find.byKey(const Key('selected-cell-bar')), findsOneWidget);
+    await tester.drag(
+      find.byKey(const Key('inline-cell-border-slider')),
+      const Offset(40, 0),
+    );
+    await tester.pumpAndSettle();
+    expect(lib.cellStyleCalls, isNotEmpty);
+    expect(lib.cellStyleCalls.last.borderWidth, greaterThan(2.0));
+
+    await tester.tap(find.byKey(const Key('inline-cell-border-color')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Swatch: red'));
+    await tester.pumpAndSettle();
+    expect(lib.cellStyleCalls.last.borderColor, '#D32F2F');
+
+    expect(find.text('In front'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('inline-cell-stacking-btn')));
+    await tester.pumpAndSettle();
+    expect(lib.cellStyleCalls.last.onTop, isFalse);
+    expect(find.text('Behind'), findsOneWidget);
   });
 
   testWidgets('storage dialog configures a provider and syncs',

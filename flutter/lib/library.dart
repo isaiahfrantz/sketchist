@@ -39,6 +39,26 @@ abstract class LibraryBackend {
   /// Drag-edit: move one vertex of a cell shape (clamped to the page by core).
   Future<bool> moveVertex(String bookId, String pageId, String cellId, int index, double x, double y);
 
+  /// Replace a cell's full shape (move, resize, rotate, flip) and reform
+  /// overlapped `gutterEnabled` neighbors.
+  Future<bool> updateShape(
+    String bookId,
+    String pageId,
+    String cellId,
+    String kind,
+    List<double> points,
+  );
+
+  /// Pure in-memory preview of how neighbor cells reform around `activeId`
+  /// during an interactive drag (no disk writes).
+  Future<List<String>> previewReform(
+    List<String> cellsJson,
+    String activeId,
+    String kind,
+    List<double> points,
+    double gutter,
+  );
+
   /// Per-page layout setup (gutter + border thickness + border color). Named
   /// fetch/apply to avoid colliding with the generated bridge functions.
   Future<PageSetupDto?> fetchPageSetup(String bookId, String pageId);
@@ -159,6 +179,38 @@ class FfiLibraryBackend implements LibraryBackend {
   ) =>
       cellsMoveVertex(
           bookId: bookId, pageId: pageId, cellId: cellId, index: index, x: x, y: y);
+
+  @override
+  Future<bool> updateShape(
+    String bookId,
+    String pageId,
+    String cellId,
+    String kind,
+    List<double> points,
+  ) =>
+      cellsUpdateShape(
+        bookId: bookId,
+        pageId: pageId,
+        cellId: cellId,
+        kind: kind,
+        points: points,
+      );
+
+  @override
+  Future<List<String>> previewReform(
+    List<String> cellsJson,
+    String activeId,
+    String kind,
+    List<double> points,
+    double gutter,
+  ) =>
+      cellsPreviewReform(
+        cellsJson: cellsJson,
+        activeId: activeId,
+        kind: kind,
+        points: points,
+        gutter: gutter,
+      );
 
   @override
   Future<PageSetupDto?> fetchPageSetup(String bookId, String pageId) =>

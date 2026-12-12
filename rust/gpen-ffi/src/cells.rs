@@ -625,6 +625,11 @@ pub fn cells_move_vertex(
         let Some(parsed) = cell.get("shape").and_then(parse_cell_shape) else {
             return Some(false);
         };
+        // Freehand cells support only move/resize/rotate/flip — never
+        // individual vertex pulling.
+        if parsed.kind == CellShapeKind::Freehand {
+            return Some(false);
+        }
         // Promote 2-point rects to 4-corner polygons so all 4 corners can be
         // dragged independently into arbitrary quadrilaterals.
         let mut pts = if parsed.kind == CellShapeKind::Rect {
@@ -659,10 +664,130 @@ pub fn cells_move_vertex(
     .unwrap_or(false)
 }
 
+/// Replace a cell's full shape (move, resize/enlarge/shrink, rotate, flip, or
+/// multi-point update), clamping into the page box and dynamically reforming
+/// overlapped `gutterEnabled` cells around the new shape.
+#[frb]
+pub fn cells_update_shape(
+    book_id: String,
+    page_id: String,
+    cell_id: String,
+    kind: String,
+    points: Vec<f64>,
+) -> bool {
+    if !gpen_storage::valid_id(&book_id)
+        || !gpen_storage::valid_id(&page_id)
+        || !gpen_storage::valid_id(&cell_id)
+    {
+        return false;
+    }
+    let Some(shape_kind) = shape_kind_of(&kind) else {
+        return false;
+    };
+    if points.len() < 4 || points.len() % 2 != 0 || points.iter().any(|v| !v.is_finite()) {
+        return false;
+    }
+    let page_box = cg::Box {
+        x: 0.0,
+        y: 0.0,
+        w: CELL_PAGE_W,
+        h: CELL_PAGE_H,
+    };
+    let raw_shape = CellShape {
+        kind: shape_kind,
+        points: points
+            .chunks_exact(2)
+            .map(|p| Pt { x: p[0], y: p[1] })
+            .collect(),
+    };
+    let shifted = cg::clamp_shape_to_box(&raw_shape, page_box);
+    let clamped = CellShape {
+        kind: shifted.kind,
+        points: shifted
+            .points
+            .into_iter()
+            .map(|p| cg::clamp_point_to_box(p, page_box))
+            .collect(),
+    };
+    crate::library::library(|l| {
+        let mut file = l.load_book(&book_id)?;
+        let page = file.pages.get_mut(&page_id)?;
+        let Some(cell) = page
+            .cells
+            .iter_mut()
+            .find(|c| c["id"].as_str() == Some(cell_id.as_str()))
+        else {
+            return Some(false);
+        };
+        cell["shape"] = shape_to_json(&clamped);
+        let gutter = page.setup.gutter;
+        reform_cells_around(&mut page.cells, &cell_id, gutter);
+        l.save_book(&mut file).ok()?;
+        Some(true)
+    })
+    .unwrap_or(false)
+}
+
+/// Pure in-memory preview of how all other `gutterEnabled` cells reform around
+/// `active_id` during a live move/resize/rotate/vertex drag (runs against the
+/// pre-drag snapshot so moving back restores neighbors without leaving trails).
+#[frb]
+pub fn cells_preview_reform(
+    cells_json: Vec<String>,
+    active_id: String,
+    kind: String,
+    points: Vec<f64>,
+    gutter: f64,
+) -> Vec<String> {
+    let Some(shape_kind) = shape_kind_of(&kind) else {
+        return cells_json;
+    };
+    if points.len() < 4 || points.len() % 2 != 0 || points.iter().any(|v| !v.is_finite()) {
+        return cells_json;
+    }
+    let mut cells: Vec<serde_json::Value> = cells_json
+        .iter()
+        .filter_map(|s| serde_json::from_str(s).ok())
+        .collect();
+    if cells.len() != cells_json.len() {
+        return cells_json;
+    }
+    let page_box = cg::Box {
+        x: 0.0,
+        y: 0.0,
+        w: CELL_PAGE_W,
+        h: CELL_PAGE_H,
+    };
+    let raw_shape = CellShape {
+        kind: shape_kind,
+        points: points
+            .chunks_exact(2)
+            .map(|p| Pt { x: p[0], y: p[1] })
+            .collect(),
+    };
+    let shifted = cg::clamp_shape_to_box(&raw_shape, page_box);
+    let clamped = CellShape {
+        kind: shifted.kind,
+        points: shifted
+            .points
+            .into_iter()
+            .map(|p| cg::clamp_point_to_box(p, page_box))
+            .collect(),
+    };
+    if let Some(cell) = cells
+        .iter_mut()
+        .find(|c| c["id"].as_str() == Some(active_id.as_str()))
+    {
+        cell["shape"] = shape_to_json(&clamped);
+    }
+    reform_cells_around(&mut cells, &active_id, gutter.clamp(0.0, 200.0));
+    cells.iter().map(|c| c.to_string()).collect()
+}
+
 /// Update per-cell border width/color overrides, gutter toggle, and overlap
-/// stacking (`on_top` when `gutter_enabled == false`). Passing `None` for
+/// stacking (`on_top` / in-front vs behind). Passing `None` for
 /// `border_width` or `None`/empty for `border_color` clears the override to
-/// inherit the page-wide default.
+/// inherit the page-wide default. Also updates cell z-order in `page.cells`.
 #[frb]
 pub fn cells_set_style(
     book_id: String,
@@ -682,14 +807,14 @@ pub fn cells_set_style(
     crate::library::library(|l| {
         let mut file = l.load_book(&book_id)?;
         let page = file.pages.get_mut(&page_id)?;
-        let Some(cell) = page
+        let Some(pos) = page
             .cells
-            .iter_mut()
-            .find(|c| c["id"].as_str() == Some(cell_id.as_str()))
+            .iter()
+            .position(|c| c["id"].as_str() == Some(cell_id.as_str()))
         else {
             return Some(false);
         };
-        let Some(obj) = cell.as_object_mut() else {
+        let Some(obj) = page.cells[pos].as_object_mut() else {
             return Some(false);
         };
         match border_width {
@@ -716,6 +841,13 @@ pub fn cells_set_style(
         }
         obj.insert("gutterEnabled".to_string(), serde_json::json!(gutter_enabled));
         obj.insert("onTop".to_string(), serde_json::json!(on_top));
+        // Keep z-order aligned with In front (end of list) / Behind (start).
+        let item = page.cells.remove(pos);
+        if on_top {
+            page.cells.push(item);
+        } else {
+            page.cells.insert(0, item);
+        }
         let gutter = page.setup.gutter;
         if gutter_enabled {
             reform_cells_around(&mut page.cells, &cell_id, gutter);
@@ -1055,10 +1187,85 @@ mod tests {
             false
         ));
         let cells = crate::library::library_cells(book, page);
-        let v_corner: serde_json::Value = serde_json::from_str(&cells[1]).unwrap();
+        // Setting on_top=false moves the cell behind (index 0).
+        let v_corner: serde_json::Value = serde_json::from_str(&cells[0]).unwrap();
+        assert_eq!(v_corner["id"], corner);
         assert_eq!(v_corner["borderWidth"], 8.0);
         assert_eq!(v_corner["borderColor"], "#D32F2F");
         assert_eq!(v_corner["gutterEnabled"], false);
         assert_eq!(v_corner["onTop"], false);
+    }
+
+    #[test]
+    fn update_shape_reforms_neighbors_and_freehand_rejects_vertex_edit() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (book, page) = setup("update-shape");
+        let a = cells_add_shape(
+            book.clone(),
+            page.clone(),
+            "rect".into(),
+            vec![100.0, 100.0, 400.0, 400.0],
+        )
+        .unwrap();
+        let b = cells_add_shape(
+            book.clone(),
+            page.clone(),
+            "rect".into(),
+            vec![500.0, 100.0, 900.0, 500.0],
+        )
+        .unwrap();
+        let free = cells_add_shape(
+            book.clone(),
+            page.clone(),
+            "freehand".into(),
+            vec![100.0, 700.0, 300.0, 700.0, 250.0, 900.0, 120.0, 880.0],
+        )
+        .unwrap();
+
+        // Freehand cells reject individual vertex edits.
+        assert!(!cells_move_vertex(
+            book.clone(),
+            page.clone(),
+            free.clone(),
+            0,
+            150.0,
+            720.0
+        ));
+
+        // Live preview reforms neighbor `b` in memory without modifying `snapshot`.
+        let snapshot = crate::library::library_cells(book.clone(), page.clone());
+        let preview = cells_preview_reform(
+            snapshot.clone(),
+            a.clone(),
+            "rect".into(),
+            vec![350.0, 100.0, 650.0, 400.0],
+            20.0,
+        );
+        let vb_prev: serde_json::Value = preview
+            .iter()
+            .filter_map(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+            .find(|v| v["id"] == b)
+            .unwrap();
+        let pb_prev = cg::shape_polygon(&parse_cell_shape(&vb_prev["shape"]).unwrap());
+        assert!(!cg::point_in_polygon(Pt { x: 550.0, y: 200.0 }, &pb_prev));
+        assert!(cg::point_in_polygon(Pt { x: 850.0, y: 450.0 }, &pb_prev));
+
+        // Committing the moved shape persists the reform on disk.
+        assert!(cells_update_shape(
+            book.clone(),
+            page.clone(),
+            a,
+            "rect".into(),
+            vec![350.0, 100.0, 650.0, 400.0]
+        ));
+        let persisted = crate::library::library_cells(book, page);
+        let vb: serde_json::Value = persisted
+            .iter()
+            .filter_map(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+            .find(|v| v["id"] == b)
+            .unwrap();
+        let pb = cg::shape_polygon(&parse_cell_shape(&vb["shape"]).unwrap());
+        assert!(!cg::point_in_polygon(Pt { x: 550.0, y: 200.0 }, &pb));
+        assert!(cg::point_in_polygon(Pt { x: 850.0, y: 450.0 }, &pb));
     }
 }

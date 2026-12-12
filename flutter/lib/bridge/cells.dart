@@ -140,10 +140,44 @@ Future<bool> cellsMoveVertex({
   y: y,
 );
 
+/// Replace a cell's full shape (move, resize/enlarge/shrink, rotate, flip, or
+/// multi-point update), clamping into the page box and dynamically reforming
+/// overlapped `gutterEnabled` cells around the new shape.
+Future<bool> cellsUpdateShape({
+  required String bookId,
+  required String pageId,
+  required String cellId,
+  required String kind,
+  required List<double> points,
+}) => RustLib.instance.api.crateCellsCellsUpdateShape(
+  bookId: bookId,
+  pageId: pageId,
+  cellId: cellId,
+  kind: kind,
+  points: points,
+);
+
+/// Pure in-memory preview of how all other `gutterEnabled` cells reform around
+/// `active_id` during a live move/resize/rotate/vertex drag (runs against the
+/// pre-drag snapshot so moving back restores neighbors without leaving trails).
+Future<List<String>> cellsPreviewReform({
+  required List<String> cellsJson,
+  required String activeId,
+  required String kind,
+  required List<double> points,
+  required double gutter,
+}) => RustLib.instance.api.crateCellsCellsPreviewReform(
+  cellsJson: cellsJson,
+  activeId: activeId,
+  kind: kind,
+  points: points,
+  gutter: gutter,
+);
+
 /// Update per-cell border width/color overrides, gutter toggle, and overlap
-/// stacking (`on_top` when `gutter_enabled == false`). Passing `None` for
+/// stacking (`on_top` / in-front vs behind). Passing `None` for
 /// `border_width` or `None`/empty for `border_color` clears the override to
-/// inherit the page-wide default.
+/// inherit the page-wide default. Also updates cell z-order in `page.cells`.
 Future<bool> cellsSetStyle({
   required String bookId,
   required String pageId,
