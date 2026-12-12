@@ -4070,4 +4070,58 @@ void main() {
         reason: 'style dialog persists the border change');
     expect(lettering.updated.last, contains('"borderWidth":4.5'));
   });
+
+  testWidgets('sidebar auto-hides with the toolbar auto-hide option',
+      (tester) async {
+    final lib = FakeLibraryBackend(isConfigured: true);
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          selectionBackend: FakeSelectionBackend(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Docked by default; the rail button hides/shows it.
+    expect(find.byKey(const Key('page-thumbnail-sidebar')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('sidebar-collapse-rail')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('page-thumbnail-sidebar')), findsNothing);
+    await tester.tap(find.byKey(const Key('sidebar-collapse-rail')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('page-thumbnail-sidebar')), findsOneWidget);
+
+    // Toolbar auto-hide on: the sidebar hides and offers an edge handle.
+    await tester.tap(find.byKey(const Key('toolbar-autohide-toggle')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('page-thumbnail-sidebar')), findsNothing,
+        reason: 'sidebar auto-hides with the toolbar option');
+    expect(find.byKey(const Key('sidebar-autohide-handle')), findsOneWidget);
+
+    // The edge handle temporarily shows it as an overlay.
+    await tester.tap(find.byKey(const Key('sidebar-autohide-handle')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('page-thumbnail-sidebar')), findsOneWidget);
+
+    // A canvas touch hides it again (and is swallowed, like the toolbar).
+    final canvas = tester.getRect(find.byType(RasterPane));
+    final gesture = await tester.startGesture(
+      Offset(canvas.center.dx, canvas.center.dy),
+      kind: PointerDeviceKind.mouse,
+    );
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('page-thumbnail-sidebar')), findsNothing,
+        reason: 'canvas touch dismisses the temporary sidebar');
+  });
 }

@@ -770,6 +770,7 @@ class PageEditorState extends State<PageEditor> {
   bool _sidebarExpanded = true;
   bool _toolbarAutoHide = false;
   bool _toolbarOverlayOpen = false;
+  bool _sidebarOverlayOpen = false;
   bool _swallowGestureAfterAutoHide = false;
   final Map<String, ui.Image> _pageThumbs = <String, ui.Image>{};
   final Map<String, List<String>> _cellsByPage = <String, List<String>>{};
@@ -3625,7 +3626,7 @@ class PageEditorState extends State<PageEditor> {
   Widget _workspaceRow(BuildContext context) {
     return Row(
       children: [
-        if (_sidebarExpanded) _pageList(),
+        if (_sidebarExpanded && !_toolbarAutoHide) _pageList(),
         SidebarCollapseRail(
           expanded: _sidebarExpanded,
           onToggle: () => setState(() => _sidebarExpanded = !_sidebarExpanded),
@@ -3707,8 +3708,12 @@ class PageEditorState extends State<PageEditor> {
                           _lastCursorPage = vp.screenToPage(e.localPosition);
                           // Autohide toolbar dismissal: initial touch on the
                           // drawing area hides the overlay without marking.
-                          if (_toolbarAutoHide && _toolbarOverlayOpen) {
-                            setState(() => _toolbarOverlayOpen = false);
+                          if (_toolbarAutoHide &&
+                              (_toolbarOverlayOpen || _sidebarOverlayOpen)) {
+                            setState(() {
+                              _toolbarOverlayOpen = false;
+                              _sidebarOverlayOpen = false;
+                            });
                             _swallowGestureAfterAutoHide = true;
                             return;
                           }
@@ -4649,6 +4654,21 @@ class PageEditorState extends State<PageEditor> {
                   AutoHideCornerHandle(
                     onTap: () => setState(() => _toolbarOverlayOpen = true),
                   ),
+                if (_sidebarOverlayOpen)
+                  Positioned(
+                    top: 0,
+                    bottom: 0,
+                    left: 0,
+                    child: Material(
+                      elevation: 6,
+                      color: Theme.of(context).colorScheme.surface,
+                      child: _pageList(),
+                    ),
+                  )
+                else if (_sidebarExpanded)
+                  AutoHideEdgeHandle(
+                    onTap: () => setState(() => _sidebarOverlayOpen = true),
+                  ),
               ],
             )
           : Column(
@@ -4768,9 +4788,11 @@ class PageEditorState extends State<PageEditor> {
                   // and shrinks the drawing area back into the docked Column.
                   _toolbarAutoHide = false;
                   _toolbarOverlayOpen = false;
+                  _sidebarOverlayOpen = false;
                 } else {
                   _toolbarAutoHide = true;
                   _toolbarOverlayOpen = false;
+                  _sidebarOverlayOpen = false;
                 }
               }),
             ),

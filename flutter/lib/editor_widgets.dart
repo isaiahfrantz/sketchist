@@ -365,6 +365,54 @@ class ToolHoverCursor extends StatelessWidget {
 
 /// Top-right black quarter-circle handle (with a thin white outline so it stays
 /// visible over dark or full-black pages) that reveals the autohidden toolbar.
+/// Left-edge tap handle that temporarily shows the pages panel while the
+/// toolbar auto-hide option is on (mirrors [AutoHideCornerHandle]).
+class AutoHideEdgeHandle extends StatelessWidget {
+  const AutoHideEdgeHandle({
+    super.key,
+    required this.onTap,
+  });
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Positioned(
+      left: 0,
+      top: 0,
+      bottom: 0,
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Semantics(
+          button: true,
+          label: 'Show pages panel',
+          child: Tooltip(
+            message: 'Show pages panel',
+            child: GestureDetector(
+              key: const Key('sidebar-autohide-handle'),
+              behavior: HitTestBehavior.opaque,
+              onTap: onTap,
+              child: Container(
+                width: 12,
+                height: 72,
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainer,
+                  borderRadius: const BorderRadius.horizontal(
+                    right: Radius.circular(6),
+                  ),
+                  border: Border.all(color: cs.outlineVariant),
+                ),
+                child: Icon(Icons.chevron_right, size: 14, color: cs.primary),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class AutoHideCornerHandle extends StatelessWidget {
   const AutoHideCornerHandle({
     super.key,
