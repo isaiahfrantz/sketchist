@@ -788,3 +788,42 @@ fn shift_interior_edges_widens_and_narrows_grid_gutter() {
     approx(b2.x + b2.w, 795.0, 1e-6);
     approx(b2.y + b2.h, 1095.0, 1e-6);
 }
+
+#[test]
+fn inflate_and_subtract_kinked_polygon_reforms_both_adjacent_rects_smoothly() {
+    // Reproduces the exact user screenshot: two rectangles separated by a
+    // 20px vertical gap, crossed by an irregular polygon with a sharp left tip
+    // and two closely-spaced kink vertices on its bottom-left side.
+    let left_rect =
+        vec![pt(64.0, 88.0), pt(790.0, 88.0), pt(790.0, 1090.0), pt(64.0, 1090.0)];
+    let right_rect =
+        vec![pt(810.0, 88.0), pt(1536.0, 88.0), pt(1536.0, 1090.0), pt(810.0, 1090.0)];
+    let kinked = vec![
+        pt(780.0, 420.0), // top-left near gap
+        pt(910.0, 455.0), // top-right
+        pt(1000.0, 560.0), // far right tip
+        pt(860.0, 710.0), // bottom
+        pt(600.0, 625.0), // sharp left tip inside left_rect
+        pt(642.0, 596.0), // micro-kink vertex 1
+        pt(647.0, 594.0), // micro-kink vertex 2 (5px away, reflex kink!)
+    ];
+
+    let obs = inflate_polygon_miter(&kinked, 20.0);
+    assert!(obs.len() >= 5 && polygon_signed_area(&obs) > 10_000.0);
+
+    // BOTH rectangles MUST reform cleanly!
+    let left_out = subtract_polygon(&left_rect, &obs).expect("left rect must reform");
+    let right_out = subtract_polygon(&right_rect, &obs).expect("right rect must reform");
+    assert!(left_out.len() >= 6, "left rect reformed: {left_out:?}");
+    assert!(right_out.len() >= 6, "right rect reformed: {right_out:?}");
+
+    // Left rect must exclude the left tip of the polygon + gutter, while keeping its far left.
+    assert!(!point_in_polygon(pt(610.0, 620.0), &left_out));
+    assert!(!point_in_polygon(pt(740.0, 550.0), &left_out));
+    assert!(point_in_polygon(pt(200.0, 550.0), &left_out));
+
+    // Right rect must exclude the right half of the polygon + gutter, while keeping its far right.
+    assert!(!point_in_polygon(pt(950.0, 560.0), &right_out));
+    assert!(!point_in_polygon(pt(850.0, 550.0), &right_out));
+    assert!(point_in_polygon(pt(1300.0, 550.0), &right_out));
+}

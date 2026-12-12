@@ -494,49 +494,284 @@ fn line_intersect(p1: Pt, p2: Pt, p3: Pt, p4: Pt) -> Option<Pt> {
     Some(Pt { x: p1.x + t * dx1, y: p1.y + t * dy1 })
 }
 
-/// Outward offset of a polygon by `d` using crisp mitered/beveled corners
-/// (sharp comic-panel gutters without 24-segment rounded arcs).
+fn clean_micro_edges(poly: &[Pt], min_len: f64) -> Vec<Pt> {
+    if poly.len() < 3 {
+        return poly.to_vec();
+    }
+    let mut out: Vec<Pt> = Vec::with_capacity(poly.len());
+    for &p in poly {
+        if let Some(&last) = out.last() {
+            if (p.x - last.x).hypot(p.y - last.y) < min_len {
+                continue;
+            }
+        }
+        out.push(p);
+    }
+    while out.len() > 3 {
+        let first = out[0];
+        let last = *out.last().unwrap();
+        if (first.x - last.x).hypot(first.y - last.y) < min_len {
+            out.pop();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+/// Exact non-zero winding number for a (possibly self-intersecting) closed
+/// polygon in screen coordinates (+X right, +Y down). Positive inside a CW loop.
+fn winding_number_cw(p: Pt, poly: &[Pt]) -> i32 {
+    let n = poly.len();
+    if n < 3 {
+        return 0;
+    }
+    let mut wn = 0i32;
+    for i in 0..n {
+        let a = poly[i];
+        let b = poly[(i + 1) % n];
+        if a.y <= p.y {
+            if b.y > p.y && ((b.x - a.x) * (p.y - a.y) - (p.x - a.x) * (b.y - a.y)) > 0.0 {
+                wn += 1;
+            }
+        } else if b.y <= p.y && ((b.x - a.x) * (p.y - a.y) - (p.x - a.x) * (b.y - a.y)) < 0.0 {
+            wn -= 1;
+        }
+    }
+    wn
+}
+
+/// Subdivide a closed polygon against itself at all proper/touching crossings.
+fn subdivide_self(poly: &[Pt]) -> Vec<(Pt, Pt)> {
+    let n = poly.len();
+    let mut segs = Vec::with_capacity(n);
+    for i in 0..n {
+        let a = poly[i];
+        let b = poly[(i + 1) % n];
+        let mut ts = vec![0.0_f64, 1.0_f64];
+        for j in 0..n {
+            if j == i || j == (i + 1) % n || (j + 1) % n == i {
+                continue;
+            }
+            let c = poly[j];
+            let d = poly[(j + 1) % n];
+            for (t, _) in seg_intersect_params(a, b, c, d) {
+                ts.push(t);
+            }
+        }
+        ts.sort_by(|x, y| x.total_cmp(y));
+        ts.dedup_by(|x, y| (*x - *y).abs() < 1e-6);
+        for w in ts.windows(2) {
+            let p0 = Pt { x: a.x + (b.x - a.x) * w[0], y: a.y + (b.y - a.y) * w[0] };
+            let p1 = Pt { x: a.x + (b.x - a.x) * w[1], y: a.y + (b.y - a.y) * w[1] };
+            if (p1.x - p0.x).hypot(p1.y - p0.y) > 1e-4 {
+                segs.push((p0, p1));
+            }
+        }
+    }
+    segs
+}
+
+/// Trace the largest positive-area CW closed cycle from a set of directed
+/// boundary segments.
+fn trace_largest_cw_loop(kept: Vec<(Pt, Pt)>) -> Option<Vec<Pt>> {
+    if kept.is_empty() {
+        return None;
+    }
+    let mut verts: Vec<Pt> = Vec::new();
+    let mut intern = |p: Pt| -> usize {
+        for (i, v) in verts.iter().enumerate() {
+            if (v.x - p.x).hypot(v.y - p.y) < 1e-2 {
+                return i;
+            }
+        }
+        let id = verts.len();
+        verts.push(p);
+        id
+    };
+    let mut edges: Vec<(usize, usize)> = Vec::new();
+    for (u, v) in kept {
+        let ui = intern(u);
+        let vi = intern(v);
+        if ui != vi && !edges.contains(&(ui, vi)) {
+            edges.push((ui, vi));
+        }
+    }
+
+    let mut used = vec![false; edges.len()];
+    let mut best_loop: Vec<Pt> = Vec::new();
+    let mut best_area = 0.0_f64;
+    for start_idx in 0..edges.len() {
+        if used[start_idx] {
+            continue;
+        }
+        used[start_idx] = true;
+        let (start_v, mut cur_v) = edges[start_idx];
+        let mut prev_v = start_v;
+        let mut ring = vec![verts[start_v], verts[cur_v]];
+        let max_steps = edges.len() + 2;
+        for _ in 0..max_steps {
+            if cur_v == start_v {
+                break;
+            }
+            let in_ang =
+                (verts[prev_v].y - verts[cur_v].y).atan2(verts[prev_v].x - verts[cur_v].x);
+            let mut next_edge: Option<(usize, f64)> = None;
+            for (ei, &(eu, ev)) in edges.iter().enumerate() {
+                if used[ei] || eu != cur_v {
+                    continue;
+                }
+                let out_ang = (verts[ev].y - verts[eu].y).atan2(verts[ev].x - verts[eu].x);
+                let mut turn = out_ang - in_ang;
+                while turn <= 0.0 {
+                    turn += std::f64::consts::TAU;
+                }
+                if next_edge.is_none_or(|(_, best_t)| turn < best_t) {
+                    next_edge = Some((ei, turn));
+                }
+            }
+            let Some((ei, _)) = next_edge else {
+                break;
+            };
+            used[ei] = true;
+            prev_v = cur_v;
+            cur_v = edges[ei].1;
+            if cur_v != start_v {
+                ring.push(verts[cur_v]);
+            }
+        }
+        if cur_v == start_v && ring.len() >= 3 {
+            let area = polygon_signed_area(&ring);
+            if area > best_area {
+                best_area = area;
+                best_loop = ring;
+            }
+        }
+    }
+    if best_area < 1.0 || best_loop.len() < 3 {
+        return None;
+    }
+    Some(simplify_collinear(&clean_micro_edges(&best_loop, 0.5)))
+}
+
+/// Outward offset of a polygon by `d` using crisp mitered/beveled corners and
+/// exact self-intersection resolution so concave notches, sharp tips, and
+/// short/freehand edges always produce a clean, simple, smooth CW polygon.
 pub fn inflate_polygon_miter(poly: &[Pt], d: f64) -> Vec<Pt> {
-    let r = ensure_cw(poly);
+    let cleaned = simplify_collinear(&clean_micro_edges(poly, 1.5));
+    let r = ensure_cw(&cleaned);
     let n = r.len();
     if n < 3 || d.abs() < 1e-9 {
         return r;
     }
     // For CW ring (signed_area > 0), outward normal of (a -> b) is (dy/l, -dx/l).
-    let mut shifted: Vec<(Pt, Pt)> = Vec::with_capacity(n);
+    let mut shifted: Vec<(Pt, Pt, Pt, Pt)> = Vec::with_capacity(n);
     for i in 0..n {
         let a = r[i];
         let b = r[(i + 1) % n];
         let dx = b.x - a.x;
         let dy = b.y - a.y;
         let l = dx.hypot(dy);
-        if l < 1e-9 {
+        if l < 1e-6 {
             continue;
         }
-        let nx = (dy / l) * d;
-        let ny = (-dx / l) * d;
-        shifted.push((Pt { x: a.x + nx, y: a.y + ny }, Pt { x: b.x + nx, y: b.y + ny }));
+        let ux = dx / l;
+        let uy = dy / l;
+        let nx = uy * d;
+        let ny = -ux * d;
+        shifted.push((
+            Pt { x: a.x + nx, y: a.y + ny },
+            Pt { x: b.x + nx, y: b.y + ny },
+            Pt { x: ux, y: uy },
+            a,
+        ));
     }
     let m = shifted.len();
     if m < 3 {
         return r;
     }
-    let miter_limit = d.abs() * 2.5 + 1.0;
-    let mut out = Vec::with_capacity(m);
+    let miter_limit = d.abs() * 1.85 + 1.0;
+    let mut raw = Vec::with_capacity(m * 2);
     for i in 0..m {
-        let (a1, a2) = shifted[(i + m - 1) % m];
-        let (b1, b2) = shifted[i];
-        let orig = r[i % n];
-        if let Some(ix) = line_intersect(a1, a2, b1, b2) {
-            if (ix.x - orig.x).hypot(ix.y - orig.y) <= miter_limit {
-                out.push(ix);
-                continue;
+        let (a1, a2, u_prev, _) = shifted[(i + m - 1) % m];
+        let (b1, b2, u_curr, orig) = shifted[i];
+        // In screen coords (+Y down), CW convex corner has cross(u_prev, u_curr) > 0.
+        let cross = u_prev.x * u_curr.y - u_prev.y * u_curr.x;
+        if cross > 1e-6 {
+            if let Some(ix) = line_intersect(a1, a2, b1, b2) {
+                if (ix.x - orig.x).hypot(ix.y - orig.y) <= miter_limit {
+                    raw.push(ix);
+                    continue;
+                }
             }
+            // Sharp acute convex corner: cap perpendicular to the outward
+            // bisector at exact distance `d` from `orig` so the gutter never
+            // spikes or pinches inward.
+            let n1x = u_prev.y;
+            let n1y = -u_prev.x;
+            let n2x = u_curr.y;
+            let n2y = -u_curr.x;
+            let bx = n1x + n2x;
+            let by = n1y + n2y;
+            let bl = bx.hypot(by);
+            if bl > 1e-6 {
+                let ux = bx / bl;
+                let uy = by / bl;
+                let cap_pt = Pt { x: orig.x + ux * d, y: orig.y + uy * d };
+                let cap_pt2 = Pt { x: cap_pt.x - uy, y: cap_pt.y + ux };
+                if let (Some(c1), Some(c2)) = (
+                    line_intersect(a1, a2, cap_pt, cap_pt2),
+                    line_intersect(b1, b2, cap_pt, cap_pt2),
+                ) {
+                    raw.push(c1);
+                    raw.push(c2);
+                    continue;
+                }
+            }
+            raw.push(a2);
+            raw.push(b1);
+        } else {
+            // Reflex (concave) or near-straight corner: connect shifted edges
+            // directly and let the self-intersection resolver trim cleanly.
+            raw.push(a2);
+            raw.push(b1);
         }
-        out.push(a2);
-        out.push(b1);
     }
-    simplify_collinear(&out)
+    let raw = simplify_collinear(&clean_micro_edges(&raw, 0.25));
+    if raw.len() < 3 {
+        return r;
+    }
+
+    // Resolve any self-intersections (from reflex notches or short edges) by
+    // subdividing `raw` against itself and keeping only the true outer boundary.
+    let segs = subdivide_self(&raw);
+    let d_thresh = (d - 0.5).max(0.0);
+    let in_offset = |pt: Pt| -> bool {
+        point_in_polygon(pt, &r)
+            || winding_number_cw(pt, &raw) > 0
+            || (d_thresh > 0.0
+                && nearest_point_on_polygon(pt, &r).is_some_and(|nr| nr.dist < d_thresh))
+    };
+    let mut kept = Vec::with_capacity(segs.len());
+    for (u, v) in segs {
+        let dx = v.x - u.x;
+        let dy = v.y - u.y;
+        let l = dx.hypot(dy);
+        if l < 1e-4 {
+            continue;
+        }
+        let eps = (l * 0.05).clamp(1e-3, 0.25);
+        // CW inward normal is (-dy/l, dx/l).
+        let nx = (-dy / l) * eps;
+        let ny = (dx / l) * eps;
+        let mid = Pt { x: (u.x + v.x) * 0.5, y: (u.y + v.y) * 0.5 };
+        if in_offset(Pt { x: mid.x + nx, y: mid.y + ny })
+            && !in_offset(Pt { x: mid.x - nx, y: mid.y - ny })
+        {
+            kept.push((u, v));
+        }
+    }
+    trace_largest_cw_loop(kept).unwrap_or(raw)
 }
 
 /// Shift non-margin (interior) edges of `poly` inward by `delta` (outward when
@@ -787,80 +1022,11 @@ pub fn subtract_polygon(subject: &[Pt], clip: &[Pt]) -> Option<Vec<Pt>> {
         return Some(Vec::new()); // completely swallowed
     }
 
-    // Snap vertices into a table and deduplicate directed edges.
-    let mut verts: Vec<Pt> = Vec::new();
-    let mut intern = |p: Pt| -> usize {
-        for (i, v) in verts.iter().enumerate() {
-            if (v.x - p.x).hypot(v.y - p.y) < 1e-2 {
-                return i;
-            }
-        }
-        let id = verts.len();
-        verts.push(p);
-        id
+    let Some(best_loop) = trace_largest_cw_loop(kept) else {
+        return Some(Vec::new());
     };
-    let mut edges: Vec<(usize, usize)> = Vec::new();
-    for (u, v) in kept {
-        let ui = intern(u);
-        let vi = intern(v);
-        if ui != vi && !edges.contains(&(ui, vi)) {
-            edges.push((ui, vi));
-        }
-    }
-
-    // Trace closed cycles, picking the sharpest inward turn at branch vertices.
-    let mut used = vec![false; edges.len()];
-    let mut best_loop: Vec<Pt> = Vec::new();
-    let mut best_area = 0.0_f64;
-    for start_idx in 0..edges.len() {
-        if used[start_idx] {
-            continue;
-        }
-        used[start_idx] = true;
-        let (start_v, mut cur_v) = edges[start_idx];
-        let mut prev_v = start_v;
-        let mut ring = vec![verts[start_v], verts[cur_v]];
-        let max_steps = edges.len() + 2;
-        for _ in 0..max_steps {
-            if cur_v == start_v {
-                break;
-            }
-            let in_ang = (verts[prev_v].y - verts[cur_v].y)
-                .atan2(verts[prev_v].x - verts[cur_v].x);
-            let mut next_edge: Option<(usize, f64)> = None;
-            for (ei, &(eu, ev)) in edges.iter().enumerate() {
-                if used[ei] || eu != cur_v {
-                    continue;
-                }
-                let out_ang = (verts[ev].y - verts[eu].y).atan2(verts[ev].x - verts[eu].x);
-                let mut turn = out_ang - in_ang;
-                while turn <= 0.0 {
-                    turn += std::f64::consts::TAU;
-                }
-                if next_edge.is_none_or(|(_, best_t)| turn < best_t) {
-                    next_edge = Some((ei, turn));
-                }
-            }
-            let Some((ei, _)) = next_edge else {
-                break;
-            };
-            used[ei] = true;
-            prev_v = cur_v;
-            cur_v = edges[ei].1;
-            if cur_v != start_v {
-                ring.push(verts[cur_v]);
-            }
-        }
-        if cur_v == start_v && ring.len() >= 3 {
-            let area = polygon_signed_area(&ring);
-            if area > best_area {
-                best_area = area;
-                best_loop = ring;
-            }
-        }
-    }
-    if best_area < 100.0 || best_loop.len() < 3 {
+    if polygon_signed_area(&best_loop) < 100.0 || best_loop.len() < 3 {
         return Some(Vec::new());
     }
-    Some(simplify_collinear(&best_loop))
+    Some(best_loop)
 }

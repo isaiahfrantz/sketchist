@@ -2731,6 +2731,13 @@ class PageEditorState extends State<PageEditor> {
                               _finishPolygon();
                               return;
                             }
+                            if (_polyPts.isNotEmpty &&
+                                (vp.pageToScreen(_polyPts.last) -
+                                            e.localPosition)
+                                        .distance <
+                                    8.0) {
+                              return;
+                            }
                             _polyPts.add(vp.screenToPage(e.localPosition));
                             setState(() {});
                             return;
@@ -4218,6 +4225,7 @@ class _CellOverlayPainter extends CustomPainter {
               ..color = cell.borderColor
               ..style = PaintingStyle.stroke
               ..strokeJoin = StrokeJoin.miter
+              ..strokeMiterLimit = 2.5
               ..strokeCap = StrokeCap.square
               ..strokeWidth = cell.borderWidth / s,
           );

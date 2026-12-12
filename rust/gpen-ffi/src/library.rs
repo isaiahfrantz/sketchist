@@ -496,15 +496,17 @@ pub fn library_add_cell(book_id: String, page_id: String) -> Option<String> {
         let slot = idx.saturating_sub(1);
         let x = 64.0 + 80.0 * (slot % 6) as f64;
         let y = 88.0 + 80.0 * ((slot / 6) as f64);
+        let sj = serde_json::json!({
+            "kind": "rect",
+            "points": [x, y, x + 240.0, y + 180.0],
+        });
         page.cells.push(serde_json::json!({
             "id": id,
-            "shape": {
-                "kind": "rect",
-                "points": [x, y, x + 240.0, y + 180.0],
-            },
+            "shape": sj.clone(),
+            "baseShape": sj,
         }));
         let gutter = page.setup.gutter;
-        crate::cells::reform_cells_around(&mut page.cells, &id, gutter);
+        crate::cells::recompute_page_cells(&mut page.cells, gutter);
         l.save_book(&mut file).ok()?;
         Some(id)
     })
@@ -532,6 +534,8 @@ pub fn library_delete_cell(book_id: String, page_id: String, cell_id: String) ->
         if page.cells.len() == before {
             return false;
         }
+        let gutter = page.setup.gutter;
+        crate::cells::recompute_page_cells(&mut page.cells, gutter);
         l.save_book(&mut file).is_ok()
     });
     if ok {

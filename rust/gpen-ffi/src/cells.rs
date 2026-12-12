@@ -421,53 +421,117 @@ pub(crate) fn cell_gutter_enabled(cell: &serde_json::Value) -> bool {
         .unwrap_or(true)
 }
 
-/// Reform every OTHER `gutterEnabled` cell on the page so it wraps cleanly
-/// around `active_id`'s shape inflated by `gutter`. Cells with `gutterEnabled`
-/// turned off neither push nor get reformed by other cells.
-pub(crate) fn reform_cells_around(
-    cells: &mut [serde_json::Value],
-    active_id: &str,
-    gutter: f64,
-) {
-    let Some(active) = cells
+fn cell_on_top(cell: &serde_json::Value) -> bool {
+    cell.get("onTop").and_then(|v| v.as_bool()).unwrap_or(true)
+}
+
+fn ensure_base_shapes(cells: &mut [serde_json::Value]) {
+    for cell in cells.iter_mut() {
+        if cell.get("baseShape").is_none() {
+            if let Some(sh) = cell.get("shape").cloned() {
+                cell["baseShape"] = sh;
+            }
+        }
+    }
+}
+
+fn promote_cell_if_in_front(cells: &mut Vec<serde_json::Value>, cell_id: &str) {
+    let Some(pos) = cells
         .iter()
-        .find(|c| c.get("id").and_then(|v| v.as_str()) == Some(active_id))
+        .position(|c| c.get("id").and_then(|v| v.as_str()) == Some(cell_id))
     else {
         return;
     };
-    if !cell_gutter_enabled(active) {
+    if cell_on_top(&cells[pos]) && pos + 1 < cells.len() {
+        let item = cells.remove(pos);
+        cells.push(item);
+    }
+}
+
+/// Non-destructively recompute every cell's displayed `shape` from its clean
+/// `baseShape` and the page's stacking order + `gutter`.
+///
+/// Rules:
+/// - Cells with `gutterEnabled == false` keep their clean `baseShape` (free
+///   overlap; they neither carve others nor get carved).
+/// - Among `gutterEnabled == true` cells, priority is `(onTop ? 1 : 0, z_index)`
+///   so any cell marked "In front" (`onTop == true`) sits in front of "Behind"
+///   cells, and later/recently-edited cells sit in front of earlier ones.
+/// - Every cell behind a higher-priority `gutterEnabled` cell is smoothly
+///   reformed from its clean `baseShape` around the front cell's obstacle
+///   (inflated by `gutter`). Moving, deleting, or toggling a front cell heals
+///   behind cells cleanly with zero cumulative carving scars.
+pub(crate) fn recompute_page_cells(cells: &mut [serde_json::Value], gutter: f64) {
+    ensure_base_shapes(cells);
+    let n = cells.len();
+    if n == 0 {
         return;
     }
-    let Some(active_shape) = active.get("shape").and_then(parse_cell_shape) else {
-        return;
-    };
-    let active_poly = cg::shape_polygon(&active_shape);
-    if active_poly.len() < 3 {
-        return;
+    let gutter = gutter.clamp(0.0, 200.0);
+
+    // Precompute each cell's base polygon, obstacle polygon, gutter flag, and priority.
+    let mut base_polys: Vec<Option<Vec<Pt>>> = Vec::with_capacity(n);
+    let mut obstacles: Vec<Option<Vec<Pt>>> = Vec::with_capacity(n);
+    let mut gutter_flags: Vec<bool> = Vec::with_capacity(n);
+    let mut priorities: Vec<(u8, usize)> = Vec::with_capacity(n);
+
+    for (idx, cell) in cells.iter().enumerate() {
+        let g_on = cell_gutter_enabled(cell);
+        gutter_flags.push(g_on);
+        priorities.push((u8::from(cell_on_top(cell)), idx));
+        let poly = cell
+            .get("baseShape")
+            .and_then(parse_cell_shape)
+            .map(|s| cg::shape_polygon(&s))
+            .filter(|p| p.len() >= 3);
+        let obs = if g_on {
+            poly.as_ref().map(|p| {
+                if gutter > 0.0 {
+                    cg::inflate_polygon_miter(p, gutter)
+                } else {
+                    p.clone()
+                }
+            })
+        } else {
+            None
+        };
+        base_polys.push(poly);
+        obstacles.push(obs);
     }
-    let obstacle = if gutter > 0.0 {
-        cg::inflate_polygon_miter(&active_poly, gutter)
-    } else {
-        active_poly
-    };
-    for cell in cells.iter_mut() {
-        if cell.get("id").and_then(|v| v.as_str()) == Some(active_id) {
+
+    for i in 0..n {
+        if !gutter_flags[i] {
+            if let Some(base) = cells[i].get("baseShape").cloned() {
+                cells[i]["shape"] = base;
+            }
             continue;
         }
-        if !cell_gutter_enabled(cell) {
-            continue;
-        }
-        let Some(other_shape) = cell.get("shape").and_then(parse_cell_shape) else {
+        let Some(mut cur_poly) = base_polys[i].clone() else {
             continue;
         };
-        let other_poly = cg::shape_polygon(&other_shape);
-        if let Some(reformed) = cg::subtract_polygon(&other_poly, &obstacle) {
-            if reformed.len() >= 3 {
-                cell["shape"] = shape_to_json(&CellShape {
-                    kind: CellShapeKind::Polygon,
-                    points: reformed,
-                });
+        let mut modified = false;
+        let my_prio = priorities[i];
+        for j in 0..n {
+            if i == j || !gutter_flags[j] || priorities[j] <= my_prio {
+                continue;
             }
+            let Some(ref obs) = obstacles[j] else {
+                continue;
+            };
+            if let Some(reformed) = cg::subtract_polygon(&cur_poly, obs) {
+                if reformed.len() >= 3 {
+                    cur_poly = reformed;
+                    modified = true;
+                }
+            }
+        }
+        if modified {
+            cells[i]["shape"] = shape_to_json(&CellShape {
+                kind: CellShapeKind::Polygon,
+                points: cur_poly,
+            });
+        } else if let Some(base) = cells[i].get("baseShape").cloned() {
+            cells[i]["shape"] = base;
         }
     }
 }
@@ -479,6 +543,7 @@ pub(crate) fn reflow_page_gutter(
     old_gutter: f64,
     new_gutter: f64,
 ) {
+    ensure_base_shapes(cells);
     if (new_gutter - old_gutter).abs() < 1e-6 {
         return;
     }
@@ -488,27 +553,20 @@ pub(crate) fn reflow_page_gutter(
         if !cell_gutter_enabled(cell) {
             continue;
         }
-        let Some(shape) = cell.get("shape").and_then(parse_cell_shape) else {
+        let Some(shape) = cell.get("baseShape").and_then(parse_cell_shape) else {
             continue;
         };
         let poly = cg::shape_polygon(&shape);
         if let Some(shifted) = cg::shift_interior_edges(&poly, delta, content) {
-            cell["shape"] = shape_to_json(&CellShape {
+            let next_json = shape_to_json(&CellShape {
                 kind: CellShapeKind::Polygon,
                 points: shifted,
             });
+            cell["baseShape"] = next_json.clone();
+            cell["shape"] = next_json;
         }
     }
-    if new_gutter > old_gutter {
-        let ids: Vec<String> = cells
-            .iter()
-            .filter(|c| cell_gutter_enabled(c))
-            .filter_map(|c| c.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()))
-            .collect();
-        for id in ids {
-            reform_cells_around(cells, &id, new_gutter);
-        }
-    }
+    recompute_page_cells(cells, new_gutter);
 }
 
 /// Place one cell from a kind + flat page-space points (polygon tool, import).
@@ -538,10 +596,14 @@ pub fn cells_add_shape(
         let mut file = l.load_book(&book_id)?;
         let page = file.pages.get_mut(&page_id)?;
         let id = format!("cell-{}", crate::library::next_cell_index(&page.cells) + 1);
-        page.cells
-            .push(serde_json::json!({ "id": id, "shape": shape_to_json(&shape) }));
+        let sj = shape_to_json(&shape);
+        page.cells.push(serde_json::json!({
+            "id": id,
+            "shape": sj.clone(),
+            "baseShape": sj,
+        }));
         let gutter = page.setup.gutter;
-        reform_cells_around(&mut page.cells, &id, gutter);
+        recompute_page_cells(&mut page.cells, gutter);
         l.save_book(&mut file).ok()?;
         Some(id)
     })
@@ -652,12 +714,15 @@ pub fn cells_move_vertex(
         } else {
             parsed.kind
         };
-        cell["shape"] = shape_to_json(&CellShape {
+        let next_json = shape_to_json(&CellShape {
             kind: next_kind,
             points: pts,
         });
+        cell["shape"] = next_json.clone();
+        cell["baseShape"] = next_json;
+        promote_cell_if_in_front(&mut page.cells, &cell_id);
         let gutter = page.setup.gutter;
-        reform_cells_around(&mut page.cells, &cell_id, gutter);
+        recompute_page_cells(&mut page.cells, gutter);
         l.save_book(&mut file).ok()?;
         Some(true)
     })
@@ -719,9 +784,12 @@ pub fn cells_update_shape(
         else {
             return Some(false);
         };
-        cell["shape"] = shape_to_json(&clamped);
+        let next_json = shape_to_json(&clamped);
+        cell["shape"] = next_json.clone();
+        cell["baseShape"] = next_json;
+        promote_cell_if_in_front(&mut page.cells, &cell_id);
         let gutter = page.setup.gutter;
-        reform_cells_around(&mut page.cells, &cell_id, gutter);
+        recompute_page_cells(&mut page.cells, gutter);
         l.save_book(&mut file).ok()?;
         Some(true)
     })
@@ -778,9 +846,12 @@ pub fn cells_preview_reform(
         .iter_mut()
         .find(|c| c["id"].as_str() == Some(active_id.as_str()))
     {
-        cell["shape"] = shape_to_json(&clamped);
+        let next_json = shape_to_json(&clamped);
+        cell["shape"] = next_json.clone();
+        cell["baseShape"] = next_json;
     }
-    reform_cells_around(&mut cells, &active_id, gutter.clamp(0.0, 200.0));
+    promote_cell_if_in_front(&mut cells, &active_id);
+    recompute_page_cells(&mut cells, gutter.clamp(0.0, 200.0));
     cells.iter().map(|c| c.to_string()).collect()
 }
 
@@ -849,9 +920,7 @@ pub fn cells_set_style(
             page.cells.insert(0, item);
         }
         let gutter = page.setup.gutter;
-        if gutter_enabled {
-            reform_cells_around(&mut page.cells, &cell_id, gutter);
-        }
+        recompute_page_cells(&mut page.cells, gutter);
         l.save_book(&mut file).ok()?;
         Some(true)
     })
@@ -1135,12 +1204,14 @@ mod tests {
             100.0
         ));
         let cells = crate::library::library_cells(book, page);
-        let v1: serde_json::Value = serde_json::from_str(&cells[0]).unwrap();
-        let v2: serde_json::Value = serde_json::from_str(&cells[1]).unwrap();
-        assert_eq!(v1["id"], c1);
+        let parsed: Vec<serde_json::Value> = cells
+            .iter()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        let v1 = parsed.iter().find(|v| v["id"] == c1).unwrap();
+        let v2 = parsed.iter().find(|v| v["id"] == c2).unwrap();
         assert_eq!(v1["shape"]["kind"], "polygon");
         assert_eq!(v1["shape"]["points"].as_array().unwrap().len(), 8);
-        assert_eq!(v2["id"], c2);
         let s2 = parse_cell_shape(&v2["shape"]).unwrap();
         let p2 = cg::shape_polygon(&s2);
         // Point inside c1's new intrusion + 20px gutter must now lie outside c2.
@@ -1267,5 +1338,74 @@ mod tests {
         let pb = cg::shape_polygon(&parse_cell_shape(&vb["shape"]).unwrap());
         assert!(!cg::point_in_polygon(Pt { x: 550.0, y: 200.0 }, &pb));
         assert!(cg::point_in_polygon(Pt { x: 850.0, y: 450.0 }, &pb));
+    }
+
+    #[test]
+    fn in_front_random_polygon_reforms_both_rects_and_heals_without_carving_scars() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (book, page) = setup("dual-rect-smooth");
+        let grid_ids = cells_add_grid(book.clone(), page.clone(), 1, 2, 20.0).unwrap();
+        assert_eq!(grid_ids.len(), 2);
+        let left_id = grid_ids[0].clone();
+        let right_id = grid_ids[1].clone();
+
+        // Irregular polygon with sharp left tip and close micro-kink vertices
+        // crossing the center gap between the two grid rectangles.
+        let front_id = cells_add_shape(
+            book.clone(),
+            page.clone(),
+            "polygon".into(),
+            vec![
+                780.0, 420.0, 910.0, 455.0, 1000.0, 560.0, 860.0, 710.0, 600.0, 625.0, 642.0,
+                596.0, 647.0, 594.0,
+            ],
+        )
+        .unwrap();
+
+        let poly_of = |cells: &[String], id: &str| -> Vec<Pt> {
+            let v: serde_json::Value = cells
+                .iter()
+                .filter_map(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+                .find(|v| v["id"] == id)
+                .unwrap();
+            cg::shape_polygon(&parse_cell_shape(&v["shape"]).unwrap())
+        };
+
+        // 1. Both left AND right rectangles must redraw around the front cell.
+        let cells1 = crate::library::library_cells(book.clone(), page.clone());
+        let p_left1 = poly_of(&cells1, &left_id);
+        let p_right1 = poly_of(&cells1, &right_id);
+        assert!(p_left1.len() >= 6, "left rect must reform: {p_left1:?}");
+        assert!(p_right1.len() >= 6, "right rect must reform: {p_right1:?}");
+        assert!(!cg::point_in_polygon(Pt { x: 650.0, y: 610.0 }, &p_left1));
+        assert!(!cg::point_in_polygon(Pt { x: 920.0, y: 560.0 }, &p_right1));
+
+        // 2. Nudge the front cell 60px down & right, then move it completely away:
+        //    non-destructive baseShape ensures ZERO cumulative carving scars and
+        //    full healing back to crisp 4-corner rectangles.
+        assert!(cells_update_shape(
+            book.clone(),
+            page.clone(),
+            front_id.clone(),
+            "polygon".into(),
+            vec![
+                840.0, 480.0, 970.0, 515.0, 1060.0, 620.0, 920.0, 770.0, 660.0, 685.0, 702.0,
+                656.0, 707.0, 654.0,
+            ],
+        ));
+        let cells2 = crate::library::library_cells(book.clone(), page.clone());
+        let p_left2 = poly_of(&cells2, &left_id);
+        let p_right2 = poly_of(&cells2, &right_id);
+        // Old position (620, 620) must have healed back inside left_rect!
+        assert!(cg::point_in_polygon(Pt { x: 620.0, y: 620.0 }, &p_left2));
+        // New position must be excluded cleanly from both!
+        assert!(!cg::point_in_polygon(Pt { x: 700.0, y: 675.0 }, &p_left2));
+        assert!(!cg::point_in_polygon(Pt { x: 980.0, y: 620.0 }, &p_right2));
+
+        // 3. Delete the front cell -> both rectangles heal back to clean 4-corner rects!
+        assert!(crate::library::library_delete_cell(book.clone(), page.clone(), front_id));
+        let cells3 = crate::library::library_cells(book, page);
+        assert_eq!(poly_of(&cells3, &left_id).len(), 4);
+        assert_eq!(poly_of(&cells3, &right_id).len(), 4);
     }
 }
