@@ -10,8 +10,7 @@ import 'package:flutter/gestures.dart'
         PointerPanZoomUpdateEvent,
         PointerScrollEvent,
         PointerScaleEvent,
-        kMiddleMouseButton,
-        kSecondaryMouseButton;
+        kMiddleMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'
     show DeviceOrientation, LogicalKeyboardKey;
@@ -1316,26 +1315,20 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    // The ink chip left the toolbar: settings live in a context menu —
-    // right-click the canvas in fill mode for the flood color.
+    // Color/size live in the floating bottom bar: fill mode shows the ink.
     await tester.tap(find.byTooltip('Fill'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byType(RasterPane), buttons: kSecondaryMouseButton);
-    await tester.pumpAndSettle();
-    expect(find.text('Ink: black'), findsOneWidget);
-    await tester.tap(find.text('Ink: black'));
+    expect(find.byKey(const Key('tool-settings-bar')), findsOneWidget);
+    await tester.tap(find.byTooltip('Ink: black'));
     await tester.pumpAndSettle();
     expect(find.text('Ink palette'), findsOneWidget);
     await tester.tap(find.byTooltip('Swatch: red'));
     await tester.pumpAndSettle();
     expect(find.text('Ink palette'), findsNothing);
-    // Reopen the context menu: the swatch name follows the new ink.
-    await tester.tap(find.byType(RasterPane), buttons: kSecondaryMouseButton);
-    await tester.pumpAndSettle();
-    expect(find.text('Ink: red'), findsOneWidget);
+    expect(find.byTooltip('Ink: red'), findsOneWidget);
   });
 
-  testWidgets('tool settings context menu sets the stroke size',
+  testWidgets('tool settings bar sets the stroke size',
       (tester) async {
     final backend = FakeRasterBackend();
     final lib = FakeLibraryBackend(isConfigured: true);
@@ -1359,13 +1352,11 @@ void main() {
     await tester.sendKeyDownEvent(LogicalKeyboardKey.keyB);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.keyB);
     await tester.pump();
-    // Right-click the canvas in draw mode: ink + size presets appear.
-    await tester.tap(find.byType(RasterPane), buttons: kSecondaryMouseButton);
+    // Draw mode shows the floating settings bar with the size stepper.
+    expect(find.byKey(const Key('tool-settings-bar')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('tool-size-inc')));
     await tester.pumpAndSettle();
-    expect(find.text('Ink: black'), findsOneWidget);
-    expect(find.text('16 px'), findsOneWidget);
-    await tester.tap(find.text('16 px'));
-    await tester.pumpAndSettle();
+    expect(find.text('9px'), findsOneWidget);
     // The next stroke carries the new size into the Rust config.
     final canvas = tester.getRect(find.byType(RasterPane));
     final start = Offset(canvas.left + 60, canvas.top + 60);
@@ -1378,7 +1369,7 @@ void main() {
     await gesture.up();
     await tester.pumpAndSettle();
     expect(backend.configs, isNotEmpty);
-    expect(backend.configs.last?.size, 16);
+    expect(backend.configs.last?.size, 9);
   });
 
   testWidgets('fill tool floods through the raster backend', (tester) async {

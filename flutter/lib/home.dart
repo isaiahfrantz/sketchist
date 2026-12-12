@@ -8,8 +8,7 @@ import 'package:flutter/gestures.dart'
         PointerDeviceKind,
         PointerScrollEvent,
         PointerScaleEvent,
-        kMiddleMouseButton,
-        kSecondaryMouseButton;
+        kMiddleMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'
     show HardwareKeyboard, KeyEvent, KeyDownEvent, LogicalKeyboardKey;
@@ -2635,142 +2634,6 @@ class PageEditorState extends State<PageEditor> {
     }
   }
 
-  // -- Per-tool settings context menu ---------------------------------------
-  // Color/size left the toolbar: any tool that needs settings (ink, size,
-  // stamp options) exposes them through this menu — right-click or long-press
-  // a tool button, or right-click the canvas for the active tool.
-  final Map<String, GlobalKey> _toolBtnKeys = {};
-
-  GlobalKey _toolBtnKey(String id) =>
-      _toolBtnKeys.putIfAbsent(id, () => GlobalKey());
-
-  /// Right-click on the canvas: open the active tool's settings menu at the
-  /// pointer. The event is swallowed by the caller so it never strokes.
-  Future<void> _canvasSecondaryTap(Offset at) async {
-    await _commitFloatingPaste();
-    if (!mounted) return;
-    await _showToolSettingsMenu(at: at);
-  }
-
-  Future<void> _showToolSettingsMenu({
-    String? tool,
-    GlobalKey? anchorKey,
-    Offset? at,
-  }) async {
-    final target = tool ?? (_mode == 'draw' ? _toolId : null);
-    final items = <PopupMenuEntry<String>>[];
-    if (target != null && target != 'core.stamp') {
-      items.addAll([
-        PopupMenuItem<String>(
-          value: 'ink',
-          child: Row(children: [
-            Container(
-              width: 16,
-              height: 16,
-              decoration: BoxDecoration(
-                color: _color,
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: Theme.of(context).colorScheme.onSurface,
-                  width: 1,
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Text('Ink: ${colorName(_color)}'),
-          ]),
-        ),
-        const PopupMenuItem<String>(enabled: false, child: Text('Size')),
-        for (final n in const [2, 4, 8, 12, 16, 24, 32])
-          PopupMenuItem<String>(
-            value: 'size:$n',
-            child: Row(children: [
-              SizedBox(
-                width: 20,
-                child: _size.round() == n
-                    ? const Icon(Icons.check, size: 16)
-                    : const SizedBox(),
-              ),
-              Text('$n px'),
-            ]),
-          ),
-      ]);
-    } else if (target == 'core.stamp') {
-      items.addAll([
-        const PopupMenuItem(
-          value: 'stampmgr',
-          child: Row(children: [
-            Icon(Icons.edit_note, size: 18),
-            SizedBox(width: 8),
-            Text('Open stamp manager…'),
-          ]),
-        ),
-        const PopupMenuItem<String>(
-            enabled: false, child: Text('Stamp size')),
-        for (final n in const [48, 96, 144, 192])
-          PopupMenuItem<String>(
-            value: 'stamp:$n',
-            child: Row(children: [
-              SizedBox(
-                width: 20,
-                child: _stampSize.round() == n
-                    ? const Icon(Icons.check, size: 16)
-                    : const SizedBox(),
-              ),
-              Text('$n px'),
-            ]),
-          ),
-      ]);
-    } else if (_mode == 'fill') {
-      // Fill has no size, but it does need the flood color.
-      items.add(
-        PopupMenuItem<String>(
-          value: 'ink',
-          child: Row(children: [
-            Container(
-              width: 16,
-              height: 16,
-              decoration: BoxDecoration(
-                color: _color,
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: Theme.of(context).colorScheme.onSurface,
-                  width: 1,
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Text('Ink: ${colorName(_color)}'),
-          ]),
-        ),
-      );
-    } else {
-      return; // No settings for this mode (select/letter have their own menus).
-    }
-    final position = anchorKey != null
-        ? _menuBelow(anchorKey, width: 220)
-        : at != null
-            ? RelativeRect.fromLTRB(at.dx, at.dy, at.dx + 220, at.dy)
-            : _menuBelow(_selectKey, width: 220);
-    final choice = await showMenu<String>(
-      context: context,
-      position: position,
-      items: items,
-    );
-    if (choice == null || !mounted) return;
-    if (choice == 'ink') {
-      _openInkPalette();
-    } else if (choice == 'stampmgr') {
-      _openStampManager();
-    } else if (choice.startsWith('size:')) {
-      final n = double.tryParse(choice.substring(5));
-      if (n != null) setState(() => _size = n.clamp(2, 32).toDouble());
-    } else if (choice.startsWith('stamp:')) {
-      final n = double.tryParse(choice.substring(6));
-      if (n != null) setState(() => _stampSize = n);
-    }
-  }
-
   Future<void> _addCell() async {
     final pid = _pageId;
     if (pid == null) return;
@@ -3366,12 +3229,6 @@ class PageEditorState extends State<PageEditor> {
                             _userTransformed = true;
                             _panDrag = true;
                             _panLast = e.position;
-                            return;
-                          }
-                          if (e.buttons == kSecondaryMouseButton) {
-                            // Right-click = context menu for the active
-                            // tool's settings (ink/size); never strokes.
-                            _canvasSecondaryTap(e.position);
                             return;
                           }
                           if (_polyMode) {
@@ -4111,7 +3968,10 @@ class PageEditorState extends State<PageEditor> {
                         _selectedCellBar(
                             context, _parsedCellById(_selectedCellId)!)
                       else if (_mode == 'draw' && _toolId == 'core.stamp')
-                        _stampContextBar(context),
+                        _stampContextBar(context)
+                      else if ((_mode == 'draw' && _toolId != 'core.stamp') ||
+                              _mode == 'fill')
+                        _toolSettingsBar(context),
                       // Tool hover cursor: active tool icon with its top point
                       // aligned directly to the hovered pointer position.
                       ValueListenableBuilder<Offset?>(
@@ -4359,8 +4219,7 @@ class PageEditorState extends State<PageEditor> {
                       : t.name,
                   // UX-R3-02: >= 44dp hit box per DESIGN §6.26
                   child: InkWell(
-                    key:
-                        t.id == 'core.stamp' ? _stampBtnKey : _toolBtnKey(t.id),
+                    key: t.id == 'core.stamp' ? _stampBtnKey : null,
                     onTap: () {
                       _commitFloatingPaste();
                       setState(() {
@@ -4374,14 +4233,10 @@ class PageEditorState extends State<PageEditor> {
                         _showStampPickerMenu();
                       }
                     },
-                    onLongPress: t.id == 'core.stamp'
-                        ? _openStampManager
-                        : () => _showToolSettingsMenu(
-                            tool: t.id, anchorKey: _toolBtnKey(t.id)),
-                    onSecondaryTap: t.id == 'core.stamp'
-                        ? _openStampManager
-                        : () => _showToolSettingsMenu(
-                            tool: t.id, anchorKey: _toolBtnKey(t.id)),
+                    onLongPress:
+                        t.id == 'core.stamp' ? _openStampManager : null,
+                    onSecondaryTap:
+                        t.id == 'core.stamp' ? _openStampManager : null,
                     child: SizedBox(
                       width: 44,
                       height: 44,
@@ -4723,6 +4578,77 @@ class PageEditorState extends State<PageEditor> {
     if (mounted && _liveGutterWidth == next) {
       setState(() => _liveGutterWidth = null);
     }
+  }
+
+  /// Floating bottom context bar for the active paint/fill tool — the same
+  /// horizontal-bar pattern as the selected-cell bar: ink color + stroke size
+  /// for paint tools, ink color only for fill (no size).
+  Widget _toolSettingsBar(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final isFill = _mode == 'fill';
+    return Positioned(
+      left: 0,
+      right: 0,
+      bottom: 8,
+      child: Center(
+        child: Material(
+          key: const Key('tool-settings-bar'),
+          elevation: 4,
+          borderRadius: BorderRadius.circular(10),
+          color: cs.surfaceContainer,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Tooltip(
+                    message: 'Ink: ${colorName(_color)}',
+                    child: InkWell(
+                      key: const Key('tool-bar-ink'),
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: _openInkPalette,
+                      child: Padding(
+                        padding: const EdgeInsets.all(6),
+                        child: Container(
+                          width: 22,
+                          height: 22,
+                          decoration: BoxDecoration(
+                            color: _color,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: cs.outline, width: 1.5),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (!isFill) ...[
+                    const SizedBox(width: 8),
+                    _CompactStepper(
+                      leadingIcon: Icons.line_weight,
+                      valueText: '${_size.round()}px',
+                      decKey: const Key('tool-size-dec'),
+                      incKey: const Key('tool-size-inc'),
+                      decTooltip: 'Decrease size (-1 px)',
+                      incTooltip: 'Increase size (+1 px)',
+                      onDec: _size > 2
+                          ? () => setState(
+                              () => _size = (_size - 1).clamp(2, 32).toDouble())
+                          : null,
+                      onInc: _size < 32
+                          ? () => setState(
+                              () => _size = (_size + 1).clamp(2, 32).toDouble())
+                          : null,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _selectedCellBar(BuildContext context, ParsedCell cell) {
