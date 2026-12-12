@@ -235,7 +235,7 @@ void paintTextFieldBody(
             inset, math.max(inset, t.h - inset - 2));
     tp.paint(canvas, Offset(t.x + 4 + inset, ty));
   }
-  if (showHandles || selectedId == t.id) {
+  if (selectedId == t.id) {
     final s = vp.scale <= 0 ? 1.0 : vp.scale;
     final hs = 5 / s;
     final fill = Paint()

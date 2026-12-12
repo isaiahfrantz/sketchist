@@ -800,6 +800,7 @@ class PageEditorState extends State<PageEditor> {
   Offset _textDownLocal = Offset.zero;
   bool _textSelectedAtDown = false;
   bool _textMovedFlag = false;
+  double _textLastBorder = 2.0;
   String? _selectedBalloonId;
   BalloonType? _pendingBalloon;
   String? _dragBalloonId;
@@ -2941,9 +2942,51 @@ class PageEditorState extends State<PageEditor> {
     await _persistText(t.id);
   }
 
+  Future<void> _setTextBorderStep(TextFieldSpec t, double d) async {
+    final i = _texts.indexWhere((x) => x.id == t.id);
+    if (i < 0) return;
+    final next = (t.borderWidth + d).clamp(0.0, 24.0);
+    setState(() => _texts[i] = _texts[i].copyWith(borderWidth: next));
+    if (next > 0) _textLastBorder = next;
+    await _persistText(t.id);
+  }
+
+  Future<void> _setTextBorderColor(TextFieldSpec t) async {
+    final c = await showDialog<Color>(
+      context: context,
+      builder: (context) => _InkPaletteDialog(
+          initial: balloonHexColor(t.borderHex, Colors.black)),
+    );
+    if (c == null || !mounted) return;
+    final i = _texts.indexWhere((x) => x.id == t.id);
+    if (i < 0) return;
+    setState(() => _texts[i] = _texts[i].copyWith(borderHex: colorToHex(c)));
+    await _persistText(t.id);
+  }
+
+  /// Toggles the border off (0) and back to the last visible thickness.
+  Future<void> _setTextBorderToggle(TextFieldSpec t) async {
+    final i = _texts.indexWhere((x) => x.id == t.id);
+    if (i < 0) return;
+    final next = t.borderWidth > 0 ? 0.0 : _textLastBorder;
+    setState(() => _texts[i] = _texts[i].copyWith(borderWidth: next));
+    await _persistText(t.id);
+  }
+
+  /// Human-readable font label: some fontconfig entries carry file paths;
+  /// collapse those to a basename without extension.
+  String _displayFontName(String family) {
+    var name = family;
+    if (name.contains('/')) name = name.split('/').last;
+    final dot = name.lastIndexOf('.');
+    if (dot > 0) name = name.substring(0, dot);
+    final trimmed = name.trim();
+    return trimmed.isEmpty ? family : trimmed;
+  }
+
   /// Floating bottom bar for the selected text field: justification, font
-  /// size, font family, color, and content editing — the same horizontal-bar
-  /// pattern as the cell/stamp/tool bars.
+  /// size, font family, color, border, and content editing — the same
+  /// horizontal-bar pattern as the cell/stamp/tool bars.
   Widget _textBar(BuildContext context) {
     final sel = _texts.where((t) => t.id == _selectedTextId).toList();
     if (sel.isEmpty) return const SizedBox.shrink();
@@ -3007,10 +3050,62 @@ class PageEditorState extends State<PageEditor> {
                     onInc: () => _setTextSizeStep(t, 2),
                   ),
                   const SizedBox(width: 6),
+                  _CompactStepper(
+                    leadingIcon: Icons.border_style,
+                    valueText: t.borderWidth.toStringAsFixed(1),
+                    decKey: const Key('text-border-dec'),
+                    incKey: const Key('text-border-inc'),
+                    decTooltip: 'Decrease border (-0.5 px, 0 = no border)',
+                    incTooltip: 'Increase border (+0.5 px)',
+                    onDec: () => _setTextBorderStep(t, -0.5),
+                    onInc: () => _setTextBorderStep(t, 0.5),
+                  ),
+                  const SizedBox(width: 6),
+                  Tooltip(
+                    message: 'Border color',
+                    child: InkWell(
+                      key: const Key('text-border-color'),
+                      onTap: () => _setTextBorderColor(t),
+                      child: Padding(
+                        padding: const EdgeInsets.all(6),
+                        child: Container(
+                          width: 20,
+                          height: 20,
+                          decoration: BoxDecoration(
+                            color: t.borderWidth > 0
+                                ? balloonHexColor(t.borderHex, Colors.black)
+                                : Colors.transparent,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: cs.outline),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Tooltip(
+                    message:
+                        t.borderWidth > 0 ? 'Hide border' : 'Show border',
+                    child: InkWell(
+                      key: const Key('text-border-toggle'),
+                      onTap: () => _setTextBorderToggle(t),
+                      child: Padding(
+                        padding: const EdgeInsets.all(6),
+                        child: Icon(
+                          t.borderWidth > 0
+                              ? Icons.border_color
+                              : Icons.border_clear,
+                          size: 20,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
                   Tooltip(
                     message: 'Font',
                     child: SizedBox(
-                      width: 150,
+                      width: 180,
                       child: DropdownButton<String>(
                         key: const Key('text-font-dropdown'),
                         isDense: true,
@@ -3022,8 +3117,14 @@ class PageEditorState extends State<PageEditor> {
                           for (final f in families)
                             DropdownMenuItem(
                               value: f,
-                              child: Text(f,
-                                  overflow: TextOverflow.ellipsis),
+                              // Render each name in its own face so the list
+                              // is a visual sample; path-like fontconfig
+                              // entries collapse to a readable basename.
+                              child: Text(
+                                _displayFontName(f),
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontFamily: f),
+                              ),
                             ),
                         ],
                         onChanged: (v) {

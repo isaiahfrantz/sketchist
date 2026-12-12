@@ -4247,4 +4247,56 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Edit text'), findsOneWidget);
   });
+
+  testWidgets('text bar border controls and font samples', (tester) async {
+    final lettering = FakeLetteringBackend();
+    final lib = FakeLibraryBackend(isConfigured: true);
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          lettering: lettering,
+          selectionBackend: FakeSelectionBackend(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('text-button')));
+    await tester.pumpAndSettle();
+    final canvas = tester.getRect(find.byType(RasterPane));
+    final gesture = await tester.startGesture(
+      canvas.center,
+      kind: PointerDeviceKind.mouse,
+    );
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    // Border thickness stepper persists (2 -> 2.5).
+    await tester.tap(find.byKey(const Key('text-border-inc')));
+    await tester.pumpAndSettle();
+    expect(lettering.updated.last, contains('"borderWidth":2.5'));
+
+    // The hide-border toggle sets 0 (no visible border) and persists.
+    await tester.tap(find.byKey(const Key('text-border-toggle')));
+    await tester.pumpAndSettle();
+    expect(lettering.updated.last, contains('"borderWidth":0'));
+
+    // The font dropdown lists names rendered in their own face.
+    await tester.tap(find.byKey(const Key('text-font-dropdown')));
+    await tester.pumpAndSettle();
+    final bangers = find.text('Bangers');
+    expect(bangers, findsWidgets);
+    final item = tester.widget<Text>(bangers.first);
+    expect(item.style?.fontFamily, 'Bangers',
+        reason: 'font names render as a visual sample');
+  });
 }
