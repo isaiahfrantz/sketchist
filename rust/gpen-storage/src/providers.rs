@@ -698,7 +698,19 @@ impl WebDavStore {
             }
             // RFC 4918 §9.3: canonical MKCOL target has no trailing slash.
             let url = self.url(&cur);
-            let resp = self.req_url("MKCOL", url, &[], Vec::new())?;
+            let dir_with_slash = self.dir_url(&cur);
+            let resp = match self.req_url("MKCOL", url, &[], Vec::new()) {
+                Ok(r) => r,
+                Err(e) => {
+                    // Apache mod_dav / mod_dir answers `MKCOL /dir` with
+                    // `301 -> /dir/` when `/dir` already exists as a folder.
+                    if e.contains(&dir_with_slash) || self.dir_exists(&cur) {
+                        self.dirs.insert(cur.clone());
+                        continue;
+                    }
+                    return Err(e);
+                }
+            };
             match resp.status {
                 200..=299 | 405 => {
                     self.dirs.insert(cur.clone());
@@ -2206,5 +2218,40 @@ mod tests {
             write_err.contains("403") && write_err.contains("exports/"),
             "MKCOL 403 must fail fast instead of falling through to PUT 409: {write_err}"
         );
+    }
+
+    #[test]
+    fn webdav_mkcol_301_to_trailing_slash_means_folder_already_exists() {
+        // Apache mod_dav / mod_dir returns 301 -> .../exports/ when MKCOL is
+        // called on an already-existing directory without trailing slash.
+        struct ApacheExistingDirDav {
+            puts: Mutex<Vec<String>>,
+        }
+        impl Transport for ApacheExistingDirDav {
+            fn send(&self, req: &HttpRequest) -> Result<HttpResponse, String> {
+                match req.method.as_str() {
+                    "MKCOL" => Err(format!(
+                        "Server redirected (HTTP 301) to {}/ — update the endpoint URL",
+                        req.url
+                    )),
+                    "PUT" => {
+                        self.puts.lock().unwrap().push(req.url.clone());
+                        Ok(HttpResponse { status: 201, body: Vec::new() })
+                    }
+                    _ => Ok(HttpResponse { status: 207, body: Vec::new() }),
+                }
+            }
+        }
+        let mut store = WebDavStore::new(
+            "dav://192.168.1.203:30035/gutterpen".into(),
+            "u".into(),
+            "p".into(),
+            Box::new(ApacheExistingDirDav {
+                puts: Mutex::default(),
+            }),
+        );
+        store
+            .write("exports/book-1-p1.png", b"png")
+            .expect("301 -> dir/ on MKCOL must proceed directly to PUT");
     }
 }
