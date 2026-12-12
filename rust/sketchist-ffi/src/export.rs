@@ -8,6 +8,8 @@ use flutter_rust_bridge::frb;
 
 use sketchist_core::cells::linestyles::border_polylines;
 use sketchist_core::cells::types::{default_border, BorderStyle};
+use sketchist_core::lettering::render::{OverlayBalloon, OverlayObject, OverlayText};
+use sketchist_core::lettering::types::{Rgb, TextAlign};
 use sketchist_core::raster::{PageSize, TileGrid};
 use sketchist_export::{
     compose_composite_styled, compose_page, encode_pdf, encode_png, encode_svg, ExportBorder,
@@ -140,6 +142,174 @@ fn styled_cell_borders(
     out
 }
 
+/// Parse one persisted top object (the flat `BalloonSpec.toJsonMap` /
+/// `TextFieldSpec.toJsonMap` dialect the app writes) into the core
+/// renderer's overlay model. Objects in the older lettering-DTO shape or
+/// unknown kinds are skipped (documented in `lettering::render`).
+fn parse_overlay_object(v: &serde_json::Value) -> Option<OverlayObject> {
+    let kind = v.get("kind").and_then(|k| k.as_str())?;
+    let num = |key: &str, def: f64| -> f64 {
+        v.get(key).and_then(|x| x.as_f64()).unwrap_or(def)
+    };
+    let boolean = |key: &str, def: bool| -> bool {
+        v.get(key).and_then(|x| x.as_bool()).unwrap_or(def)
+    };
+    let rgb_of = |key: &str, def: &str| -> Rgb {
+        let c = crate::cells::hex_to_rgb(v.get(key).and_then(|x| x.as_str()).unwrap_or(def));
+        Rgb {
+            r: c[0],
+            g: c[1],
+            b: c[2],
+        }
+    };
+    let (x, y, w, h) = (num("x", 0.0), num("y", 0.0), num("w", 0.0), num("h", 0.0));
+    match kind {
+        "balloon" => {
+            // Tail: the app's flat tailX/tailY, else the lettering dialect's
+            // tail.anchor [x, y], else below the balloon (BalloonSpec parity).
+            let (tx, ty) = match (
+                v.get("tailX").and_then(|t| t.as_f64()),
+                v.get("tailY").and_then(|t| t.as_f64()),
+            ) {
+                (Some(a), Some(b)) => (a, b),
+                _ => v
+                    .get("tail")
+                    .and_then(|t| t.get("anchor"))
+                    .and_then(|a| a.as_array())
+                    .filter(|a| a.len() >= 2)
+                    .map(|a| (a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0)))
+                    .unwrap_or((x + w * 0.3, y + h + 90.0)),
+            };
+            Some(OverlayObject::Balloon(OverlayBalloon {
+                x,
+                y,
+                w,
+                h,
+                thought: v.get("balloonType").and_then(|t| t.as_str()) == Some("thought"),
+                tail_x: tx,
+                tail_y: ty,
+                tail_width: num("tailWidth", 44.0),
+                trail_count: v.get("trailCount").and_then(|t| t.as_i64()).unwrap_or(3) as i32,
+                fill: rgb_of("fill", "#FFFFFF"),
+                border: rgb_of("border", "#101014"),
+                border_width: num("borderWidth", 4.0),
+                on_top: boolean("onTop", true),
+            }))
+        }
+        "text" => {
+            let align = match v.get("align").and_then(|a| a.as_str()) {
+                Some("left") => TextAlign::Left,
+                Some("right") => TextAlign::Right,
+                _ => TextAlign::Center,
+            };
+            let gutter = boolean("gutterEnabled", false);
+            Some(OverlayObject::Text(OverlayText {
+                x,
+                y,
+                w,
+                h,
+                content: v.get("content").and_then(|c| c.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                font_family: v
+                    .get("font")
+                    .and_then(|f| f.as_str())
+                    .unwrap_or("Comic Neue")
+                    .to_string(),
+                font_size: num("fontSize", 32.0),
+                align,
+                color: rgb_of("color", "#101014"),
+                bold: boolean("bold", false),
+                border_color: rgb_of("border", "#101014"),
+                border_width: num("borderWidth", 2.0),
+                inset: if gutter { num("gutterWidth", 0.0) } else { 0.0 },
+                on_top: boolean("onTop", true),
+            }))
+        }
+        _ => None,
+    }
+}
+
+/// The page's top objects as two lettering overlays (under / over the cell
+/// borders), page space. No objects → empty overlays (callers skip blending).
+fn lettering_overlays_for(
+    store: &mut dyn PageStore,
+    book_id: &str,
+    page_id: &str,
+) -> (Vec<u8>, Vec<u8>) {
+    let empty = || vec![0u8; (EXPORT_PAGE_W * EXPORT_PAGE_H * 4) as usize];
+    let Some(file) = sketchist_storage::LibraryStore::new(store).load_book(book_id) else {
+        return (empty(), empty());
+    };
+    let Some(page) = file.pages.get(page_id) else {
+        return (empty(), empty());
+    };
+    let objs: Vec<OverlayObject> = page
+        .objects
+        .iter()
+        .filter_map(parse_overlay_object)
+        .collect();
+    if objs.is_empty() {
+        return (empty(), empty());
+    }
+    sketchist_core::lettering::render::render_overlays(&objs, EXPORT_PAGE_W, EXPORT_PAGE_H)
+}
+
+/// Full page composite for export: raster → under-cell lettering → styled
+/// cell borders (paper/bleed) → over-cell lettering. Shared by the
+/// single-page and whole-book pipelines, so every export format (PNG/SVG/
+/// PDF/CBZ/webtoon) finally carries the page's top objects — the
+/// lettering hole FLUTTER_REVIEW's Phase P left open.
+fn compose_page_full(
+    store: &mut dyn PageStore,
+    book_id: &str,
+    page_id: &str,
+    paper: bool,
+    bleed: bool,
+) -> Vec<u8> {
+    let page = PageSize {
+        width: EXPORT_PAGE_W,
+        height: EXPORT_PAGE_H,
+    };
+    let doc_id = page_doc_id(book_id, page_id);
+    let mut grid = TileGrid::new(page, EXPORT_TILE);
+    PagePersistence::load(&mut grid, store, &doc_id);
+    let mut rgba = compose_page(&grid, &page);
+    let (under, over) = lettering_overlays_for(store, book_id, page_id);
+    if under.iter().any(|&a| a != 0) {
+        sketchist_core::lettering::render::blend_overlay(
+            &mut rgba,
+            page.width,
+            page.height,
+            &under,
+            page.width,
+            page.height,
+            0,
+            0,
+        );
+    }
+    let borders = styled_cell_borders(store, book_id, page_id);
+    let b = if bleed { sketchist_export::BLEED_PX } else { 0 };
+    let mut out = if paper || bleed || !borders.is_empty() {
+        compose_composite_styled(&rgba, page.width, page.height, &borders, paper, bleed)
+    } else {
+        rgba
+    };
+    if over.iter().any(|&a| a != 0) {
+        sketchist_core::lettering::render::blend_overlay(
+            &mut out,
+            page.width + 2 * b,
+            page.height + 2 * b,
+            &over,
+            page.width,
+            page.height,
+            b as i64,
+            b as i64,
+        );
+    }
+    out
+}
+
 /// Encode `book/page` into (bytes, mime) for `format` / `quality`.
 fn encode_page(
     book_id: &str,
@@ -154,31 +324,12 @@ fn encode_page(
         width: EXPORT_PAGE_W,
         height: EXPORT_PAGE_H,
     };
-    let doc_id = page_doc_id(book_id, page_id);
     with_local_store(|store| {
-        let mut grid = TileGrid::new(page, EXPORT_TILE);
-        PagePersistence::load(&mut grid, store, &doc_id);
-        let rgba = compose_page(&grid, &page);
-        // Export compositor: paper background, print bleed margin, page raster,
-        // and per-cell styled borders (color + width + stacking).
-        let borders = styled_cell_borders(store, book_id, page_id);
-        let (final_rgba, ow, oh) = if paper || bleed || !borders.is_empty() {
-            let b = if bleed { sketchist_export::BLEED_PX } else { 0 };
-            (
-                compose_composite_styled(
-                    &rgba,
-                    page.width,
-                    page.height,
-                    &borders,
-                    paper,
-                    bleed,
-                ),
-                page.width + 2 * b,
-                page.height + 2 * b,
-            )
-        } else {
-            (rgba, page.width, page.height)
-        };
+        // Full composite incl. the page's lettering (under/over the cell
+        // borders) — shared with the whole-book pipeline.
+        let final_rgba = compose_page_full(store, book_id, page_id, paper, bleed);
+        let b = if bleed { sketchist_export::BLEED_PX } else { 0 };
+        let (ow, oh) = (page.width + 2 * b, page.height + 2 * b);
         match format {
             "png" => encode_png(&final_rgba, ow, oh).map(|b| (b, "image/png".to_string())),
             "svg" => encode_svg(&final_rgba, ow, oh)
@@ -261,28 +412,15 @@ fn compose_book_pages(
     paper: bool,
     bleed: bool,
 ) -> Result<Vec<Vec<u8>>, String> {
-    let mut lib = sketchist_storage::LibraryStore::new(store);
-    let Some(file) = lib.load_book(book_id) else {
+    let Some(order) = sketchist_storage::LibraryStore::new(store)
+        .load_book(book_id)
+        .map(|f| f.page_order)
+    else {
         return Err(format!("no such book: {book_id}"));
     };
-    let page = PageSize {
-        width: EXPORT_PAGE_W,
-        height: EXPORT_PAGE_H,
-    };
-    let mut pages = Vec::with_capacity(file.page_order.len());
-    for pid in &file.page_order {
-        let doc_id = page_doc_id(book_id, pid);
-        let mut grid = TileGrid::new(page, EXPORT_TILE);
-        PagePersistence::load(&mut grid, store, &doc_id);
-        let rgba = compose_page(&grid, &page);
-        let borders = styled_cell_borders(store, book_id, pid);
-        pages.push(if paper || bleed || !borders.is_empty() {
-            compose_composite_styled(
-                &rgba, page.width, page.height, &borders, paper, bleed,
-            )
-        } else {
-            rgba
-        });
+    let mut pages = Vec::with_capacity(order.len());
+    for pid in &order {
+        pages.push(compose_page_full(store, book_id, pid, paper, bleed));
     }
     Ok(pages)
 }
@@ -603,6 +741,79 @@ mod tests {
         ]);
         assert_eq!(w, 1080);
         assert_eq!(h, 2970);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Lettering reaches the exports (the FLUTTER_REVIEW Phase P hole): a
+    /// flat-dialect speech balloon + text field composite into the page PNG —
+    /// fill, border ring, and glyph pixels.
+    #[test]
+    fn export_page_composites_lettering_objects() {
+        let (root, _g) = setup();
+        let book = library_create_book("B".into()).unwrap();
+        let pid = library_add_page(book.id.clone()).unwrap().id;
+        assert!(crate::library::page_add_object(
+            book.id.clone(),
+            pid.clone(),
+            serde_json::json!({
+                "id": "b1", "kind": "balloon", "balloonType": "speech",
+                "x": 400.0, "y": 300.0, "w": 400.0, "h": 240.0,
+                "tailX": 500.0, "tailY": 700.0, "fill": "#FF0000",
+                "border": "#00FF00", "borderWidth": 6.0, "tailWidth": 44.0,
+                "trailCount": 3, "onTop": true,
+            })
+            .to_string()
+        )
+        .is_some());
+        assert!(crate::library::page_add_object(
+            book.id.clone(),
+            pid.clone(),
+            serde_json::json!({
+                "id": "t1", "kind": "text", "x": 450.0, "y": 340.0, "w": 300.0, "h": 80.0,
+                "content": "Hi", "font": "Comic Neue", "fontSize": 36.0,
+                "align": "center", "color": "#101014", "bold": false,
+                "border": "#101014", "borderWidth": 0.0, "onTop": true,
+            })
+            .to_string()
+        )
+        .is_some());
+        let png = export_page(book.id.clone(), pid, "png".into(), 92, Some(true), None).unwrap();
+        let (rgba, w, h) = sketchist_format::decode_tile_png(&png.bytes, 4096).unwrap();
+        assert_eq!((w, h), (EXPORT_PAGE_W, EXPORT_PAGE_H));
+        let at = |x: u32, y: u32| {
+            let p = ((y * w + x) as usize) * 4;
+            (rgba[p], rgba[p + 1], rgba[p + 2], rgba[p + 3])
+        };
+        // Balloon body below the text box: red fill.
+        let (r, g, b, a) = at(600, 480);
+        assert!(
+            r > 200 && g < 80 && b < 80 && a == 255,
+            "red balloon fill at (600,480): {r},{g},{b},{a}"
+        );
+        // Green border ring near the ellipse top.
+        let green = (296..308u32)
+            .map(|y| {
+                (0..w)
+                    .filter(|&x| {
+                        let (r2, g2, b2, _) = at(x, y);
+                        g2 > 150 && r2 < 100 && b2 < 100
+                    })
+                    .count()
+            })
+            .sum::<usize>();
+        assert!(green > 30, "green border pixels: {green}");
+        // Dark glyph pixels inside the text box.
+        let dark = (330..430u32)
+            .map(|y| {
+                (450..750u32)
+                    .filter(|&x| {
+                        let (r3, g3, b3, _) = at(x, y);
+                        r3 < 80 && g3 < 80 && b3 < 80
+                    })
+                    .count()
+            })
+            .sum::<usize>();
+        assert!(dark > 30, "glyph pixels: {dark}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

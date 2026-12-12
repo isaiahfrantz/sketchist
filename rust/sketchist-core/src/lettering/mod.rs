@@ -4,6 +4,7 @@ pub mod types;
 pub mod geometry;
 pub mod presets;
 pub mod metrics;
+pub mod render;
 
 #[cfg(test)]
 #[path = "lettering_tests.rs"]
