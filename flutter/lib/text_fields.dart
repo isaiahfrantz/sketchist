@@ -1,0 +1,248 @@
+import 'dart:convert';
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+
+import 'balloons.dart' show balloonHexColor;
+import 'viewport.dart';
+
+/// Horizontal justification of a [TextFieldSpec]'s content.
+enum TextFieldAlign { left, center, right }
+
+/// A free (or balloon-attached) text field top object (M5 lettering UI).
+///
+/// Like BalloonSpec, text fields persist as opaque JSON in
+/// `PageVector.objects` (lettering FFI `addObject`/`objects`); `kind` is
+/// `"text"`. A field with a non-null [parent] is attached to that balloon and
+/// moves with it; a field without a parent lives free on the page as a
+/// resizable, moveable box.
+class TextFieldSpec {
+  const TextFieldSpec({
+    required this.id,
+    required this.x,
+    required this.y,
+    required this.w,
+    required this.h,
+    this.content = '',
+    this.fontFamily = 'Comic Neue',
+    this.fontSize = 32.0,
+    this.align = TextFieldAlign.center,
+    this.colorHex = '#101014',
+    this.bold = false,
+    this.borderHex = '#101014',
+    this.borderWidth = 2.0,
+    this.parent,
+  });
+
+  final String id;
+
+  /// Page-space bounding box of the field.
+  final double x, y, w, h;
+
+  final String content;
+  final String fontFamily;
+  final double fontSize;
+  final TextFieldAlign align;
+  final String colorHex;
+  final bool bold;
+  final String borderHex;
+  final double borderWidth;
+
+  /// Id of the balloon this field is attached to (null = free field).
+  final String? parent;
+
+  Rect get rect => Rect.fromLTWH(x, y, w, h);
+  Offset get center => Offset(x + w / 2, y + h / 2);
+
+  TextAlign get flutterAlign => switch (align) {
+        TextFieldAlign.left => TextAlign.left,
+        TextFieldAlign.center => TextAlign.center,
+        TextFieldAlign.right => TextAlign.right,
+      };
+
+  /// Parse a persisted object JSON; null when not a text field / bad geometry.
+  static TextFieldSpec? tryParse(String json) {
+    try {
+      final m = jsonDecode(json);
+      if (m is! Map || m['kind'] != 'text') return null;
+      final id = m['id'];
+      if (id is! String) return null;
+      final x = (m['x'] as num?)?.toDouble();
+      final y = (m['y'] as num?)?.toDouble();
+      final w = (m['w'] as num?)?.toDouble();
+      final h = (m['h'] as num?)?.toDouble();
+      if (x == null || y == null || w == null || h == null || w <= 0 || h <= 0) {
+        return null;
+      }
+      return TextFieldSpec(
+        id: id,
+        x: x,
+        y: y,
+        w: w,
+        h: h,
+        content: m['content'] is String ? m['content'] as String : '',
+        fontFamily: m['font'] is String ? m['font'] as String : 'Comic Neue',
+        fontSize: (m['fontSize'] as num?)?.toDouble() ?? 32.0,
+        align: switch (m['align']) {
+          'left' => TextFieldAlign.left,
+          'right' => TextFieldAlign.right,
+          _ => TextFieldAlign.center,
+        },
+        colorHex: m['color'] is String ? m['color'] as String : '#101014',
+        bold: m['bold'] is bool ? m['bold'] as bool : false,
+        borderHex: m['border'] is String ? m['border'] as String : '#101014',
+        borderWidth: (m['borderWidth'] as num?)?.toDouble() ?? 2.0,
+        parent: m['parent'] is String ? m['parent'] as String : null,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Serialize for persistence (`page_add_object` requires `id` + `kind`).
+  Map<String, dynamic> toJsonMap() => <String, dynamic>{
+        'id': id,
+        'kind': 'text',
+        'x': x,
+        'y': y,
+        'w': w,
+        'h': h,
+        'content': content,
+        'font': fontFamily,
+        'fontSize': fontSize,
+        'align': align.name,
+        'color': colorHex,
+        'bold': bold,
+        'border': borderHex,
+        'borderWidth': borderWidth,
+        if (parent != null) 'parent': parent,
+      };
+
+  String toJson() => jsonEncode(toJsonMap());
+
+  TextFieldSpec copyWith({
+    double? x,
+    double? y,
+    double? w,
+    double? h,
+    String? content,
+    String? fontFamily,
+    double? fontSize,
+    TextFieldAlign? align,
+    String? colorHex,
+    bool? bold,
+    String? borderHex,
+    double? borderWidth,
+    String? parent,
+  }) =>
+      TextFieldSpec(
+        id: id,
+        x: x ?? this.x,
+        y: y ?? this.y,
+        w: w ?? this.w,
+        h: h ?? this.h,
+        content: content ?? this.content,
+        fontFamily: fontFamily ?? this.fontFamily,
+        fontSize: fontSize ?? this.fontSize,
+        align: align ?? this.align,
+        colorHex: colorHex ?? this.colorHex,
+        bold: bold ?? this.bold,
+        borderHex: borderHex ?? this.borderHex,
+        borderWidth: borderWidth ?? this.borderWidth,
+        parent: parent ?? this.parent,
+      );
+}
+
+/// The four corner resize handles of a text field (page space), TL TR BR BL.
+List<Offset> textFieldCornerHandles(TextFieldSpec t) => <Offset>[
+      Offset(t.x, t.y),
+      Offset(t.x + t.w, t.y),
+      Offset(t.x + t.w, t.y + t.h),
+      Offset(t.x, t.y + t.h),
+    ];
+
+/// Which corner (0-3) is under [pagePt], or null. [radius] is page space.
+int? textFieldCornerHit(Offset pagePt, TextFieldSpec t, double radius) {
+  final handles = textFieldCornerHandles(t);
+  for (var i = 0; i < handles.length; i++) {
+    if ((pagePt - handles[i]).distance <= radius) return i;
+  }
+  return null;
+}
+
+/// Does [pagePt] fall inside the text field's box?
+bool textFieldBodyHit(Offset pagePt, TextFieldSpec t) =>
+    t.rect.contains(pagePt);
+
+/// Paints one text field (border + wrapped content + selection handles) in
+/// **page space** (no viewport transform applied).
+void paintTextFieldBody(
+  Canvas canvas,
+  TextFieldSpec t, {
+  required CanvasViewport vp,
+  String? selectedId,
+  bool showHandles = false,
+}) {
+  if (t.borderWidth > 0) {
+    final bp = Paint()
+      ..color = balloonHexColor(t.borderHex, const Color(0xFF101014))
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = t.borderWidth;
+    canvas.drawRect(t.rect, bp);
+  }
+  if (t.content.isNotEmpty) {
+    final tp = TextPainter(
+      text: TextSpan(
+        text: t.content,
+        style: TextStyle(
+          fontFamily: t.fontFamily,
+          fontSize: t.fontSize,
+          color: balloonHexColor(t.colorHex, const Color(0xFF101014)),
+          fontWeight: t.bold ? FontWeight.bold : FontWeight.normal,
+          height: 1.15,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+      textAlign: t.flutterAlign,
+    )..layout(maxWidth: math.max(8.0, t.w - 8));
+    final ty =
+        t.y + ((t.h - tp.height) / 2).clamp(2.0, math.max(2.0, t.h - 2.0));
+    tp.paint(canvas, Offset(t.x + 4, ty));
+  }
+  if (showHandles || selectedId == t.id) {
+    final s = vp.scale <= 0 ? 1.0 : vp.scale;
+    final hs = 5 / s;
+    final fill = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.fill;
+    final stroke = Paint()
+      ..color = const Color(0xFF1E88E5)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2 / s;
+    for (final pt in textFieldCornerHandles(t)) {
+      final r = Rect.fromCenter(center: pt, width: hs * 2, height: hs * 2);
+      canvas.drawRect(r, fill);
+      canvas.drawRect(r, stroke);
+    }
+  }
+}
+
+/// Resize [t] so corner [corner] follows [newCorner] while the opposite
+/// corner stays pinned at [fixed] (min 8x8). Pure; unit-tested.
+TextFieldSpec textFieldResize(
+  TextFieldSpec t,
+  int corner,
+  Offset fixed,
+  Offset newCorner,
+) {
+  final left = math.min(fixed.dx, newCorner.dx);
+  final top = math.min(fixed.dy, newCorner.dy);
+  final w = (fixed.dx - newCorner.dx).abs();
+  final h = (fixed.dy - newCorner.dy).abs();
+  return t.copyWith(
+    x: left,
+    y: top,
+    w: math.max(w, 8),
+    h: math.max(h, 8),
+  );
+}

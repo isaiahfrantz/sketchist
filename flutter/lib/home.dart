@@ -19,8 +19,11 @@ import 'bridge/selection.dart';
 import 'bridge/stroke.dart';
 import 'balloons.dart';
 import 'book_sync_ui.dart';
+import 'bridge/lettering.dart';
 import 'cell_editor.dart';
 import 'lettering.dart';
+import 'text_fields.dart';
+import 'top_objects.dart';
 import 'editor_widgets.dart';
 import 'library.dart';
 import 'orientation.dart';
@@ -785,6 +788,14 @@ class PageEditorState extends State<PageEditor> {
 
   // Balloons (M5 lettering top objects): rendered + edited in 'letter' mode.
   List<BalloonSpec> _balloons = const [];
+  List<TextFieldSpec> _texts = const [];
+  List<String> _topOrder = const [];
+  List<LetterFontDto> _fonts = const [];
+  String? _selectedTextId;
+  String? _dragTextId;
+  int? _dragTextCorner;
+  Offset _textResizeFixed = Offset.zero;
+  Offset _textDragGrab = Offset.zero;
   String? _selectedBalloonId;
   String? _dragBalloonId;
   bool _dragBalloonTail = false;
@@ -2473,13 +2484,39 @@ class PageEditorState extends State<PageEditor> {
       // no balloons rather than failing the whole page open.
     }
     if (!mounted) return;
+    final balloons = <BalloonSpec>[];
+    final texts = <TextFieldSpec>[];
+    final order = <String>[];
+    for (final raw in json) {
+      final b = BalloonSpec.tryParse(raw);
+      if (b != null) {
+        balloons.add(b);
+        order.add(b.id);
+        continue;
+      }
+      final t = TextFieldSpec.tryParse(raw);
+      if (t != null) {
+        texts.add(t);
+        order.add(t.id);
+      }
+    }
+    List<LetterFontDto> fonts = const [];
+    try {
+      fonts = await widget.lettering.fonts();
+    } catch (_) {}
+    if (!mounted) return;
     setState(() {
-      _balloons = [
-        for (final raw in json) ?BalloonSpec.tryParse(raw),
-      ];
+      _balloons = balloons;
+      _texts = texts;
+      _topOrder = order;
+      if (fonts.isNotEmpty) _fonts = fonts;
       if (_selectedBalloonId != null &&
           !_balloons.any((b) => b.id == _selectedBalloonId)) {
         _selectedBalloonId = null;
+      }
+      if (_selectedTextId != null &&
+          !_texts.any((t) => t.id == _selectedTextId)) {
+        _selectedTextId = null;
       }
     });
   }
@@ -2558,6 +2595,7 @@ class PageEditorState extends State<PageEditor> {
     if (!mounted) return;
     setState(() {
       _balloons = [..._balloons, b];
+      _topOrder = [..._topOrder, b.id];
       _selectedBalloonId = b.id;
       _mode = 'letter';
     });
@@ -2585,16 +2623,16 @@ class PageEditorState extends State<PageEditor> {
     if (!mounted) return;
     setState(() {
       _balloons = [..._balloons, b];
+      _topOrder = [..._topOrder, b.id];
       _selectedBalloonId = b.id;
       _mode = 'letter';
     });
   }
 
   /// Persists a balloon move / tail drag (called on pointer release).
-  Future<void> _persistBalloon() async {
-    final id = _dragBalloonId;
+  Future<void> _persistBalloon(String id) async {
     final pid = _pageId;
-    if (id == null || pid == null) return;
+    if (pid == null) return;
     final b = _balloons.where((b) => b.id == id).toList();
     if (b.isEmpty) return;
     try {
@@ -2631,8 +2669,20 @@ class PageEditorState extends State<PageEditor> {
           tailY: pagePt.dy - _balloonDragGrab.dy);
     } else {
       final center = pagePt - _balloonDragGrab;
-      _balloons[i] = b.copyWith(
-          x: center.dx - b.w / 2, y: center.dy - b.h / 2);
+      final nx = center.dx - b.w / 2;
+      final ny = center.dy - b.h / 2;
+      final dx = nx - b.x;
+      final dy = ny - b.y;
+      _balloons[i] = b.copyWith(x: nx, y: ny);
+      // Attached text fields ride along with their balloon.
+      if (dx != 0 || dy != 0) {
+        for (var j = 0; j < _texts.length; j++) {
+          if (_texts[j].parent == b.id) {
+            _texts[j] = _texts[j].copyWith(
+                x: _texts[j].x + dx, y: _texts[j].y + dy);
+          }
+        }
+      }
     }
   }
 
@@ -2645,6 +2695,9 @@ class PageEditorState extends State<PageEditor> {
     setState(() {
       final next = [..._balloons]..removeAt(i);
       _balloons = [...next, b];
+      final order = [..._topOrder]..remove(id);
+      order.add(id);
+      _topOrder = order;
     });
     final pid = _pageId;
     if (pid == null) return;
@@ -2707,6 +2760,277 @@ class PageEditorState extends State<PageEditor> {
                       onInc: () => _setBalloonTailWidth(b.tailWidth + 2),
                     ),
                   ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // -- Text fields (M5 lettering top objects) ------------------------------
+  /// Places a text field centered on [p]; when [p] is inside a balloon the
+  /// field is attached to it (parent) and rides along when the balloon moves.
+  Future<void> _addTextAt(Offset p) async {
+    final pid = _pageId;
+    if (pid == null) return;
+    String? parent;
+    for (final b in _balloons.reversed) {
+      if (balloonBodyHit(p, b)) {
+        parent = b.id;
+        break;
+      }
+    }
+    const w = 260.0;
+    const h = 90.0;
+    final t = TextFieldSpec(
+      id: 'text-${DateTime.now().microsecondsSinceEpoch}',
+      x: p.dx - w / 2,
+      y: p.dy - h / 2,
+      w: w,
+      h: h,
+      parent: parent,
+    );
+    try {
+      await widget.lettering.addObject(widget.book.id, pid, t.toJson());
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      _texts = [..._texts, t];
+      _topOrder = [..._topOrder, t.id];
+      _selectedTextId = t.id;
+    });
+  }
+
+  /// Brings a text field to the front of the top-object z-order and persists.
+  Future<void> _bringTextToFront(String id) async {
+    final i = _texts.indexWhere((t) => t.id == id);
+    if (i < 0) return;
+    final t = _texts[i];
+    setState(() {
+      final next = [..._texts]..removeAt(i);
+      _texts = [...next, t];
+      final order = [..._topOrder]..remove(id);
+      order.add(id);
+      _topOrder = order;
+    });
+    final pid = _pageId;
+    if (pid == null) return;
+    try {
+      await widget.lettering.moveObject(
+          widget.book.id, pid, id, _topOrder.length - 1);
+    } catch (_) {}
+  }
+
+  Future<void> _persistText(String id) async {
+    final pid = _pageId;
+    if (pid == null) return;
+    final t = _texts.where((t) => t.id == id).toList();
+    if (t.isEmpty) return;
+    try {
+      await widget.lettering.updateObject(
+          widget.book.id, pid, t.first.toJson());
+    } catch (_) {}
+  }
+
+  /// Live text-field drag: moves the box to follow [pagePt].
+  void _moveTextDrag(Offset pagePt) {
+    final id = _dragTextId;
+    if (id == null) return;
+    final i = _texts.indexWhere((t) => t.id == id);
+    if (i < 0) return;
+    final t = _texts[i];
+    final center = pagePt - _textDragGrab;
+    _texts[i] =
+        t.copyWith(x: center.dx - t.w / 2, y: center.dy - t.h / 2);
+  }
+
+  /// Inline content editor for a text field (tap an already-selected field).
+  Future<void> _editTextContent(String id) async {
+    final i = _texts.indexWhere((t) => t.id == id);
+    if (i < 0) return;
+    final controller = TextEditingController(text: _texts[i].content);
+    final result = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Edit text'),
+        content: TextField(
+          key: const Key('text-content-field'),
+          controller: controller,
+          autofocus: true,
+          maxLines: 4,
+          decoration: const InputDecoration(hintText: 'Type…'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const Key('text-content-apply'),
+            onPressed: () => Navigator.pop(context, controller.text),
+            child: const Text('Apply'),
+          ),
+        ],
+      ),
+    );
+    if (result == null || !mounted) return;
+    setState(() => _texts[i] = _texts[i].copyWith(content: result));
+    await _persistText(id);
+  }
+
+  Future<void> _setTextAlign(TextFieldSpec t, TextFieldAlign a) async {
+    final i = _texts.indexWhere((x) => x.id == t.id);
+    if (i < 0) return;
+    setState(() => _texts[i] = _texts[i].copyWith(align: a));
+    await _persistText(t.id);
+  }
+
+  Future<void> _setTextSizeStep(TextFieldSpec t, double d) async {
+    final i = _texts.indexWhere((x) => x.id == t.id);
+    if (i < 0) return;
+    final next = (t.fontSize + d).clamp(8.0, 200.0);
+    setState(() => _texts[i] = _texts[i].copyWith(fontSize: next));
+    await _persistText(t.id);
+  }
+
+  Future<void> _setTextFont(TextFieldSpec t, String f) async {
+    final i = _texts.indexWhere((x) => x.id == t.id);
+    if (i < 0) return;
+    setState(() => _texts[i] = _texts[i].copyWith(fontFamily: f));
+    await _persistText(t.id);
+  }
+
+  Future<void> _setTextColor(TextFieldSpec t) async {
+    final c = await showDialog<Color>(
+      context: context,
+      builder: (context) => _InkPaletteDialog(
+          initial: balloonHexColor(t.colorHex, Colors.black)),
+    );
+    if (c == null || !mounted) return;
+    final i = _texts.indexWhere((x) => x.id == t.id);
+    if (i < 0) return;
+    setState(() => _texts[i] = _texts[i].copyWith(colorHex: colorToHex(c)));
+    await _persistText(t.id);
+  }
+
+  /// Floating bottom bar for the selected text field: justification, font
+  /// size, font family, color, and content editing — the same horizontal-bar
+  /// pattern as the cell/stamp/tool bars.
+  Widget _textBar(BuildContext context) {
+    final sel = _texts.where((t) => t.id == _selectedTextId).toList();
+    if (sel.isEmpty) return const SizedBox.shrink();
+    final t = sel.first;
+    final cs = Theme.of(context).colorScheme;
+    Widget iconBtn(IconData icon, String tooltip, Key key,
+        VoidCallback? onTap, Color? color) =>
+        Tooltip(
+          message: tooltip,
+          child: InkWell(
+            key: key,
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.all(6),
+              child: Icon(icon, size: 20, color: color),
+            ),
+          ),
+        );
+    final families = <String>{
+      for (final f in _fonts) f.family,
+      t.fontFamily,
+    }.toList();
+    return Positioned(
+      left: 0,
+      right: 0,
+      bottom: 8,
+      child: Center(
+        child: Material(
+          key: const Key('text-bar'),
+          elevation: 4,
+          borderRadius: BorderRadius.circular(10),
+          color: cs.surfaceContainer,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  iconBtn(Icons.format_align_left, 'Align left',
+                      const Key('text-align-left'),
+                      () => _setTextAlign(t, TextFieldAlign.left),
+                      t.align == TextFieldAlign.left ? cs.primary : null),
+                  iconBtn(Icons.format_align_center, 'Align center',
+                      const Key('text-align-center'),
+                      () => _setTextAlign(t, TextFieldAlign.center),
+                      t.align == TextFieldAlign.center ? cs.primary : null),
+                  iconBtn(Icons.format_align_right, 'Align right',
+                      const Key('text-align-right'),
+                      () => _setTextAlign(t, TextFieldAlign.right),
+                      t.align == TextFieldAlign.right ? cs.primary : null),
+                  const SizedBox(width: 6),
+                  _CompactStepper(
+                    leadingIcon: Icons.format_size,
+                    valueText: '${t.fontSize.round()}px',
+                    decKey: const Key('text-size-dec'),
+                    incKey: const Key('text-size-inc'),
+                    decTooltip: 'Decrease font size (-2 px)',
+                    incTooltip: 'Increase font size (+2 px)',
+                    onDec: () => _setTextSizeStep(t, -2),
+                    onInc: () => _setTextSizeStep(t, 2),
+                  ),
+                  const SizedBox(width: 6),
+                  Tooltip(
+                    message: 'Font',
+                    child: SizedBox(
+                      width: 150,
+                      child: DropdownButton<String>(
+                        key: const Key('text-font-dropdown'),
+                        isDense: true,
+                        isExpanded: true,
+                        value: families.contains(t.fontFamily)
+                            ? t.fontFamily
+                            : families.first,
+                        items: [
+                          for (final f in families)
+                            DropdownMenuItem(
+                              value: f,
+                              child: Text(f,
+                                  overflow: TextOverflow.ellipsis),
+                            ),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) _setTextFont(t, v);
+                        },
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Tooltip(
+                    message: 'Text color',
+                    child: InkWell(
+                      key: const Key('text-color'),
+                      onTap: () => _setTextColor(t),
+                      child: Padding(
+                        padding: const EdgeInsets.all(6),
+                        child: Container(
+                          width: 20,
+                          height: 20,
+                          decoration: BoxDecoration(
+                            color:
+                                balloonHexColor(t.colorHex, Colors.black),
+                            shape: BoxShape.circle,
+                            border: Border.all(color: cs.outline),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  iconBtn(Icons.edit_note, 'Edit text',
+                      const Key('text-edit'), () => _editTextContent(t.id),
+                      null),
                 ],
               ),
             ),
@@ -3472,6 +3796,53 @@ class PageEditorState extends State<PageEditor> {
                             }
                             return;
                           }
+                          if (_mode == 'text') {
+                            final p = vp.screenToPage(e.localPosition);
+                            final sel = _texts
+                                .where((t) => t.id == _selectedTextId)
+                                .toList();
+                            if (sel.isNotEmpty) {
+                              final corner = textFieldCornerHit(
+                                  p, sel.first, 14 / vp.scale);
+                              if (corner != null) {
+                                setState(() {
+                                  _dragTextId = sel.first.id;
+                                  _dragTextCorner = corner;
+                                  _textResizeFixed =
+                                      textFieldCornerHandles(sel.first)[
+                                          (corner + 2) % 4];
+                                });
+                                return;
+                              }
+                            }
+                            TextFieldSpec? hitT;
+                            for (final t in _texts.reversed) {
+                              if (textFieldBodyHit(p, t)) {
+                                hitT = t;
+                                break;
+                              }
+                            }
+                            final TextFieldSpec? found = hitT;
+                            if (found != null) {
+                              if (_selectedTextId == found.id) {
+                                _editTextContent(found.id);
+                                return;
+                              }
+                              _bringTextToFront(found.id);
+                              setState(() {
+                                _selectedTextId = found.id;
+                                _dragTextId = found.id;
+                                _dragTextCorner = null;
+                                _textDragGrab = p - found.center;
+                              });
+                              return;
+                            }
+                            if (_isDrawKind(e.kind)) {
+                              setState(() => _selectedTextId = null);
+                              _addTextAt(p);
+                            }
+                            return;
+                          }
                           if (_mode == 'letter') {
                             final p = vp.screenToPage(e.localPosition);
                             final sel = _balloons
@@ -3596,6 +3967,27 @@ class PageEditorState extends State<PageEditor> {
                                 _dragPos = vp.screenToPage(e.localPosition));
                             return;
                           }
+                          if (_dragTextId != null &&
+                              _dragTextCorner != null) {
+                            final i =
+                                _texts.indexWhere((t) => t.id == _dragTextId);
+                            if (i >= 0) {
+                              setState(() {
+                                _texts[i] = textFieldResize(
+                                  _texts[i],
+                                  _dragTextCorner!,
+                                  _textResizeFixed,
+                                  vp.screenToPage(e.localPosition),
+                                );
+                              });
+                            }
+                            return;
+                          }
+                          if (_dragTextId != null) {
+                            setState(() =>
+                                _moveTextDrag(vp.screenToPage(e.localPosition)));
+                            return;
+                          }
                           if (_dragBalloonId != null &&
                               _dragBalloonCorner != null) {
                             final i = _balloons
@@ -3667,11 +4059,23 @@ class PageEditorState extends State<PageEditor> {
                             if (pos != null) _commitVertex(idx, pos);
                             return;
                           }
+                          if (_dragTextId != null) {
+                            final id = _dragTextId!;
+                            _dragTextId = null;
+                            _dragTextCorner = null;
+                            _persistText(id);
+                            return;
+                          }
                           if (_dragBalloonId != null) {
+                            final id = _dragBalloonId!;
                             _dragBalloonId = null;
                             _dragBalloonTail = false;
                             _dragBalloonCorner = null;
-                            _persistBalloon();
+                            _persistBalloon(id);
+                            for (final t in _texts
+                                .where((t) => t.parent == id)) {
+                              _persistText(t.id);
+                            }
                             return;
                           }
                           if (_drawing) {
@@ -3862,15 +4266,19 @@ class PageEditorState extends State<PageEditor> {
                           ),
                         ),
                       ),
-                      if (_balloons.isNotEmpty)
+                      if (_balloons.isNotEmpty || _texts.isNotEmpty)
                         IgnorePointer(
                           child: CustomPaint(
                             key: const Key('balloons-paint'),
-                            painter: BalloonsPainter(
+                            painter: TopObjectsPainter(
                               balloons: _balloons,
+                              texts: _texts,
+                              topOrder: _topOrder,
                               vp: vp,
-                              selectedId: _selectedBalloonId,
-                              showHandles: _mode == 'letter',
+                              selectedId:
+                                  _selectedBalloonId ?? _selectedTextId,
+                              showHandles:
+                                  _mode == 'letter' || _mode == 'text',
                             ),
                           ),
                         ),
@@ -4091,7 +4499,9 @@ class PageEditorState extends State<PageEditor> {
                         _toolSettingsBar(context)
                       else if (_mode == 'letter' &&
                           _selectedBalloonId != null)
-                        _balloonBar(context),
+                        _balloonBar(context)
+                      else if (_mode == 'text' && _selectedTextId != null)
+                        _textBar(context),
                       // Tool hover cursor: active tool icon with its top point
                       // aligned directly to the hovered pointer position.
                       ValueListenableBuilder<Offset?>(
@@ -4316,6 +4726,33 @@ class PageEditorState extends State<PageEditor> {
                       child: Icon(
                         Icons.chat_bubble_outline,
                         color: _mode == 'letter'
+                            ? Theme.of(context).colorScheme.primary
+                            : null,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            // Text tool: tap the canvas to place a text field (attached to a
+            // balloon when the tap lands inside one); the selected field's
+            // controls live in the floating bottom text bar.
+            Semantics(
+              button: true,
+              selected: _mode == 'text',
+              label: 'Tool: text',
+              child: Tooltip(
+                message: 'Text — tap canvas to add a text field',
+                child: InkWell(
+                  key: const ValueKey('text-button'),
+                  onTap: () => setState(() => _mode = 'text'),
+                  child: SizedBox(
+                    width: 44,
+                    height: 44,
+                    child: Center(
+                      child: Icon(
+                        Icons.title,
+                        color: _mode == 'text'
                             ? Theme.of(context).colorScheme.primary
                             : null,
                       ),

@@ -3971,4 +3971,50 @@ void main() {
         reason: 'tail-width change persists');
     expect(lettering.updated.single, contains('"tailWidth":46'));
   });
+
+  testWidgets('text tool places a text field with the bottom bar',
+      (tester) async {
+    final lettering = FakeLetteringBackend();
+    final lib = FakeLibraryBackend(isConfigured: true);
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          lettering: lettering,
+          selectionBackend: FakeSelectionBackend(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Text tool on the toolbar; tap empty canvas places a free text field.
+    await tester.tap(find.byKey(const Key('text-button')));
+    await tester.pumpAndSettle();
+    final canvas = tester.getRect(find.byType(RasterPane));
+    final gesture = await tester.startGesture(
+      Offset(canvas.left + 80, canvas.top + 80),
+      kind: PointerDeviceKind.mouse,
+    );
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(lettering.added, hasLength(1),
+        reason: 'tapping the canvas with the text tool adds a field');
+    expect(lettering.added.single, contains('"kind":"text"'));
+    expect(find.byKey(const Key('text-bar')), findsOneWidget,
+        reason: 'the selected field shows its settings bar');
+
+    // Font-size stepper persists into the stored object.
+    await tester.tap(find.byKey(const Key('text-size-inc')));
+    await tester.pumpAndSettle();
+    expect(lettering.updated, hasLength(1));
+    expect(lettering.updated.single, contains('"fontSize":34'));
+  });
 }

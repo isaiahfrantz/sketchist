@@ -247,12 +247,12 @@ class BalloonsPainter extends CustomPainter {
     if (vp.rotation != 0) canvas.rotate(vp.rotation);
     canvas.scale(vp.scale);
     for (final b in balloons) {
-      _paintBalloon(canvas, b);
+      paintBalloon(canvas, b);
     }
     canvas.restore();
   }
 
-  void _paintBalloon(Canvas canvas, BalloonSpec b) {
+  void paintBalloon(Canvas canvas, BalloonSpec b) {
     final fill = balloonHexColor(b.fillHex, const Color(0xFFFFFFFF));
     final border = balloonHexColor(b.borderHex, const Color(0xFF101014));
     final fillPaint = Paint()
@@ -271,15 +271,15 @@ class BalloonsPainter extends CustomPainter {
     }
 
     if (showHandles || b.id == selectedId) {
-      _paintHandle(canvas, b);
+      paintTailHandle(canvas, b);
     }
     if (b.id == selectedId) {
-      _paintResizeHandles(canvas, b);
+      paintResizeHandles(canvas, b);
     }
   }
 
   /// Corner resize squares for the selected balloon (cell-gizmo look).
-  void _paintResizeHandles(Canvas canvas, BalloonSpec b) {
+  void paintResizeHandles(Canvas canvas, BalloonSpec b) {
     final s = vp.scale <= 0 ? 1.0 : vp.scale;
     final hs = 5 / s;
     final fill = Paint()
@@ -376,7 +376,7 @@ class BalloonsPainter extends CustomPainter {
   }
 
   /// Draggable tail-anchor handle (constant screen size via 1/vp.scale).
-  void _paintHandle(Canvas canvas, BalloonSpec b) {
+  void paintTailHandle(Canvas canvas, BalloonSpec b) {
     final r = 9 / (vp.scale <= 0 ? 1 : vp.scale);
     final a = b.tailAnchor;
     final fill = Paint()
@@ -396,4 +396,22 @@ class BalloonsPainter extends CustomPainter {
       old.selectedId != selectedId ||
       old.balloons.length != balloons.length ||
       true; // balloon geometry mutates in place; repaint conservatively.
+}
+
+/// Paints one balloon (body + tail + selection handles) in **page space**
+/// (no viewport transform applied) — used by the unified top-object painter
+/// so balloons and text interleave by z-order.
+void paintBalloonBody(
+  Canvas canvas,
+  BalloonSpec b, {
+  required CanvasViewport vp,
+  String? selectedId,
+  bool showHandles = false,
+}) {
+  BalloonsPainter(
+    balloons: <BalloonSpec>[b],
+    vp: vp,
+    selectedId: selectedId,
+    showHandles: showHandles,
+  ).paintBalloon(canvas, b);
 }
