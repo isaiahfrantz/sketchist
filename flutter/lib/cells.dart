@@ -112,6 +112,44 @@ class CellPane extends StatelessWidget {
   }
 }
 
+/// Dash along a closed polyline (BorderStyle.dashed) — shared by the cell
+/// pane painter and the editor overlay's border stroke.
+///
+/// CORR-NEW-06.1: the dash phase is carried across vertices along the total
+/// perimeter arc length; resetting per vertex turned dense polygons
+/// (ellipse / repeat cells) into 100% solid strokes.
+void dashClosedPolyline(
+  Canvas canvas,
+  Paint paint,
+  List<Offset> pts, {
+  double dash = 10.0,
+  double gap = 6.0,
+}) {
+  if (pts.length < 2) return;
+  var remain = dash;
+  var drawing = true;
+  for (var i = 0; i < pts.length; i++) {
+    final a = pts[i];
+    final b = pts[(i + 1) % pts.length];
+    final len = (b - a).distance;
+    if (len <= 0) continue;
+    final dir = (b - a) / len;
+    var t = 0.0;
+    while (t < len) {
+      final take = remain < len - t ? remain : len - t;
+      if (drawing) {
+        canvas.drawLine(a + dir * t, a + dir * (t + take), paint);
+      }
+      t += take;
+      remain -= take;
+      if (remain <= 0) {
+        drawing = !drawing;
+        remain = drawing ? dash : gap;
+      }
+    }
+  }
+}
+
 class CellOutlinePainter extends CustomPainter {
   CellOutlinePainter({
     required this.polylines,
@@ -158,33 +196,7 @@ class CellOutlinePainter extends CustomPainter {
 
   /// Dash along a closed polyline (BorderStyle.dashed).
   void _dashClosed(Canvas canvas, Paint paint, List<Offset> pts) {
-    const dash = 10.0;
-    const gap = 6.0;
-    // CORR-NEW-06.1: carry the dash phase across vertices along the total
-    // perimeter arc length; resetting per vertex turned dense polygons
-    // (ellipse / repeat cells) into 100% solid strokes.
-    var remain = dash;
-    var drawing = true;
-    for (var i = 0; i < pts.length; i++) {
-      final a = pts[i];
-      final b = pts[(i + 1) % pts.length];
-      final len = (b - a).distance;
-      if (len <= 0) continue;
-      final dir = (b - a) / len;
-      var t = 0.0;
-      while (t < len) {
-        final take = remain < len - t ? remain : len - t;
-        if (drawing) {
-          canvas.drawLine(a + dir * t, a + dir * (t + take), paint);
-        }
-        t += take;
-        remain -= take;
-        if (remain <= 0) {
-          drawing = !drawing;
-          remain = drawing ? dash : gap;
-        }
-      }
-    }
+    dashClosedPolyline(canvas, paint, pts);
   }
 
   void _dashedRect(Canvas canvas, Paint paint, Rect r) {

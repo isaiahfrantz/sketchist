@@ -7,7 +7,7 @@
 use flutter_rust_bridge::frb;
 
 use sketchist_core::cells::linestyles::border_polylines;
-use sketchist_core::cells::types::default_border;
+use sketchist_core::cells::types::{default_border, BorderStyle};
 use sketchist_core::raster::{PageSize, TileGrid};
 use sketchist_export::{
     compose_composite_styled, compose_page, encode_pdf, encode_png, encode_svg, ExportBorder,
@@ -100,8 +100,25 @@ fn styled_cell_borders(
             .and_then(|v| v.as_str())
             .map(crate::cells::hex_to_rgb)
             .unwrap_or(page_rgb);
+        // Line style + nib + texture (cells_set_style keys; absent = solid
+        // default). The editor overlay reads the same keys, so screen and
+        // export render the same border geometry.
         let mut border = default_border();
         border.width = eff_w;
+        match cell.get("borderStyle").and_then(|v| v.as_str()) {
+            Some("calligraphy") => border.style = BorderStyle::Calligraphy,
+            Some("jagged") => border.style = BorderStyle::Jagged,
+            Some("dashed") => border.style = BorderStyle::Dashed,
+            Some("none") => border.style = BorderStyle::None,
+            _ => {}
+        }
+        if let Some(nib) = cell.get("borderNibAngle").and_then(|v| v.as_f64()) {
+            border.nib_angle = Some(nib);
+        }
+        if let Some(tex) = cell.get("borderTexture").and_then(|v| v.as_bool()) {
+            border.texture = tex;
+        }
+        let dashed = border.style == BorderStyle::Dashed;
         let mut polylines = Vec::new();
         for pl in border_polylines(&shape_t, &border, 7) {
             let mut flat = Vec::with_capacity(pl.len() * 2);
@@ -116,6 +133,7 @@ fn styled_cell_borders(
                 polylines,
                 rgb: eff_rgb,
                 width: eff_w,
+                dashed,
             });
         }
     }
@@ -344,6 +362,7 @@ pub fn export_book_pdf(book_id: String, quality: i32) -> Result<ExportFileDto, S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cells::{cells_add_shape, cells_set_style};
     use crate::library::{library_add_page, library_create_book};
 
     fn setup() -> (std::path::PathBuf, std::sync::MutexGuard<'static, ()>) {
@@ -560,6 +579,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Border line styles reach the export compositor (TS `drawCellBorder`
+    /// parity): default solid, `dashed` sets the compositor flag,
+    /// `calligraphy` produces the double offset stroke, `none` no border.
+    #[test]
+    fn styled_borders_respect_line_style_nib_texture() {
+        let (root, _g) = setup();
+        let book = library_create_book("B".into()).unwrap();
+        let pid = library_add_page(book.id.clone()).unwrap().id;
+        let cell = cells_add_shape(
+            book.id.clone(),
+            pid.clone(),
+            "rect".into(),
+            vec![100.0, 100.0, 500.0, 500.0],
+        )
+        .unwrap();
+
+        let b = with_local_store(|s| styled_cell_borders(s, &book.id, &pid));
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].polylines.len(), 1, "solid = one closed stroke");
+        assert!(!b[0].dashed);
+
+        cells_set_style(book.id.clone(), pid.clone(), cell.clone(),
+            None, None, true, None, true,
+            Some("dashed".into()), None, None);
+        let b = with_local_store(|s| styled_cell_borders(s, &book.id, &pid));
+        assert!(b[0].dashed, "dashed style reaches the compositor flag");
+
+        cells_set_style(book.id.clone(), pid.clone(), cell.clone(),
+            None, None, true, None, true,
+            Some("calligraphy".into()), Some(std::f64::consts::FRAC_PI_4), Some(true));
+        let b = with_local_store(|s| styled_cell_borders(s, &book.id, &pid));
+        assert_eq!(b[0].polylines.len(), 2, "calligraphy = two offset strokes");
+        assert!(!b[0].dashed);
+
+        cells_set_style(book.id.clone(), pid.clone(), cell.clone(),
+            None, None, true, None, true,
+            Some("none".into()), None, None);
+        let b = with_local_store(|s| styled_cell_borders(s, &book.id, &pid));
+        assert!(b.is_empty(), "style none renders no border");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn png_and_pdf_preserve_per_cell_border_colors() {
         let (root, _guard) = setup();
@@ -581,6 +642,9 @@ mod tests {
             true,
             None,
             true,
+            None,
+            None,
+            None,
         ));
         let png = export_page(
             b.id.clone(),

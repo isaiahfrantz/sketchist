@@ -175,9 +175,13 @@ Future<List<String>> cellsPreviewReform({
 );
 
 /// Update per-cell border width/color overrides, gutter toggle, custom gutter
-/// width override, and overlap stacking (`on_top` / in-front vs behind).
-/// Passing `None` for `border_width`, `border_color`, or `gutter_width` clears
-/// that override to inherit the page-wide default. Also updates cell z-order.
+/// width override, overlap stacking (`on_top` / in-front vs behind), and the
+/// border line style (`border_style`: solid|calligraphy|jagged|dashed|none,
+/// with `border_nib_angle` radians for calligraphy and the `border_texture`
+/// rough-stroke flag). Passing `None` for `border_width`, `border_color`, or
+/// `gutter_width` clears that override to inherit the page-wide default;
+/// `None` for the style/nib/texture keys **keeps** the existing value (the
+/// inline bar and undo-restore call without them). Also updates cell z-order.
 Future<bool> cellsSetStyle({
   required String bookId,
   required String pageId,
@@ -187,6 +191,9 @@ Future<bool> cellsSetStyle({
   required bool gutterEnabled,
   double? gutterWidth,
   required bool onTop,
+  String? borderStyle,
+  double? borderNibAngle,
+  bool? borderTexture,
 }) => RustLib.instance.api.crateCellsCellsSetStyle(
   bookId: bookId,
   pageId: pageId,
@@ -196,6 +203,9 @@ Future<bool> cellsSetStyle({
   gutterEnabled: gutterEnabled,
   gutterWidth: gutterWidth,
   onTop: onTop,
+  borderStyle: borderStyle,
+  borderNibAngle: borderNibAngle,
+  borderTexture: borderTexture,
 );
 
 enum BorderStyleDto { solid, calligraphy, jagged, dashed, none }

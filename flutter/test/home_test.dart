@@ -393,6 +393,9 @@ class FakeLibraryBackend implements LibraryBackend {
         bool gutterEnabled,
         double? gutterWidth,
         bool onTop,
+        String? borderStyle,
+        double? borderNibAngle,
+        bool? borderTexture,
       })> cellStyleCalls = [];
   int nextSurface = 100;
   int savedSurfaces = 0;
@@ -663,6 +666,9 @@ class FakeLibraryBackend implements LibraryBackend {
     required bool gutterEnabled,
     double? gutterWidth,
     required bool onTop,
+    String? borderStyle,
+    double? borderNibAngle,
+    bool? borderTexture,
   }) async {
     cellStyleCalls.add((
       bookId: bookId,
@@ -673,6 +679,9 @@ class FakeLibraryBackend implements LibraryBackend {
       gutterEnabled: gutterEnabled,
       gutterWidth: gutterWidth,
       onTop: onTop,
+      borderStyle: borderStyle,
+      borderNibAngle: borderNibAngle,
+      borderTexture: borderTexture,
     ));
     final list = cellsByPage['$bookId/$pageId'];
     if (list != null) {
@@ -696,6 +705,17 @@ class FakeLibraryBackend implements LibraryBackend {
             map.remove('gutterWidth');
           }
           map['onTop'] = onTop;
+          // Style keys: null keeps the existing value (Rust parity — the
+          // inline bar and undo-restore call without them).
+          if (borderStyle != null) {
+            map['borderStyle'] = borderStyle;
+          }
+          if (borderNibAngle != null) {
+            map['borderNibAngle'] = borderNibAngle;
+          }
+          if (borderTexture != null) {
+            map['borderTexture'] = borderTexture;
+          }
           list[i] = jsonEncode(map);
           break;
         }
@@ -2319,6 +2339,78 @@ void main() {
     expect(mv.$3, 'cell-1');
     expect(mv.$4, 1, reason: 'index 1 corresponds to the top-right corner');
     expect(mv.$5, greaterThan(800));
+  });
+
+  testWidgets(
+      'cell style dialog picks a border line style that persists across reopen',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final lib = FakeLibraryBackend(isConfigured: true);
+    lib.pagesByBook['b1'] = [const PageRefDto(id: 'p1', docId: 'b1--p1')];
+    lib.cellsByPage['b1/p1'] = [
+      '{"id":"cell-1","shape":{"kind":"rect","points":[100,100,600,500]}}',
+    ];
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('cell-1'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Cell style'));
+    await tester.pumpAndSettle();
+
+    // The line-style picker offers all five styles; pick Dashed + texture.
+    expect(find.byKey(const Key('cell-style-picker')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('cell-style-dashed')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('cell-style-texture-switch')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Apply'));
+    await tester.pumpAndSettle();
+
+    expect(lib.cellStyleCalls, hasLength(1));
+    final st = lib.cellStyleCalls.single;
+    expect(st.borderStyle, 'dashed');
+    expect(st.borderTexture, isTrue);
+    // The keys land in the persisted cell JSON…
+    final cellJson =
+        jsonDecode(lib.cellsByPage['b1/p1']!.single) as Map<String, dynamic>;
+    expect(cellJson['borderStyle'], 'dashed');
+    expect(cellJson['borderTexture'], isTrue);
+
+    // …and the reopened dialog shows them selected (dialog reads the keys).
+    await tester.tap(find.byTooltip('Cell style'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<ChoiceChip>(find.byKey(const Key('cell-style-dashed'))).selected,
+      isTrue,
+    );
+    expect(
+      tester
+          .widget<SwitchListTile>(find.byKey(const Key('cell-style-texture-switch')))
+          .value,
+      isTrue,
+    );
+    // Dismiss without applying: no second call.
+    await tester.tapAt(const Offset(8, 8));
+    await tester.pumpAndSettle();
+    expect(lib.cellStyleCalls, hasLength(1));
   });
 
   testWidgets(

@@ -210,6 +210,9 @@ abstract class RustLibApi extends BaseApi {
     required bool gutterEnabled,
     double? gutterWidth,
     required bool onTop,
+    String? borderStyle,
+    double? borderNibAngle,
+    bool? borderTexture,
   });
 
   Future<bool> crateCellsCellsUpdateShape({
@@ -1484,6 +1487,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required bool gutterEnabled,
     double? gutterWidth,
     required bool onTop,
+    String? borderStyle,
+    double? borderNibAngle,
+    bool? borderTexture,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1497,6 +1503,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_bool(gutterEnabled, serializer);
           sse_encode_opt_box_autoadd_f_64(gutterWidth, serializer);
           sse_encode_bool(onTop, serializer);
+          sse_encode_opt_String(borderStyle, serializer);
+          sse_encode_opt_box_autoadd_f_64(borderNibAngle, serializer);
+          sse_encode_opt_box_autoadd_bool(borderTexture, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1518,6 +1527,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           gutterEnabled,
           gutterWidth,
           onTop,
+          borderStyle,
+          borderNibAngle,
+          borderTexture,
         ],
         apiImpl: this,
       ),
@@ -1535,6 +1547,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       "gutterEnabled",
       "gutterWidth",
       "onTop",
+      "borderStyle",
+      "borderNibAngle",
+      "borderTexture",
     ],
   );
 

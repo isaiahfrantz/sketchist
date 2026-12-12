@@ -919,6 +919,9 @@ fn wire__crate__cells__cells_set_style_impl(
             let api_gutter_enabled = <bool>::sse_decode(&mut deserializer);
             let api_gutter_width = <Option<f64>>::sse_decode(&mut deserializer);
             let api_on_top = <bool>::sse_decode(&mut deserializer);
+            let api_border_style = <Option<String>>::sse_decode(&mut deserializer);
+            let api_border_nib_angle = <Option<f64>>::sse_decode(&mut deserializer);
+            let api_border_texture = <Option<bool>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, ()>((move || {
@@ -931,6 +934,9 @@ fn wire__crate__cells__cells_set_style_impl(
                         api_gutter_enabled,
                         api_gutter_width,
                         api_on_top,
+                        api_border_style,
+                        api_border_nib_angle,
+                        api_border_texture,
                     ))?;
                     std::result::Result::Ok(output_ok)
                 })())

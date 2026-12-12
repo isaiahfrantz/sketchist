@@ -871,9 +871,13 @@ pub fn cells_preview_reform(
 }
 
 /// Update per-cell border width/color overrides, gutter toggle, custom gutter
-/// width override, and overlap stacking (`on_top` / in-front vs behind).
-/// Passing `None` for `border_width`, `border_color`, or `gutter_width` clears
-/// that override to inherit the page-wide default. Also updates cell z-order.
+/// width override, overlap stacking (`on_top` / in-front vs behind), and the
+/// border line style (`border_style`: solid|calligraphy|jagged|dashed|none,
+/// with `border_nib_angle` radians for calligraphy and the `border_texture`
+/// rough-stroke flag). Passing `None` for `border_width`, `border_color`, or
+/// `gutter_width` clears that override to inherit the page-wide default;
+/// `None` for the style/nib/texture keys **keeps** the existing value (the
+/// inline bar and undo-restore call without them). Also updates cell z-order.
 #[allow(clippy::too_many_arguments)]
 #[frb]
 pub fn cells_set_style(
@@ -885,6 +889,9 @@ pub fn cells_set_style(
     gutter_enabled: bool,
     gutter_width: Option<f64>,
     on_top: bool,
+    border_style: Option<String>,
+    border_nib_angle: Option<f64>,
+    border_texture: Option<bool>,
 ) -> bool {
     if !sketchist_storage::valid_id(&book_id)
         || !sketchist_storage::valid_id(&page_id)
@@ -940,6 +947,28 @@ pub fn cells_set_style(
             }
         }
         obj.insert("onTop".to_string(), serde_json::json!(on_top));
+        // Border line style + calligraphy nib + texture flag (§6.38f; TS
+        // linestyles parity). Unlike width/color/gutter, `None` means "keep
+        // the existing value" — the inline bar and undo-restore call this
+        // without style arguments and must not wipe a cell's style; the style
+        // dialog always sends an explicit choice ("solid" is the default, so
+        // writing it is equivalent to clearing).
+        if let Some(ref s) = border_style {
+            if matches!(
+                s.as_str(),
+                "solid" | "calligraphy" | "jagged" | "dashed" | "none"
+            ) {
+                obj.insert("borderStyle".to_string(), serde_json::json!(s));
+            }
+        }
+        if let Some(nib) = border_nib_angle {
+            if nib.is_finite() {
+                obj.insert("borderNibAngle".to_string(), serde_json::json!(nib));
+            }
+        }
+        if let Some(tex) = border_texture {
+            obj.insert("borderTexture".to_string(), serde_json::json!(tex));
+        }
         // Keep z-order aligned with In front (end of list) / Behind (start).
         let item = page.cells.remove(pos);
         if on_top {
@@ -1059,6 +1088,59 @@ mod tests {
         let book = library_create_book("Cells".to_string()).expect("book");
         let page = library_add_page(book.id.clone()).expect("page");
         (book.id, page.id)
+    }
+
+    /// Border line style + nib + texture keys: explicit values persist,
+    /// `None` keeps existing values (the inline bar / undo-restore call
+    /// sites), unknown style strings are ignored, "none" is valid.
+    #[test]
+    fn set_style_persists_border_style_nib_texture() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (book, page) = setup("border-style");
+        let cell = cells_add_shape(
+            book.clone(),
+            page.clone(),
+            "rect".into(),
+            vec![100.0, 100.0, 500.0, 500.0],
+        )
+        .unwrap();
+        let style_of = |b: &str, page: &str, s: Option<&str>, nib: Option<f64>, t: Option<bool>| {
+            cells_set_style(
+                b.into(), page.into(), cell.clone(),
+                None, None, true, None, true,
+                s.map(|v| v.to_string()), nib, t,
+            )
+        };
+        // Explicit style: dashed + nib + texture.
+        assert!(style_of(&book, &page, Some("dashed"), Some(std::f64::consts::FRAC_PI_4), Some(true)));
+        let cells = crate::library::library_cells(book.clone(), page.clone());
+        let v: serde_json::Value = serde_json::from_str(&cells[0]).unwrap();
+        assert_eq!(v["id"], cell);
+        assert_eq!(v["borderStyle"], "dashed");
+        assert_eq!(v["borderTexture"], true);
+        assert!((v["borderNibAngle"].as_f64().unwrap() - std::f64::consts::FRAC_PI_4).abs() < 1e-9);
+        // A width-only update (inline-bar path) must NOT wipe the style keys.
+        assert!(cells_set_style(
+            book.clone(), page.clone(), cell.clone(),
+            Some(6.0), None, true, None, true,
+            None, None, None
+        ));
+        let cells = crate::library::library_cells(book.clone(), page.clone());
+        let v: serde_json::Value = serde_json::from_str(&cells[0]).unwrap();
+        assert_eq!(v["borderWidth"], 6.0);
+        assert_eq!(v["borderStyle"], "dashed", "None keeps the style");
+        assert_eq!(v["borderTexture"], true, "None keeps the texture");
+        // Unknown style strings are ignored; the texture toggle still applies.
+        assert!(style_of(&book, &page, Some("sparkly"), None, Some(false)));
+        let cells = crate::library::library_cells(book.clone(), page.clone());
+        let v: serde_json::Value = serde_json::from_str(&cells[0]).unwrap();
+        assert_eq!(v["borderStyle"], "dashed", "unknown style ignored");
+        assert_eq!(v["borderTexture"], false, "texture toggle applies");
+        // "none" is a valid style (renders no border).
+        assert!(style_of(&book, &page, Some("none"), None, None));
+        let cells = crate::library::library_cells(book, page);
+        let v: serde_json::Value = serde_json::from_str(&cells[0]).unwrap();
+        assert_eq!(v["borderStyle"], "none");
     }
 
     #[test]
@@ -1284,7 +1366,10 @@ mod tests {
             Some("#D32F2F".into()),
             false,
             None,
-            false
+            false,
+            None,
+            None,
+            None
         ));
         let cells = crate::library::library_cells(book.clone(), page.clone());
         // Setting on_top=false moves the cell behind (index 0).
@@ -1304,7 +1389,10 @@ mod tests {
             Some("#D32F2F".into()),
             true,
             Some(60.0),
-            true
+            true,
+            None,
+            None,
+            None
         ));
         let cells_wide = crate::library::library_cells(book, page);
         let parsed_wide: Vec<serde_json::Value> = cells_wide

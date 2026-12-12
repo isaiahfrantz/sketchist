@@ -81,6 +81,10 @@ abstract class LibraryBackend {
   );
 
   /// Update per-cell border style and gutter/overlap behavior.
+  /// Per-cell border width/color/gutter/stacking overrides plus the border
+  /// line style (`borderStyle`: solid|calligraphy|jagged|dashed|none,
+  /// `borderNibAngle` radians for calligraphy, `borderTexture` rough stroke).
+  /// `null` style/nib/texture keeps the cell's existing values.
   Future<bool> setCellStyle(
     String bookId,
     String pageId,
@@ -90,6 +94,9 @@ abstract class LibraryBackend {
     required bool gutterEnabled,
     double? gutterWidth,
     required bool onTop,
+    String? borderStyle,
+    double? borderNibAngle,
+    bool? borderTexture,
   });
 
   /// Open a page's raster doc into a surface; persist it back.
@@ -266,6 +273,9 @@ class FfiLibraryBackend implements LibraryBackend {
     required bool gutterEnabled,
     double? gutterWidth,
     required bool onTop,
+    String? borderStyle,
+    double? borderNibAngle,
+    bool? borderTexture,
   }) =>
       cellsSetStyle(
         bookId: bookId,
@@ -276,6 +286,9 @@ class FfiLibraryBackend implements LibraryBackend {
         gutterEnabled: gutterEnabled,
         gutterWidth: gutterWidth,
         onTop: onTop,
+        borderStyle: borderStyle,
+        borderNibAngle: borderNibAngle,
+        borderTexture: borderTexture,
       );
 
   @override

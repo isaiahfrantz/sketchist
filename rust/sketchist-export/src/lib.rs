@@ -411,6 +411,64 @@ pub struct ExportBorder {
     pub polylines: Vec<Vec<f64>>,
     pub rgb: [u8; 3],
     pub width: f64,
+    /// BorderStyle.dashed: stroke as dash runs (`dash_polyline`) instead of
+    /// one closed stroke — TS `setLineDash([w*3, w*2.4])` parity.
+    pub dashed: bool,
+}
+
+/// Split a closed polyline (flat `[x,y,...]`) into dash runs: dash = width*3,
+/// gap = width*2.4 (TS compositor parity), phase carried across vertices along
+/// the total arc length. Returns open sub-polylines (empty when the input has
+/// fewer than 2 distinct vertices).
+pub fn dash_polyline(pts: &[f64], width: f64) -> Vec<Vec<f64>> {
+    let n = pts.len() / 2;
+    if n < 2 {
+        return Vec::new();
+    }
+    let dash = (width * 3.0).max(1.0);
+    let gap = (width * 2.4).max(1.0);
+    let mut out: Vec<Vec<f64>> = Vec::new();
+    let mut run: Vec<f64> = Vec::new();
+    let mut drawing = true;
+    let mut remain = dash;
+    let mut i = 0;
+    while i < n {
+        let a = (pts[2 * i], pts[2 * i + 1]);
+        let j = (i + 1) % n;
+        let b = (pts[2 * j], pts[2 * j + 1]);
+        let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+        if len <= 1e-9 {
+            i += 1;
+            continue;
+        }
+        let dir = ((b.0 - a.0) / len, (b.1 - a.1) / len);
+        let mut t = 0.0;
+        while t < len {
+            let take = remain.min(len - t);
+            if drawing {
+                if run.is_empty() {
+                    run.push(a.0 + dir.0 * t);
+                    run.push(a.1 + dir.1 * t);
+                }
+                run.push(a.0 + dir.0 * (t + take));
+                run.push(a.1 + dir.1 * (t + take));
+            }
+            t += take;
+            remain -= take;
+            if remain <= 1e-9 {
+                drawing = !drawing;
+                remain = if drawing { dash } else { gap };
+                if !drawing && run.len() >= 4 {
+                    out.push(std::mem::take(&mut run));
+                }
+            }
+        }
+        i += 1;
+    }
+    if run.len() >= 4 {
+        out.push(run);
+    }
+    out
 }
 
 /// Stamp a closed or open polyline (flat [x,y,...], page space) offset by
@@ -503,7 +561,13 @@ pub fn compose_composite_styled(
         }
         let half = ((cell.width / 2.0).ceil().max(1.0)) as i64;
         for pl in &cell.polylines {
-            stamp_polyline(&mut out, ow, oh, pl, cell.rgb, true, half, off, off);
+            if cell.dashed {
+                for seg in dash_polyline(pl, cell.width) {
+                    stamp_polyline(&mut out, ow, oh, &seg, cell.rgb, false, half, off, off);
+                }
+            } else {
+                stamp_polyline(&mut out, ow, oh, pl, cell.rgb, true, half, off, off);
+            }
         }
     }
     out
@@ -531,6 +595,7 @@ pub fn compose_composite(
             polylines: polylines.to_vec(),
             rgb: border_rgb,
             width: border_w,
+            dashed: false,
         }]
     };
     compose_composite_styled(page, w, h, &borders, paper, bleed)
@@ -580,5 +645,53 @@ mod composite_tests {
         assert_eq!(at(0, 0), (16, 16, 20, 255), "border corner stamped");
         assert_eq!(at(8, 0), (16, 16, 20, 255), "border edge stamped");
         assert_eq!(at(8, 8), (0, 0, 0, 0), "interior untouched");
+    }
+
+    #[test]
+    fn dash_polyline_splits_a_closed_loop_into_runs() {
+        // Two-vertex "loop" 0→20→0 on y=0, width 4 → dash 12, gap 9.6.
+        // Single pass with phase carried across vertices (CORR-NEW-06.1
+        // lesson): run [0,12], gap 9.6 (8 on the way out + 1.6 on the way
+        // back), run [18.4 → 6.4]; the trailing partial gap is not drawn.
+        let out = dash_polyline(&[0.0, 0.0, 20.0, 0.0], 4.0);
+        assert_eq!(out.len(), 2, "two dash runs for a 40px loop");
+        for run in &out {
+            assert_eq!(run.len(), 4);
+        }
+        assert!((out[0][0] - 0.0).abs() < 1e-9 && (out[0][2] - 12.0).abs() < 1e-9);
+        assert!((out[1][0] - 18.4).abs() < 1e-6);
+        assert!((out[1][2] - 6.4).abs() < 1e-6);
+        // Degenerate input yields nothing rather than panicking.
+        assert!(dash_polyline(&[1.0, 2.0], 4.0).is_empty());
+    }
+
+    #[test]
+    fn dashed_border_paints_fewer_pixels_than_solid() {
+        let w = 40u32;
+        let h = 40u32;
+        let page = vec![0u8; (w * h * 4) as usize];
+        let pl = vec![vec![5.0, 5.0, 35.0, 5.0, 35.0, 35.0, 5.0, 35.0]];
+        let border = |dashed: bool| ExportBorder {
+            polylines: pl.clone(),
+            rgb: [16, 16, 20],
+            width: 4.0,
+            dashed,
+        };
+        let solid = compose_composite_styled(&page, w, h, &[border(false)], true, false);
+        let dashed = compose_composite_styled(&page, w, h, &[border(true)], true, false);
+        let ink = |buf: &[u8]| {
+            buf.as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[3] > 0 && p[0] < 100 && p[1] < 100 && p[2] < 100)
+                .count()
+        };
+        assert!(ink(&dashed) > 0, "dashed border still paints");
+        assert!(
+            ink(&dashed) < ink(&solid),
+            "dashed covers less area than solid ({} vs {})",
+            ink(&dashed),
+            ink(&solid)
+        );
     }
 }

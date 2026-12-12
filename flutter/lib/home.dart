@@ -19,6 +19,7 @@ import 'bridge/selection.dart';
 import 'bridge/stroke.dart';
 import 'balloons.dart';
 import 'book_sync_ui.dart';
+import 'cells.dart';
 import 'bridge/lettering.dart';
 import 'cell_editor.dart';
 import 'lettering.dart';
@@ -1666,6 +1667,9 @@ class PageEditorState extends State<PageEditor> {
           gutterEnabled: m['gutterEnabled'] as bool? ?? true,
           gutterWidth: (m['gutterWidth'] as num?)?.toDouble(),
           onTop: m['onTop'] as bool? ?? true,
+          borderStyle: m['borderStyle'] as String?,
+          borderNibAngle: (m['borderNibAngle'] as num?)?.toDouble(),
+          borderTexture: m['borderTexture'] as bool?,
         );
       }
     } catch (_) {}
@@ -2270,6 +2274,9 @@ class PageEditorState extends State<PageEditor> {
     var gutterEnabled = true;
     double? gw;
     var onTop = true;
+    String? bStyle;
+    double? bNib;
+    var bTex = false;
     for (final raw in _cellJson) {
       if (_cellId(raw) != cellId) continue;
       try {
@@ -2290,6 +2297,17 @@ class PageEditorState extends State<PageEditor> {
         if (map['onTop'] is bool) {
           onTop = map['onTop'] as bool;
         }
+        if (map['borderStyle'] is String &&
+            const ['solid', 'calligraphy', 'jagged', 'dashed', 'none']
+                .contains(map['borderStyle'])) {
+          bStyle = map['borderStyle'] as String;
+        }
+        if (map['borderNibAngle'] is num) {
+          bNib = (map['borderNibAngle'] as num).toDouble();
+        }
+        if (map['borderTexture'] is bool) {
+          bTex = map['borderTexture'] as bool;
+        }
       } catch (_) {}
       break;
     }
@@ -2305,6 +2323,9 @@ class PageEditorState extends State<PageEditor> {
         gutterEnabled: gutterEnabled,
         gutterWidth: gw,
         onTop: onTop,
+        borderStyle: bStyle,
+        borderNibAngle: bNib,
+        borderTexture: bTex,
       ),
     );
     if (res == null) return;
@@ -2317,6 +2338,9 @@ class PageEditorState extends State<PageEditor> {
       gutterEnabled: res.gutterEnabled,
       gutterWidth: res.gutterWidth,
       onTop: res.onTop,
+      borderStyle: res.borderStyle,
+      borderNibAngle: res.borderNibAngle,
+      borderTexture: res.borderTexture,
     );
     await _refreshCells();
   }
@@ -2435,6 +2459,22 @@ class PageEditorState extends State<PageEditor> {
             ? parseHexColor(map['borderColor'] as String,
                 fallback: _borderColor)
             : _borderColor;
+        // Border line-style keys (cells_set_style writes them; absent =
+        // solid). Style "none" yields no polylines from Rust, so the cell
+        // drops out of the border records entirely (nothing to stroke and
+        // nothing to clip borders behind — same as a zero-width border).
+        final style = switch (map['borderStyle']) {
+          'calligraphy' => BorderStyleDto.calligraphy,
+          'jagged' => BorderStyleDto.jagged,
+          'dashed' => BorderStyleDto.dashed,
+          'none' => BorderStyleDto.none,
+          _ => BorderStyleDto.solid,
+        };
+        final nib = map['borderNibAngle'] is num
+            ? (map['borderNibAngle'] as num).toDouble()
+            : null;
+        final texture =
+            map['borderTexture'] is bool ? map['borderTexture'] as bool : false;
         final gutterEnabled =
             map['gutterEnabled'] is bool ? map['gutterEnabled'] as bool : true;
         final onTop = map['onTop'] is bool ? map['onTop'] as bool : true;
@@ -2469,9 +2509,10 @@ class PageEditorState extends State<PageEditor> {
           final lines = await cellBorderPolylines(
             shape: CellShapeDto(kind: kind, points: pts),
             border: CellBorderDto(
-                style: BorderStyleDto.solid,
+                style: style,
                 width: effWidth,
-                texture: false),
+                nibAngle: nib,
+                texture: texture),
             seed: 7,
           );
           for (final flatLine in lines) {
@@ -2492,6 +2533,7 @@ class PageEditorState extends State<PageEditor> {
             borderColor: effColor,
             gutterEnabled: gutterEnabled,
             onTop: onTop,
+            dashed: style == BorderStyleDto.dashed,
           ));
         }
       } catch (_) {
@@ -5683,6 +5725,7 @@ class PageEditorState extends State<PageEditor> {
                   borderColor: r.borderColor,
                   gutterEnabled: r.gutterEnabled,
                   onTop: r.onTop,
+                  dashed: r.dashed,
                 )
               : r,
       ];
@@ -6158,6 +6201,7 @@ class _StyledCellBorder {
     required this.borderColor,
     required this.gutterEnabled,
     required this.onTop,
+    this.dashed = false,
   });
 
   final String id;
@@ -6166,6 +6210,9 @@ class _StyledCellBorder {
   final Color borderColor;
   final bool gutterEnabled;
   final bool onTop;
+
+  /// BorderStyle.dashed: stroke the border as dash runs instead of solid.
+  final bool dashed;
 
   /// Layer order: 0 = on bottom (gutter off), 1 = normal (gutter on),
   /// 2 = on top (gutter off).
@@ -6298,16 +6345,28 @@ class _CellOverlayPainter extends CustomPainter {
           );
         }
         if (cell.borderWidth > 0) {
-          canvas.drawPath(
-            cellPath,
-            Paint()
-              ..color = cell.borderColor
-              ..style = PaintingStyle.stroke
-              ..strokeJoin = StrokeJoin.miter
-              ..strokeMiterLimit = 2.5
-              ..strokeCap = StrokeCap.square
-              ..strokeWidth = cell.borderWidth / s,
-          );
+          final borderPaint = Paint()
+            ..color = cell.borderColor
+            ..style = PaintingStyle.stroke
+            ..strokeJoin = StrokeJoin.miter
+            ..strokeMiterLimit = 2.5
+            ..strokeCap = StrokeCap.square
+            ..strokeWidth = cell.borderWidth / s;
+          if (cell.dashed) {
+            // TS drawCellBorder parity: dash = width*3, gap = width*2.4
+            // (screen space, matching the /s stroke width).
+            for (final poly in cell.polygons) {
+              dashClosedPolyline(
+                canvas,
+                borderPaint,
+                poly,
+                dash: math.max(cell.borderWidth * 3.0 / s, 1.0),
+                gap: math.max(cell.borderWidth * 2.4 / s, 1.0),
+              );
+            }
+          } else {
+            canvas.drawPath(cellPath, borderPaint);
+          }
         }
         canvas.restore();
       }
@@ -6810,6 +6869,9 @@ class _CellStyleResult {
     required this.gutterEnabled,
     required this.gutterWidth,
     required this.onTop,
+    required this.borderStyle,
+    required this.borderNibAngle,
+    required this.borderTexture,
   });
 
   final double? borderWidth;
@@ -6817,6 +6879,12 @@ class _CellStyleResult {
   final bool gutterEnabled;
   final double? gutterWidth;
   final bool onTop;
+
+  /// solid|calligraphy|jagged|dashed|none — always explicit (the dialog owns
+  /// the full style choice); nib radians (calligraphy only) + texture flag.
+  final String borderStyle;
+  final double? borderNibAngle;
+  final bool borderTexture;
 }
 
 /// Per-cell style & overlap dialog: border thickness/color overrides, gutter
@@ -6832,6 +6900,9 @@ class _CellStyleDialog extends StatefulWidget {
     required this.gutterEnabled,
     required this.gutterWidth,
     required this.onTop,
+    this.borderStyle,
+    this.borderNibAngle,
+    this.borderTexture,
   });
 
   final String cellId;
@@ -6843,6 +6914,11 @@ class _CellStyleDialog extends StatefulWidget {
   final bool gutterEnabled;
   final double? gutterWidth;
   final bool onTop;
+
+  /// Current line style (null = solid), calligraphy nib radians, texture flag.
+  final String? borderStyle;
+  final double? borderNibAngle;
+  final bool? borderTexture;
 
   @override
   State<_CellStyleDialog> createState() => _CellStyleDialogState();
@@ -6953,6 +7029,9 @@ class _CellStyleDialogState extends State<_CellStyleDialog> {
   late double _gutterWidth =
       (widget.gutterWidth ?? widget.pageGutter).clamp(0, 200);
   late bool _onTop = widget.onTop;
+  late String _style = widget.borderStyle ?? 'solid';
+  late double _nib = widget.borderNibAngle ?? math.pi / 4;
+  late bool _texture = widget.borderTexture ?? false;
 
   void _stepWidth(double delta) {
     setState(() {
@@ -7048,6 +7127,55 @@ class _CellStyleDialogState extends State<_CellStyleDialog> {
                 ),
               ],
               const Divider(height: 16),
+              const Padding(
+                padding: EdgeInsets.only(top: 8, bottom: 4),
+                child: Text('Border line style'),
+              ),
+              Wrap(
+                key: const Key('cell-style-picker'),
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  for (final s in const [
+                    ('solid', 'Solid'),
+                    ('calligraphy', 'Calligraphy'),
+                    ('jagged', 'Jagged'),
+                    ('dashed', 'Dashed'),
+                    ('none', 'None'),
+                  ])
+                    ChoiceChip(
+                      key: Key('cell-style-${s.$1}'),
+                      label: Text(s.$2),
+                      selected: _style == s.$1,
+                      onSelected: (_) => setState(() => _style = s.$1),
+                    ),
+                ],
+              ),
+              if (_style == 'calligraphy')
+                Row(
+                  children: [
+                    const Text('Nib'),
+                    Expanded(
+                      child: Slider(
+                        key: const Key('cell-style-nib'),
+                        value: _nib.clamp(0.0, math.pi),
+                        max: math.pi,
+                        label: '${(_nib / math.pi * 180).round()}°',
+                        onChanged: (v) => setState(() => _nib = v),
+                      ),
+                    ),
+                    Text('${(_nib / math.pi * 180).round()}°'),
+                  ],
+                ),
+              SwitchListTile(
+                key: const Key('cell-style-texture-switch'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Textured stroke'),
+                subtitle:
+                    const Text('Rough hand-drawn jitter (deterministic)'),
+                value: _texture,
+                onChanged: (v) => setState(() => _texture = v),
+              ),
               SwitchListTile(
                 key: const Key('cell-gutter-switch'),
                 contentPadding: EdgeInsets.zero,
@@ -7126,6 +7254,9 @@ class _CellStyleDialogState extends State<_CellStyleDialog> {
                   ? _gutterWidth
                   : null,
               onTop: _onTop,
+              borderStyle: _style,
+              borderNibAngle: _style == 'calligraphy' ? _nib : null,
+              borderTexture: _texture,
             ),
           ),
           child: const Text('Apply'),
