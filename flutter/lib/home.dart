@@ -840,7 +840,7 @@ class PageEditorState extends State<PageEditor> {
   String _toolId = 'core.pen';
 
   // Select is the initial tool (mouse pointer; never draws marks).
-  String _mode = 'select'; // select | draw | fill | eyedropper | cellEdit | letter
+  String _mode = 'select'; // select | draw | fill | eyedropper | cellEdit | letter | text
   String _selShapeTool = 'rect'; // rect | square | ellipse | circle | magic
   SelMaskDto? _selMask;
   ClipDto? _clip;
@@ -5631,6 +5631,8 @@ class PageEditorState extends State<PageEditor> {
                       } else {
                         _selectedCellId = cid;
                         _mode = 'cellEdit';
+                        _selectedBalloonId = null;
+                        _selectedTextId = null;
                         _vertexEdit = false;
                         _liveBorderWidth = null;
                         _liveGutterWidth = null;
@@ -5672,12 +5674,27 @@ class PageEditorState extends State<PageEditor> {
                       await _openPage(p.id);
                       if (!mounted) return;
                     }
+                    // Sidebar click = "go edit this": switch to the tool
+                    // for that object type (lettering mode for balloons, the
+                    // text tool for text fields) so its handles + bottom bar
+                    // are immediately available, and hand the selection over
+                    // (clearing the other kinds).
                     if (kind == 'balloon') {
                       _bringBalloonToFront(id);
-                      setState(() => _selectedBalloonId = id);
+                      setState(() {
+                        _selectedBalloonId = id;
+                        _selectedTextId = null;
+                        _selectedCellId = null;
+                        _mode = 'letter';
+                      });
                     } else {
                       _bringTextToFront(id);
-                      setState(() => _selectedTextId = id);
+                      setState(() {
+                        _selectedTextId = id;
+                        _selectedBalloonId = null;
+                        _selectedCellId = null;
+                        _mode = 'text';
+                      });
                     }
                   },
                   onHoverTop: isCurrent
