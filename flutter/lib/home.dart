@@ -3249,6 +3249,105 @@ class PageEditorState extends State<PageEditor> {
     });
   }
 
+  /// Select tool as general object interactor: grab a cell gizmo handle, a
+  /// balloon (tail/body), a text field (corner/body), or click-select a cell
+  /// and start the matching drag. Returns true when an object took the
+  /// gesture (so select mode must not draw a selection box).
+  bool _grabSelectObject(PointerDownEvent e, Offset p) {
+    final selCell = _parsedCellById(_selectedCellId);
+    if (selCell != null) {
+      final gh = hitTestCellGizmo(
+        selCell,
+        vp,
+        e.localPosition,
+        allowTransformBox: true,
+      );
+      if (gh != null) {
+        final bounds = selCell.bounds();
+        setState(() {
+          _activeCellHandle = gh;
+          _dragStartCell = selCell;
+          _dragStartBounds = bounds;
+          _dragStartPage = p;
+          _dragStartAngle = math.atan2(
+            p.dy - bounds.center.dy,
+            p.dx - bounds.center.dx,
+          );
+          _dragStartCellsJson = List<String>.of(_cellJson);
+          _dragLatestShape = null;
+        });
+        return true;
+      }
+    }
+    final bh = _hitBalloon(p);
+    if (bh != null) {
+      _bringBalloonToFront(bh.balloon.id);
+      setState(() {
+        _selectedBalloonId = bh.balloon.id;
+        _dragBalloonId = bh.balloon.id;
+        _dragBalloonTail = bh.tail;
+        _dragBalloonCorner = null;
+        _balloonDragGrab =
+            p - (bh.tail ? bh.balloon.tailAnchor : bh.balloon.center);
+      });
+      return true;
+    }
+    final tsel = _texts.where((t) => t.id == _selectedTextId).toList();
+    if (tsel.isNotEmpty) {
+      final corner = textFieldCornerHit(p, tsel.first, 14 / vp.scale);
+      if (corner != null) {
+        setState(() {
+          _dragTextId = tsel.first.id;
+          _dragTextCorner = corner;
+          _textResizeFixed =
+              textFieldCornerHandles(tsel.first)[(corner + 2) % 4];
+        });
+        return true;
+      }
+    }
+    TextFieldSpec? hitT;
+    for (final t in _texts.reversed) {
+      if (textFieldBodyHit(p, t)) {
+        hitT = t;
+        break;
+      }
+    }
+    final TextFieldSpec? ft = hitT;
+    if (ft != null) {
+      final wasSelected = _selectedTextId == ft.id;
+      _bringTextToFront(ft.id);
+      setState(() {
+        _selectedTextId = ft.id;
+        _dragTextId = ft.id;
+        _dragTextCorner = null;
+        _textDragGrab = p - ft.center;
+        _textDownLocal = e.localPosition;
+        _textSelectedAtDown = wasSelected;
+        _textMovedFlag = false;
+      });
+      return true;
+    }
+    final hitCell = hitTestCells(p, _parsedCells);
+    if (hitCell != null) {
+      final bounds = hitCell.bounds();
+      setState(() {
+        _selectedCellId = hitCell.id;
+        _hoveredCellId = hitCell.id;
+        _vertexEdit = false;
+        _liveBorderWidth = null;
+        _activeCellHandle = const CellHandleHit(CellHandleKind.move);
+        _dragStartCell = hitCell;
+        _dragStartBounds = bounds;
+        _dragStartPage = p;
+        _dragStartAngle = 0;
+        _dragStartCellsJson = List<String>.of(_cellJson);
+        _dragLatestShape = null;
+      });
+      return true;
+    }
+    return false;
+  }
+
   Future<void> _addCell() async {
     final pid = _pageId;
     if (pid == null) return;
@@ -3999,6 +4098,13 @@ class PageEditorState extends State<PageEditor> {
                               return;
                             }
                             final p = vp.screenToPage(e.localPosition);
+                            // Select is the general object interactor: grabbing
+                            // a handle or object body pulls/drags it instead of
+                            // drawing a selection box (only empty space boxes).
+                            if (_isDrawKind(e.kind) &&
+                                _grabSelectObject(e, p)) {
+                              return;
+                            }
                             if (_selShapeTool == 'magic') {
                               _magicSelect(p);
                             } else if (_isDrawKind(e.kind)) {
@@ -4748,6 +4854,11 @@ class PageEditorState extends State<PageEditor> {
                             key: const Key('tool-hover-cursor'),
                             toolKey: _activeCursorToolKey,
                             position: pos,
+                            // Tiny active-point dot in the current tool's
+                            // colour: ink for paint/fill, accent otherwise.
+                            dotColor: (_mode == 'draw' || _mode == 'fill')
+                                ? _color
+                                : Theme.of(context).colorScheme.primary,
                           );
                         },
                       ),

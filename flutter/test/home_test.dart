@@ -4299,4 +4299,103 @@ void main() {
     expect(item.style?.fontFamily, 'Bangers',
         reason: 'font names render as a visual sample');
   });
+
+  testWidgets('select tool grabs objects instead of drawing a box',
+      (tester) async {
+    final backend = FakeRasterBackend();
+    final lettering = FakeLetteringBackend();
+    final lib = FakeLibraryBackend(isConfigured: true);
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: backend,
+          library: lib,
+          lettering: lettering,
+          selectionBackend: FakeSelectionBackend(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Place a balloon, then switch to the select tool.
+    await tester.tap(find.byKey(const Key('balloon-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Speech bubble'));
+    await tester.pumpAndSettle();
+    final canvas = tester.getRect(find.byType(RasterPane));
+    final at = canvas.center;
+    var gesture =
+        await tester.startGesture(at, kind: PointerDeviceKind.mouse);
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(lettering.added, hasLength(1));
+    await tester.tap(find.byTooltip('Select — long-press for shapes'));
+    await tester.pumpAndSettle();
+
+    // Drag the balloon body in select mode: it moves (grab), not a box.
+    gesture = await tester.startGesture(at, kind: PointerDeviceKind.mouse);
+    await gesture.moveTo(at + const Offset(60, 40));
+    await tester.pump();
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(lettering.updated, isNotEmpty,
+        reason: 'select-mode drag on a balloon grabs and moves it');
+    expect(backend.begunTools, isEmpty, reason: 'select must never draw');
+  });
+
+  testWidgets('cursor active-point dot uses the current tool colour',
+      (tester) async {
+    final lib = FakeLibraryBackend(isConfigured: true);
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          selectionBackend: FakeSelectionBackend(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final canvas = tester.getRect(find.byType(RasterPane));
+    final hover = Offset(canvas.left + 120, canvas.top + 120);
+
+    Color dotColor() => (tester
+            .widget<Container>(find.byKey(const Key('tool-hover-dot')))
+            .decoration as BoxDecoration)
+        .color!;
+
+    // Draw mode: the dot is the current ink.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyB);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyB);
+    await tester.pump();
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: hover);
+    await tester.pump();
+    await mouse.moveTo(hover + const Offset(10, 10));
+    await tester.pump();
+    expect(dotColor(), const Color(0xFF101014),
+        reason: 'draw-mode dot uses the ink colour');
+
+    // Select mode: the dot switches to the tool accent.
+    await tester.tap(find.byTooltip('Select — long-press for shapes'));
+    await tester.pumpAndSettle();
+    await mouse.moveTo(hover + const Offset(20, 20));
+    await tester.pump();
+    expect(dotColor(), isNot(const Color(0xFF101014)),
+        reason: 'select-mode dot uses the tool accent colour');
+  });
 }

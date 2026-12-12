@@ -434,11 +434,15 @@ class ToolHoverCursor extends StatelessWidget {
     required this.toolKey,
     required this.position,
     this.size = 24,
+    this.dotColor = const Color(0xFF101014),
   });
 
   final String toolKey;
   final Offset position;
   final double size;
+
+  /// Colour of the tiny active-point dot (the current tool's colour).
+  final Color dotColor;
 
   @override
   Widget build(BuildContext context) {
@@ -467,17 +471,19 @@ class ToolHoverCursor extends StatelessWidget {
                     child: ToolGlyph(toolKey, size: size, color: Colors.white),
                   ),
               ToolGlyph(toolKey, size: size, color: const Color(0xFF101014)),
-              // Exact top-point hotspot indicator
+              // Exact top-point hotspot indicator: a very small dot in the
+              // current tool's colour marks the active point on screen.
               Positioned(
-                left: size / 2 - 1.5,
-                top: -1.5,
+                left: size / 2 - 2,
+                top: -2,
                 child: Container(
-                  width: 3,
-                  height: 3,
+                  key: const Key('tool-hover-dot'),
+                  width: 4,
+                  height: 4,
                   decoration: BoxDecoration(
-                    color: const Color(0xFF101014),
+                    color: dotColor,
                     shape: BoxShape.circle,
-                    border: Border.all(color: Colors.white, width: 0.7),
+                    border: Border.all(color: Colors.white, width: 0.8),
                   ),
                 ),
               ),
