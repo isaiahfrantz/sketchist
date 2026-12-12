@@ -190,6 +190,16 @@ pub struct SyncReportDto {
     pub pulled: usize,
     pub conflicts: Vec<String>,
     pub errors: Vec<String>,
+    pub trace: Vec<String>,
+}
+
+/// Result of testing a storage endpoint's reachability and credentials.
+#[frb]
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProviderTestDto {
+    pub ok: bool,
+    pub message: String,
+    pub trace: Vec<String>,
 }
 
 /// Local + every configured named remote endpoint + unconfigured placeholders
@@ -345,6 +355,65 @@ pub fn providers_configure(config_json: String) -> Result<(), String> {
     save_configs(&target_id, &configs)
 }
 
+/// Probe an endpoint's reachability and credentials without saving it.
+/// Preserves stored secrets when editing an existing endpoint and leaving
+/// password/token blank.
+#[frb]
+pub fn providers_test(config_json: String) -> ProviderTestDto {
+    let mut cfg: ProviderConfig = match serde_json::from_str(&config_json) {
+        Ok(c) => c,
+        Err(e) => {
+            return ProviderTestDto {
+                ok: false,
+                message: format!("bad config: {e}"),
+                trace: Vec::new(),
+            };
+        }
+    };
+    if cfg.kind == ProviderKind::WebDav {
+        cfg.url = normalize_webdav_url(&cfg.url);
+    }
+    let configs = load_configs().1;
+    let trimmed_id = cfg.id.trim().to_string();
+    if let Some(prev) = configs.get(&trimmed_id).filter(|p| p.kind == cfg.kind) {
+        if cfg.pass.is_empty() {
+            cfg.pass = prev.pass.clone();
+        }
+        if cfg.token.is_empty() {
+            cfg.token = prev.token.clone();
+        }
+    }
+    if let Err(e) = cfg.validate() {
+        return ProviderTestDto {
+            ok: false,
+            message: e,
+            trace: Vec::new(),
+        };
+    }
+    if cfg.kind == ProviderKind::Local {
+        return ProviderTestDto {
+            ok: true,
+            message: "Local library folder ready".into(),
+            trace: Vec::new(),
+        };
+    }
+    let mut remote = build_remote(&cfg, Box::new(LiveTransport));
+    let res = remote.test_connection();
+    let trace = remote.take_trace();
+    match res {
+        Ok(msg) => ProviderTestDto {
+            ok: true,
+            message: msg,
+            trace,
+        },
+        Err(err) => ProviderTestDto {
+            ok: false,
+            message: err,
+            trace,
+        },
+    }
+}
+
 /// Remove a configured remote endpoint by its unique `id`.
 #[frb]
 pub fn providers_delete(id: String) -> Result<(), String> {
@@ -433,6 +502,7 @@ pub fn providers_sync(
         pulled: rep.pulled,
         conflicts: rep.conflicts,
         errors: rep.errors,
+        trace: rep.trace,
     }
 }
 

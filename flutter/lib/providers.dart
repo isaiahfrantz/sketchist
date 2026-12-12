@@ -37,18 +37,43 @@ class SyncSummary {
     this.pulled = 0,
     this.conflicts = const [],
     this.errors = const [],
+    this.trace = const [],
   });
 
   final int pushed;
   final int pulled;
   final List<String> conflicts;
   final List<String> errors;
+  final List<String> trace;
+}
+
+/// Outcome of testing an endpoint's reachability and credentials.
+class ProviderTestResult {
+  const ProviderTestResult({
+    required this.ok,
+    required this.message,
+    this.trace = const [],
+  });
+
+  final bool ok;
+  final String message;
+  final List<String> trace;
 }
 
 /// Injectable storage-provider surface (Ffi in prod, fake in widget tests).
 abstract class ProvidersBackend {
   Future<List<ProviderRow>> list();
   Future<String> active();
+  Future<ProviderTestResult> testConnection(
+    String kind, {
+    String id = '',
+    String name = '',
+    String url = '',
+    String user = '',
+    String pass = '',
+    String token = '',
+    String folder = '',
+  });
   Future<void> configure(
     String kind, {
     String id = '',
@@ -89,6 +114,36 @@ class FfiProvidersBackend implements ProvidersBackend {
   Future<String> active() => ffi.providersActive();
 
   @override
+  Future<ProviderTestResult> testConnection(
+    String kind, {
+    String id = '',
+    String name = '',
+    String url = '',
+    String user = '',
+    String pass = '',
+    String token = '',
+    String folder = '',
+  }) async {
+    final r = await ffi.providersTest(
+      configJson: jsonEncode(<String, String>{
+        'id': id,
+        'name': name,
+        'kind': kind,
+        'url': url,
+        'user': user,
+        'pass': pass,
+        'token': token,
+        'folder': folder,
+      }),
+    );
+    return ProviderTestResult(
+      ok: r.ok,
+      message: r.message,
+      trace: r.trace,
+    );
+  }
+
+  @override
   Future<void> configure(
     String kind, {
     String id = '',
@@ -126,6 +181,7 @@ class FfiProvidersBackend implements ProvidersBackend {
       pulled: r.pulled.toInt(),
       conflicts: r.conflicts,
       errors: r.errors,
+      trace: r.trace,
     );
   }
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -53,7 +54,15 @@ class FakeProvidersBackend implements ProvidersBackend {
   final Map<String, Map<String, String>> configs = {};
   int syncCalls = 0;
   final syncKinds = <String?>[];
+  final syncPrefixes = <String?>[];
+  int testCalls = 0;
   SyncSummary nextSync = const SyncSummary();
+  ProviderTestResult nextTest = const ProviderTestResult(
+    ok: true,
+    message: 'Connected (HTTP 207)',
+  );
+  Completer<SyncSummary>? pendingSync;
+  Completer<ProviderTestResult>? pendingTest;
 
   static String _kindLabel(String kind) => switch (kind) {
         'local' => 'Local folder',
@@ -68,6 +77,27 @@ class FakeProvidersBackend implements ProvidersBackend {
 
   @override
   Future<String> active() async => activeKind;
+
+  @override
+  Future<ProviderTestResult> testConnection(
+    String kind, {
+    String id = '',
+    String name = '',
+    String url = '',
+    String user = '',
+    String pass = '',
+    String token = '',
+    String folder = '',
+  }) async {
+    testCalls++;
+    if (pendingTest != null) {
+      return pendingTest!.future;
+    }
+    if (kind == 'webdav' && url.trim().isEmpty) {
+      return const ProviderTestResult(ok: false, message: 'WebDAV needs a URL');
+    }
+    return nextTest;
+  }
 
   @override
   Future<void> configure(
@@ -180,6 +210,10 @@ class FakeProvidersBackend implements ProvidersBackend {
   Future<SyncSummary> sync({String? bookPrefix, String? kind}) async {
     syncCalls++;
     syncKinds.add(kind);
+    syncPrefixes.add(bookPrefix);
+    if (pendingSync != null) {
+      return pendingSync!.future;
+    }
     return nextSync;
   }
 }
@@ -2753,9 +2787,108 @@ void main() {
     await tester.tap(find.text('Save export'));
     await tester.pumpAndSettle();
     expect(prov.syncKinds.last, 'webdav-home-nas');
+    expect(prov.syncPrefixes.last, 'exports/b1-p1.png',
+        reason: 'remote export uploads only the exported file');
     await tester.tap(find.byKey(const Key('export-open-location-btn')));
     await tester.pumpAndSettle();
     expect(share.opened.last, Uri.parse('http://192.168.1.203:30035/exports/'));
+  });
+
+  testWidgets(
+      'storage dialog tests connection before saving and shows progress indicator during test, sync, import, and export',
+      (tester) async {
+    final lib = FakeLibraryBackend(isConfigured: true);
+    final prov = FakeProvidersBackend();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeGate(
+          library: lib,
+          providers: prov,
+          backend: FakeRasterBackend(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Storage providers'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(DropdownButtonFormField<String>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('WebDAV').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('storage-name-field')),
+      'Home NAS',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'URL'),
+      'dav://192.168.1.203:30035',
+    );
+
+    // Hold the connection test open so we can verify the live progress indicator.
+    final testGate = Completer<ProviderTestResult>();
+    prov.pendingTest = testGate;
+    await tester.tap(find.text('Save & activate'));
+    await tester.pump();
+    expect(find.byKey(const Key('remote-activity-indicator')), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+
+    // Fail the connection test -> endpoint must NOT be saved and trace is shown.
+    testGate.complete(const ProviderTestResult(
+      ok: false,
+      message: 'Authentication failed (HTTP 401)',
+      trace: ['PROPFIND http://192.168.1.203:30035/ -> HTTP 401 (8ms, 0B)'],
+    ));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Connection test failed: Authentication failed'),
+        findsOneWidget);
+    expect(find.byKey(const Key('remote-trace-box')), findsOneWidget);
+    expect(prov.configs, isEmpty,
+        reason: 'failed connection test must block saving a broken endpoint');
+
+    // Explicit Test button succeeds when credentials are valid.
+    prov.pendingTest = null;
+    prov.nextTest = const ProviderTestResult(
+      ok: true,
+      message: 'Connected (HTTP 207)',
+      trace: ['PROPFIND http://192.168.1.203:30035/ -> HTTP 207 (5ms, 240B)'],
+    );
+    await tester.tap(find.byKey(const Key('storage-test-btn')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Connection OK: Connected (HTTP 207)'),
+        findsOneWidget);
+
+    // Save & activate now succeeds.
+    await tester.tap(find.text('Save & activate'));
+    await tester.pumpAndSettle();
+    expect(prov.configs.containsKey('webdav-home-nas'), isTrue);
+
+    // Progress indicator shows while Sync now is running.
+    final syncGate = Completer<SyncSummary>();
+    prov.pendingSync = syncGate;
+    await tester.tap(find.text('Sync now'));
+    await tester.pump();
+    expect(find.byKey(const Key('remote-activity-indicator')), findsOneWidget);
+    syncGate.complete(const SyncSummary(pushed: 2, pulled: 0));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('remote-activity-indicator')), findsNothing);
+    expect(find.textContaining('Synced: pushed 2, pulled 0'), findsOneWidget);
+
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+
+    // Progress indicator shows while importing from endpoint.
+    final importGate = Completer<SyncSummary>();
+    prov.pendingSync = importGate;
+    await tester.tap(find.byKey(const Key('shelf-import-btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('import-confirm-btn')));
+    await tester.pump();
+    expect(find.byKey(const Key('remote-activity-indicator')), findsOneWidget);
+    importGate.complete(const SyncSummary(pushed: 0, pulled: 1));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('remote-activity-indicator')), findsNothing);
   });
 
   test('exportDestinationUri resolves local, WebDAV, Google Drive, and iCloud URIs',

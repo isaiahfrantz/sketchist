@@ -42,8 +42,11 @@ fn http_client() -> &'static reqwest::blocking::Client {
         std::sync::OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::blocking::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(10))
-            .timeout(std::time::Duration::from_secs(60))
+            .connect_timeout(std::time::Duration::from_secs(8))
+            .timeout(std::time::Duration::from_secs(30))
+            // Do not silently convert PROPFIND/PUT into GET or strip Auth on
+            // redirects; surface 3xx with its Location header instead.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("reqwest client build")
     })
@@ -54,6 +57,7 @@ pub struct LiveTransport;
 
 impl Transport for LiveTransport {
     fn send(&self, req: &HttpRequest) -> Result<HttpResponse, String> {
+        let started = std::time::Instant::now();
         let client = http_client();
         let mut builder = client
             .request(
@@ -65,8 +69,30 @@ impl Transport for LiveTransport {
         for (k, v) in &req.headers {
             builder = builder.header(k.clone(), v.clone());
         }
-        let mut resp = builder.send().map_err(|e| format!("http: {e}"))?;
+        let mut resp = match builder.send() {
+            Ok(r) => r,
+            Err(e) => {
+                let ms = started.elapsed().as_millis();
+                eprintln!("[gpen-remote] {} {} -> ERROR ({ms}ms): {e}", req.method, req.url);
+                return Err(format!("http: {e}"));
+            }
+        };
         let status = resp.status().as_u16();
+        let ms = started.elapsed().as_millis();
+        if (300..400).contains(&status) {
+            let loc = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("(no Location header)");
+            eprintln!(
+                "[gpen-remote] {} {} -> HTTP {status} redirect to {loc} ({ms}ms)",
+                req.method, req.url
+            );
+            return Err(format!(
+                "Server redirected (HTTP {status}) to {loc} — update the endpoint URL"
+            ));
+        }
         let mut body: Vec<u8> = Vec::new();
         struct Capped<'a> {
             buf: &'a mut Vec<u8>,
@@ -88,6 +114,12 @@ impl Transport for LiveTransport {
         }
         resp.copy_to(&mut Capped { buf: &mut body })
             .map_err(|e| format!("body: {e}"))?;
+        eprintln!(
+            "[gpen-remote] {} {} -> HTTP {status} ({ms}ms, {}B)",
+            req.method,
+            req.url,
+            body.len()
+        );
         Ok(HttpResponse { status, body })
     }
 }
@@ -244,7 +276,8 @@ impl ProviderConfig {
 }
 
 /// Remote byte surface keyed by store-relative path (same contract as
-/// `PageStore`), plus a capability probe for rule-5 fallbacks.
+/// `PageStore`), plus a capability probe for rule-5 fallbacks and a real
+/// connectivity/auth check.
 pub trait RemoteStore {
     fn kind(&self) -> ProviderKind;
     fn available(&self) -> bool;
@@ -253,7 +286,36 @@ pub trait RemoteStore {
     fn remove(&mut self, path: &str);
     /// Recursive relative paths under `prefix` (empty prefix = everything).
     fn list(&mut self, prefix: &str) -> Vec<String>;
+    /// Scoped listing used by `sync_two_way`: on shared WebDAV roots with an
+    /// empty prefix, only walks GutterPen's own top-level folders so unrelated
+    /// NAS directories are never crawled or pulled.
+    fn list_for_sync(&mut self, prefix: &str) -> Vec<String> {
+        self.list(prefix)
+    }
+    /// Probe reachability and credentials against the remote server.
+    fn test_connection(&mut self) -> Result<String, String> {
+        if self.available() {
+            Ok("Connected".into())
+        } else {
+            Err(format!("{} provider unavailable", self.kind().label()))
+        }
+    }
+    /// Drain recent HTTP debug trace lines (never includes credentials).
+    fn take_trace(&mut self) -> Vec<String> {
+        Vec::new()
+    }
 }
+
+/// Top-level directories belonging to a GutterPen library.
+const GPEN_SYNC_ROOTS: &[&str] = &[
+    "library",
+    "books",
+    "docs",
+    "exports",
+    "templates",
+    "cell-templates",
+    "stamps",
+];
 fn basic_auth(user: &str, pass: &str) -> String {
     const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut raw = Vec::with_capacity(user.len() + 1 + pass.len());
@@ -337,6 +399,59 @@ fn href_values(xml: &str) -> Vec<String> {
     out
 }
 
+/// Parse `<*:response>...</*:response>` blocks from a PROPFIND multistatus XML
+/// body, returning `(href, is_collection)`. Detects collections both via
+/// trailing `/` and via `<*:collection` inside `<*:resourcetype>` (many WebDAV
+/// servers omit trailing `/` on directory hrefs).
+fn propfind_entries(xml: &str) -> Vec<(String, bool)> {
+    let lower = xml.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while pos < lower.len() {
+        let Some(rel_open) = lower[pos..].find('<') else { break };
+        let start = pos + rel_open;
+        let Some(rel_gt) = lower[start..].find('>') else { break };
+        let tag = &lower[start + 1..start + rel_gt];
+        let tag_name = tag.split_whitespace().next().unwrap_or("");
+        let local = tag_name.split(':').next_back().unwrap_or(tag_name);
+        pos = start + rel_gt + 1;
+        if local != "response" || tag_name.starts_with('/') {
+            continue;
+        }
+        // Find matching closing `</*:response>`
+        let mut end = xml.len();
+        let mut scan = pos;
+        while scan < lower.len() {
+            let Some(c_rel) = lower[scan..].find("</") else { break };
+            let c_start = scan + c_rel;
+            let Some(c_gt) = lower[c_start..].find('>') else { break };
+            let close_tag = lower[c_start + 2..c_start + c_gt].trim();
+            let close_local = close_tag.split(':').next_back().unwrap_or(close_tag);
+            if close_local == "response" {
+                end = c_start;
+                pos = c_start + c_gt + 1;
+                break;
+            }
+            scan = c_start + c_gt + 1;
+        }
+        let block = &xml[start..end];
+        let block_lower = &lower[start..end];
+        let is_coll_tag = block_lower.contains(":collection")
+            || block_lower.contains("<collection");
+        for href in href_values(block) {
+            let is_coll = is_coll_tag || href.ends_with('/');
+            out.push((href, is_coll));
+        }
+    }
+    if out.is_empty() {
+        for href in href_values(xml) {
+            let is_coll = href.ends_with('/');
+            out.push((href, is_coll));
+        }
+    }
+    out
+}
+
 /// WebDAV: PROPFIND/GET/PUT/DELETE/MKCOL against a base URL.
 pub struct WebDavStore {
     base: String,
@@ -345,7 +460,13 @@ pub struct WebDavStore {
     /// PERF-R3-01: parent dirs already MKCOL'd this session (saves 3-4
     /// requests per tile write).
     dirs: std::collections::HashSet<String>,
+    /// Recent HTTP debug trace lines (never includes credentials).
+    trace: Vec<String>,
 }
+
+const MAX_TRACE_LINES: usize = 80;
+const PROPFIND_BODY: &[u8] =
+    br#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>"#;
 
 impl WebDavStore {
     pub fn new(base: String, user: String, pass: String, t: Box<dyn Transport>) -> Self {
@@ -355,48 +476,123 @@ impl WebDavStore {
             auth: format!("Basic {}", basic_auth(&user, &pass)),
             t,
             dirs: std::collections::HashSet::new(),
+            trace: Vec::new(),
         }
+    }
+
+    fn push_trace(&mut self, line: String) {
+        if self.trace.len() >= MAX_TRACE_LINES {
+            self.trace.remove(0);
+        }
+        self.trace.push(line);
     }
 
     fn url(&self, path: &str) -> String {
-        format!("{}/{}", self.base, path.trim_start_matches('/'))
+        let p = path.trim_start_matches('/');
+        if p.is_empty() {
+            format!("{}/", self.base)
+        } else {
+            format!("{}/{p}", self.base)
+        }
     }
 
-    /// BUG-R3-02: real servers return path-only (percent-encoded) hrefs, so
-    /// strip either the full base URL or just its path component.
+    /// Collection URL with trailing slash so WebDAV servers never 301-redirect
+    /// `PROPFIND /dir` or `MKCOL /dir` into `/dir/`.
+    fn dir_url(&self, path: &str) -> String {
+        let p = path.trim_matches('/');
+        if p.is_empty() {
+            format!("{}/", self.base)
+        } else {
+            format!("{}/{p}/", self.base)
+        }
+    }
+
+    /// BUG-R3-02 + root-URL fix: real servers return path-only (percent-encoded)
+    /// hrefs, including against root URLs with no path component like
+    /// `http://192.168.1.203:30035`.
     fn strip_base(&self, href: &str) -> String {
-        if let Some(rest) = href.strip_prefix(&self.base) {
+        let h = href.trim();
+        if let Some(rest) = h.strip_prefix(&self.base) {
             return rest.trim_start_matches('/').to_string();
         }
-        if let Some(scheme_end) = self.base.find("://") {
-            let after = &self.base[scheme_end + 3..];
-            if let Some(slash) = after.find('/') {
-                let path = &after[slash..];
-                if let Some(rest) = href.strip_prefix(path) {
+        if let (Some(bs), Some(hs)) = (self.base.find("://"), h.find("://")) {
+            let b_after = &self.base[bs + 3..];
+            let h_after = &h[hs + 3..];
+            let (b_auth, b_path) = match b_after.find('/') {
+                Some(i) => (&b_after[..i], &b_after[i..]),
+                None => (b_after, ""),
+            };
+            let (h_auth, h_path) = match h_after.find('/') {
+                Some(i) => (&h_after[..i], &h_after[i..]),
+                None => (h_after, ""),
+            };
+            if b_auth.eq_ignore_ascii_case(h_auth) {
+                if b_path.is_empty() {
+                    return h_path.trim_start_matches('/').to_string();
+                }
+                if let Some(rest) = h_path.strip_prefix(b_path) {
                     return rest.trim_start_matches('/').to_string();
                 }
+            }
+        }
+        if h.starts_with('/') {
+            if let Some(scheme_end) = self.base.find("://") {
+                let after = &self.base[scheme_end + 3..];
+                if let Some(slash) = after.find('/') {
+                    let path = &after[slash..];
+                    if let Some(rest) = h.strip_prefix(path) {
+                        return rest.trim_start_matches('/').to_string();
+                    }
+                    return String::new();
+                }
+                // Root URL with no path component (e.g. http://192.168.1.203:30035)
+                return h.trim_start_matches('/').to_string();
             }
         }
         String::new()
     }
 
-    fn req(&self, method: &str, path: &str, extra: &[(String, String)], body: Vec<u8>) -> HttpResponse {
+    fn req_url(
+        &mut self,
+        method: &str,
+        url: String,
+        extra: &[(String, String)],
+        body: Vec<u8>,
+    ) -> Result<HttpResponse, String> {
         let mut headers = vec![("Authorization".to_string(), self.auth.clone())];
         headers.extend_from_slice(extra);
-        let sent = self.t.send(&HttpRequest {
+        let started = std::time::Instant::now();
+        let res = self.t.send(&HttpRequest {
             method: method.into(),
-            url: self.url(path),
+            url: url.clone(),
             headers,
             body,
         });
-        sent.unwrap_or(HttpResponse {
-            status: 0,
-            body: Vec::new(),
-        })
+        let ms = started.elapsed().as_millis();
+        match &res {
+            Ok(r) => self.push_trace(format!(
+                "{method} {url} -> HTTP {} ({ms}ms, {}B)",
+                r.status,
+                r.body.len()
+            )),
+            Err(e) => self.push_trace(format!("{method} {url} -> ERROR ({ms}ms): {e}")),
+        }
+        res
     }
 
-    /// MKCOL every missing parent dir (405 = already there, ignore).
-    fn mkdirs(&mut self, path: &str) {
+    fn req(
+        &mut self,
+        method: &str,
+        path: &str,
+        extra: &[(String, String)],
+        body: Vec<u8>,
+    ) -> Result<HttpResponse, String> {
+        let url = self.url(path);
+        self.req_url(method, url, extra, body)
+    }
+
+    /// MKCOL every missing parent dir (405/409 = already there, ignore).
+    fn mkdirs(&mut self, path: &str) -> Result<(), String> {
         let parts: Vec<&str> = path.split('/').collect();
         let mut cur = String::new();
         for p in &parts[..parts.len().saturating_sub(1)] {
@@ -410,8 +606,77 @@ impl WebDavStore {
                 continue;
             }
             self.dirs.insert(cur.clone());
-            self.req("MKCOL", &cur, &[], Vec::new());
+            let url = self.dir_url(&cur);
+            let _ = self.req_url("MKCOL", url, &[], Vec::new())?;
         }
+        Ok(())
+    }
+
+    fn list_scoped(&mut self, prefix: &str, allowed_roots: Option<&[&str]>) -> Vec<String> {
+        // Depth:1 walk, recursed client-side (Depth:infinity is not universal).
+        let mut out = Vec::new();
+        let start = prefix.trim_matches('/').to_string();
+        let mut stack = vec![(start, 0usize)];
+        let mut visited: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        while let Some((dir, depth)) = stack.pop() {
+            // BUG-R3-02 loop protection: visited set + depth ceiling.
+            if depth > 16 || !visited.insert(dir.clone()) {
+                continue;
+            }
+            let url = self.dir_url(&dir);
+            let Ok(resp) = self.req_url(
+                "PROPFIND",
+                url,
+                &[
+                    ("Depth".to_string(), "1".to_string()),
+                    (
+                        "Content-Type".to_string(),
+                        "application/xml; charset=utf-8".to_string(),
+                    ),
+                ],
+                PROPFIND_BODY.to_vec(),
+            ) else {
+                continue;
+            };
+            // BUG-R3-02: 207 Multi-Status is success; 401/403/500 bodies must
+            // not masquerade as empty directories.
+            if !(200..300).contains(&resp.status) {
+                continue;
+            }
+            let xml = String::from_utf8_lossy(&resp.body);
+            let own = dir.trim_end_matches('/').to_string();
+            for (raw_href, is_coll) in propfind_entries(&xml) {
+                let raw = href_decode(&raw_href);
+                let rel = self.strip_base(&raw);
+                if rel.is_empty() {
+                    continue;
+                }
+                let clean = rel.trim_end_matches('/').to_string();
+                // the collection's own href (dir or dir/) must not re-push itself
+                if !own.is_empty() && clean == own {
+                    continue;
+                }
+                // On shared NAS roots during full sync, only recurse into
+                // GutterPen's own top-level directories.
+                if depth == 0 && own.is_empty() {
+                    if let Some(roots) = allowed_roots {
+                        let top = clean.split('/').next().unwrap_or("");
+                        if !roots.contains(&top) {
+                            continue;
+                        }
+                    }
+                }
+                if is_coll || rel.ends_with('/') {
+                    stack.push((clean, depth + 1));
+                } else {
+                    out.push(rel);
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
     }
 }
 
@@ -423,7 +688,9 @@ impl RemoteStore for WebDavStore {
         !self.base.is_empty()
     }
     fn read(&mut self, path: &str) -> Option<Vec<u8>> {
-        let r = self.req("GET", path, &[], Vec::new());
+        let Ok(r) = self.req("GET", path, &[], Vec::new()) else {
+            return None;
+        };
         if (200..300).contains(&r.status) {
             Some(r.body)
         } else {
@@ -431,60 +698,72 @@ impl RemoteStore for WebDavStore {
         }
     }
     fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
-        self.mkdirs(path);
-        let r = self.req("PUT", path, &[], bytes.to_vec());
+        self.mkdirs(path)?;
+        let r = self.req("PUT", path, &[], bytes.to_vec())?;
         if (200..300).contains(&r.status) {
             Ok(())
+        } else if r.status == 401 || r.status == 403 {
+            Err(format!("WebDAV auth failed on PUT {path} (HTTP {})", r.status))
         } else {
-            Err(format!("WebDAV PUT {} -> {}", path, r.status))
+            Err(format!("WebDAV PUT {path} -> HTTP {}", r.status))
         }
     }
     fn remove(&mut self, path: &str) {
         let _ = self.req("DELETE", path, &[], Vec::new());
     }
     fn list(&mut self, prefix: &str) -> Vec<String> {
-        // Depth:1 walk, recursed client-side (Depth:infinity is not universal).
-        let mut out = Vec::new();
-        let mut stack = vec![(prefix.trim_matches('/').to_string(), 0usize)];
-        let mut visited: std::collections::HashSet<String> =
-            std::collections::HashSet::new();
-        while let Some((dir, depth)) = stack.pop() {
-            // BUG-R3-02 loop protection: visited set + depth ceiling.
-            if depth > 16 || !visited.insert(dir.clone()) {
-                continue;
-            }
-            let resp = self.req(
-                "PROPFIND",
-                &dir,
-                &[("Depth".to_string(), "1".to_string())],
-                br#"<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype /></d:prop></d:propfind>"#.to_vec(),
-            );
-            // BUG-R3-02: 207 Multi-Status is success; 401/403/500 bodies must
-            // not masquerade as empty directories.
-            if !(200..300).contains(&resp.status) {
-                continue;
-            }
-            let xml = String::from_utf8_lossy(&resp.body);
-            let own = dir.trim_end_matches('/').to_string();
-            for raw_href in href_values(&xml) {
-                let raw = href_decode(&raw_href);
-                let rel = self.strip_base(&raw);
-                if rel.is_empty() {
-                    continue;
-                }
-                // the collection's own href (dir or dir/) must not re-push itself
-                if !own.is_empty() && rel.trim_end_matches('/') == own {
-                    continue;
-                }
-                if rel.ends_with('/') {
-                    stack.push((rel.trim_end_matches('/').to_string(), depth + 1));
-                } else {
-                    out.push(rel);
-                }
-            }
+        self.list_scoped(prefix, None)
+    }
+    fn list_for_sync(&mut self, prefix: &str) -> Vec<String> {
+        if prefix.trim_matches('/').is_empty() {
+            self.list_scoped("", Some(GPEN_SYNC_ROOTS))
+        } else {
+            self.list_scoped(prefix, None)
         }
-        out.sort();
-        out
+    }
+    fn test_connection(&mut self) -> Result<String, String> {
+        if self.base.is_empty() {
+            return Err("WebDAV needs a URL".into());
+        }
+        let url = self.dir_url("");
+        let resp = self.req_url(
+            "PROPFIND",
+            url.clone(),
+            &[
+                ("Depth".to_string(), "0".to_string()),
+                (
+                    "Content-Type".to_string(),
+                    "application/xml; charset=utf-8".to_string(),
+                ),
+            ],
+            PROPFIND_BODY.to_vec(),
+        )?;
+        match resp.status {
+            200..=299 => Ok(format!("Connected (HTTP {})", resp.status)),
+            401 | 403 => Err(format!(
+                "Authentication failed (HTTP {}) — check username and password",
+                resp.status
+            )),
+            404 => Err(format!(
+                "Endpoint path not found (HTTP 404) at {url} — check URL"
+            )),
+            405 => {
+                // Some WebDAV frontends require OPTIONS rather than PROPFIND on root
+                let opt = self.req_url("OPTIONS", url, &[], Vec::new())?;
+                if (200..300).contains(&opt.status) {
+                    Ok(format!("Connected (HTTP {} via OPTIONS)", opt.status))
+                } else {
+                    Err(format!(
+                        "WebDAV PROPFIND/OPTIONS rejected (HTTP {})",
+                        opt.status
+                    ))
+                }
+            }
+            s => Err(format!("WebDAV server returned HTTP {s}")),
+        }
+    }
+    fn take_trace(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.trace)
     }
 }
 
@@ -498,6 +777,7 @@ pub struct DriveStore {
     /// PERF-R3-01: name->id listing cached across a sync session (sync used
     /// to re-fetch the whole folder listing for every single file op).
     cache: Option<Vec<(String, String)>>,
+    trace: Vec<String>,
 }
 
 impl DriveStore {
@@ -507,7 +787,15 @@ impl DriveStore {
             folder,
             t,
             cache: None,
+            trace: Vec::new(),
         }
+    }
+
+    fn push_trace(&mut self, line: String) {
+        if self.trace.len() >= MAX_TRACE_LINES {
+            self.trace.remove(0);
+        }
+        self.trace.push(line);
     }
 
     /// BUG-R3-06: an empty folder id means the Drive app root, not `''`
@@ -529,8 +817,15 @@ impl DriveStore {
         name.replace('~', "/").replace("%7E", "~")
     }
 
-    fn send(&self, method: &str, url: &str, body: Vec<u8>, ctype: &str) -> HttpResponse {
-        let sent = self.t.send(&HttpRequest {
+    fn send_res(
+        &mut self,
+        method: &str,
+        url: &str,
+        body: Vec<u8>,
+        ctype: &str,
+    ) -> Result<HttpResponse, String> {
+        let started = std::time::Instant::now();
+        let res = self.t.send(&HttpRequest {
             method: method.into(),
             url: url.into(),
             headers: vec![
@@ -539,10 +834,24 @@ impl DriveStore {
             ],
             body,
         });
-        sent.unwrap_or(HttpResponse {
-            status: 0,
-            body: Vec::new(),
-        })
+        let ms = started.elapsed().as_millis();
+        match &res {
+            Ok(r) => self.push_trace(format!(
+                "{method} {url} -> HTTP {} ({ms}ms, {}B)",
+                r.status,
+                r.body.len()
+            )),
+            Err(e) => self.push_trace(format!("{method} {url} -> ERROR ({ms}ms): {e}")),
+        }
+        res
+    }
+
+    fn send(&mut self, method: &str, url: &str, body: Vec<u8>, ctype: &str) -> HttpResponse {
+        self.send_res(method, url, body, ctype)
+            .unwrap_or(HttpResponse {
+                status: 0,
+                body: Vec::new(),
+            })
     }
 
     /// (file id, decoded path) for every file in the synced folder.
@@ -715,6 +1024,31 @@ impl RemoteStore for DriveStore {
         out.sort();
         out
     }
+    fn test_connection(&mut self) -> Result<String, String> {
+        if self.token.trim().is_empty() {
+            return Err("Google Drive needs an access token".into());
+        }
+        let url = format!(
+            "https://www.googleapis.com/drive/v3/files?spaces=drive&pageSize=1&fields=files(id)&q={}",
+            urlencoding(&format!(
+                "'{}' in parents and trashed = false",
+                self.folder_or_root()
+            ))
+        );
+        let resp = self.send_res("GET", &url, Vec::new(), "application/json")?;
+        match resp.status {
+            200..=299 => Ok(format!("Connected (HTTP {})", resp.status)),
+            401 | 403 => Err(format!(
+                "Google Drive auth failed (HTTP {}) — check access token",
+                resp.status
+            )),
+            404 => Err("Google Drive folder not found (HTTP 404) — check Folder ID".into()),
+            s => Err(format!("Google Drive returned HTTP {s}")),
+        }
+    }
+    fn take_trace(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.trace)
+    }
 }
 
 /// iCloud Drive: native-shell only (CloudKit / NSFilePresenter). Capability
@@ -790,6 +1124,8 @@ pub struct SyncReport {
     pub pulled: usize,
     pub conflicts: Vec<String>,
     pub errors: Vec<String>,
+    #[serde(default)]
+    pub trace: Vec<String>,
 }
 
 /// SEC-R3-01: paths that must never enter (or leave) a remote sync —
@@ -807,12 +1143,15 @@ pub fn is_sync_excluded(path: &str) -> bool {
 
 /// Two-way sync of a `PageStore` subtree against a remote.
 ///
-/// - push: local files missing or differing on the remote overwrite it; a
-///   differing remote version is recorded as a conflict (local wins) so the
-///   user sees what got replaced.
-/// - pull: remote files missing locally are fetched; existing local files are
-///   NEVER overwritten by pull (conflicts surface on push instead).
-/// - deletes do not propagate in this slice (documented limitation).
+/// - Probes connectivity/auth once upfront so unreachable or unauthorized
+///   endpoints fail fast with an actionable error instead of hanging for every
+///   file in the library.
+/// - Single-file prefix (e.g. `exports/b1-p1.png`): uploads just that file
+///   directly without scanning the whole library.
+/// - Directory/full sync: lists remote files once upfront (scoped to
+///   GutterPen's own directories on WebDAV roots), skips wasted `GET`s for
+///   files not yet on the remote, records conflicts (local wins), and pulls
+///   missing remote files.
 pub fn sync_two_way(
     local: &mut dyn crate::PageStore,
     remote: &mut dyn RemoteStore,
@@ -823,35 +1162,85 @@ pub fn sync_two_way(
         pulled: 0,
         conflicts: Vec::new(),
         errors: Vec::new(),
+        trace: Vec::new(),
     };
     if !remote.available() {
         rep.errors
             .push(format!("{} provider unavailable", remote.kind().label()));
+        rep.trace = remote.take_trace();
         return rep;
     }
-    for path in local.list(prefix) {
+    if let Err(e) = remote.test_connection() {
+        rep.errors.push(e);
+        rep.trace = remote.take_trace();
+        return rep;
+    }
+    let norm_prefix = prefix.trim_matches('/');
+    let local_files = local.list(norm_prefix);
+
+    // Fast path for exporting a single file (e.g. `exports/b1-p1.png`):
+    // upload directly without scanning remote directories.
+    if !norm_prefix.is_empty()
+        && local_files.len() == 1
+        && local_files[0] == norm_prefix
+        && !is_sync_excluded(norm_prefix)
+    {
+        if let Some(bytes) = local.read(norm_prefix) {
+            match remote.write(norm_prefix, &bytes) {
+                Ok(()) => rep.pushed += 1,
+                Err(e) => rep.errors.push(e),
+            }
+        }
+        rep.trace = remote.take_trace();
+        return rep;
+    }
+
+    let remote_files = remote.list_for_sync(norm_prefix);
+    let remote_set: std::collections::HashSet<&str> =
+        remote_files.iter().map(|s| s.as_str()).collect();
+    let mut consec_errors = 0usize;
+
+    for path in local_files {
         // SEC-R3-01 defense-in-depth: credentials/internal files must never
         // be pushed or pulled even if an older run left them in the root.
         if is_sync_excluded(&path) {
             continue;
         }
         let Some(bytes) = local.read(&path) else { continue };
-        match remote.read(&path) {
-            None => match remote.write(&path, &bytes) {
-                Ok(()) => rep.pushed += 1,
-                Err(e) => rep.errors.push(e),
-            },
-            Some(rb) if rb != bytes => {
-                rep.conflicts.push(path.clone());
-                match remote.write(&path, &bytes) {
-                    Ok(()) => rep.pushed += 1,
-                    Err(e) => rep.errors.push(e),
+        let write_res = if !remote_set.contains(path.as_str()) {
+            // File does not exist on the remote yet: skip the wasted GET.
+            Some(remote.write(&path, &bytes))
+        } else {
+            match remote.read(&path) {
+                None => Some(remote.write(&path, &bytes)),
+                Some(rb) if rb != bytes => {
+                    rep.conflicts.push(path.clone());
+                    Some(remote.write(&path, &bytes))
+                }
+                Some(_) => None,
+            }
+        };
+        if let Some(res) = write_res {
+            match res {
+                Ok(()) => {
+                    rep.pushed += 1;
+                    consec_errors = 0;
+                }
+                Err(e) => {
+                    rep.errors.push(e);
+                    consec_errors += 1;
+                    if consec_errors >= 3 {
+                        rep.errors.push(
+                            "Sync aborted after 3 consecutive remote errors".into(),
+                        );
+                        rep.trace = remote.take_trace();
+                        return rep;
+                    }
                 }
             }
-            Some(_) => {}
         }
     }
-    for path in remote.list(prefix) {
+    for path in remote_files {
         if is_sync_excluded(&path) {
             continue;
         }
@@ -866,6 +1255,7 @@ pub fn sync_two_way(
             }
         }
     }
+    rep.trace = remote.take_trace();
     rep
 }
 
@@ -1196,7 +1586,7 @@ mod tests {
             let rel = req
                 .url
                 .trim_start_matches("https://cloud.example.com/remote.php/dav/files/u/gpen")
-                .trim_start_matches('/')
+                .trim_matches('/')
                 .to_string();
             match req.method.as_str() {
                 "PUT" => {
@@ -1441,4 +1831,125 @@ mod tests {
         assert_eq!(rep.pushed, 1);
         assert!(remote.read("settings/providers.json").is_none());
         let _ = std::fs::remove_dir_all(&root);
-    }}
+    }
+
+    #[test]
+    fn webdav_root_url_strip_base_collection_tag_and_connection_test() {
+        // Simulates a root LAN NAS URL (`dav://192.168.1.203:30035`) returning
+        // path-only hrefs where directories use `<D:collection/>` without
+        // trailing slashes AND contains an unrelated `/Movies` folder.
+        struct RootNasDav {
+            status: u16,
+            files: Mutex<HashMap<String, Vec<u8>>>,
+        }
+        impl Transport for RootNasDav {
+            fn send(&self, req: &HttpRequest) -> Result<HttpResponse, String> {
+                if self.status != 207 {
+                    return Ok(HttpResponse {
+                        status: self.status,
+                        body: Vec::new(),
+                    });
+                }
+                let rel = req
+                    .url
+                    .trim_start_matches("http://192.168.1.203:30035")
+                    .trim_matches('/')
+                    .to_string();
+                match req.method.as_str() {
+                    "PUT" => {
+                        self.files
+                            .lock()
+                            .unwrap()
+                            .insert(rel, req.body.clone());
+                        Ok(HttpResponse { status: 201, body: Vec::new() })
+                    }
+                    "GET" => match self.files.lock().unwrap().get(&rel) {
+                        Some(b) => Ok(HttpResponse { status: 200, body: b.clone() }),
+                        None => Ok(HttpResponse { status: 404, body: Vec::new() }),
+                    },
+                    "MKCOL" => Ok(HttpResponse { status: 201, body: Vec::new() }),
+                    "PROPFIND" => {
+                        let depth = req
+                            .headers
+                            .iter()
+                            .find(|(k, _)| k.eq_ignore_ascii_case("depth"))
+                            .map(|(_, v)| v.as_str())
+                            .unwrap_or("1");
+                        if depth == "0" {
+                            return Ok(HttpResponse {
+                                status: 207,
+                                body: b"<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response></D:multistatus>".to_vec(),
+                            });
+                        }
+                        if rel.is_empty() {
+                            // Root contains GutterPen's `books` (no trailing slash,
+                            // marked via `<D:collection/>`) AND unrelated `Movies`.
+                            let xml = "<D:multistatus xmlns:D=\"DAV:\">\
+                                <D:response><D:href>/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>\
+                                <D:response><D:href>/books</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>\
+                                <D:response><D:href>/Movies</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>\
+                                </D:multistatus>";
+                            return Ok(HttpResponse { status: 207, body: xml.into() });
+                        }
+                        if rel == "books" {
+                            let xml = "<D:multistatus xmlns:D=\"DAV:\">\
+                                <D:response><D:href>/books</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>\
+                                <D:response><D:href>/books/b1.json</D:href><D:propstat><D:prop><D:resourcetype/></D:prop></D:propstat></D:response>\
+                                </D:multistatus>";
+                            return Ok(HttpResponse { status: 207, body: xml.into() });
+                        }
+                        if rel == "Movies" {
+                            panic!("sync must never crawl unrelated NAS root folder /Movies");
+                        }
+                        Ok(HttpResponse { status: 404, body: Vec::new() })
+                    }
+                    _ => Ok(HttpResponse { status: 501, body: Vec::new() }),
+                }
+            }
+        }
+
+        // Auth failure fails fast on test_connection and sync_two_way without hanging.
+        let mut bad = WebDavStore::new(
+            "dav://192.168.1.203:30035".into(),
+            "u".into(),
+            "wrong".into(),
+            Box::new(RootNasDav {
+                status: 401,
+                files: Mutex::default(),
+            }),
+        );
+        let err = bad.test_connection().unwrap_err();
+        assert!(err.contains("401"), "expected 401 message: {err}");
+        assert!(!bad.take_trace().is_empty(), "trace must record failed probe");
+
+        // Good root NAS URL: test_connection passes, list_for_sync finds /books/b1.json
+        // without crawling /Movies, and single-file export push uploads only that file.
+        let mut files = HashMap::new();
+        files.insert("books/b1.json".into(), b"remote-book".to_vec());
+        let mut good = WebDavStore::new(
+            "dav://192.168.1.203:30035".into(),
+            "u".into(),
+            "ok".into(),
+            Box::new(RootNasDav {
+                status: 207,
+                files: Mutex::new(files),
+            }),
+        );
+        assert!(good.test_connection().is_ok());
+        let root = temp_root("root-nas");
+        let mut local = LocalFsStore::new(&root);
+        local.write("exports/b1-p1.png", b"png-bytes").unwrap();
+        let exp_rep = sync_two_way(&mut local, &mut good, "exports/b1-p1.png");
+        assert_eq!(exp_rep.pushed, 1);
+        assert!(exp_rep.errors.is_empty(), "{:?}", exp_rep.errors);
+        assert!(!exp_rep.trace.is_empty());
+
+        let full_rep = sync_two_way(&mut local, &mut good, "");
+        assert_eq!(full_rep.pulled, 1, "books/b1.json pulled from root URL");
+        assert_eq!(
+            local.read("books/b1.json").as_deref(),
+            Some(&b"remote-book"[..])
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

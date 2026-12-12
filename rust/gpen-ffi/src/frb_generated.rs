@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -354626181;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1479773785;
 
 // Section: executor
 
@@ -2029,6 +2029,39 @@ fn wire__crate__providers__providers_sync_impl(
         },
     )
 }
+fn wire__crate__providers__providers_test_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "providers_test",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_config_json = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok = Ok::<_, ()>(crate::providers::providers_test(api_config_json))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__stroke__purge_sessions_for_surface_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -3731,6 +3764,20 @@ impl SseDecode for crate::providers::ProviderInfoDto {
     }
 }
 
+impl SseDecode for crate::providers::ProviderTestDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_ok = <bool>::sse_decode(deserializer);
+        let mut var_message = <String>::sse_decode(deserializer);
+        let mut var_trace = <Vec<String>>::sse_decode(deserializer);
+        return crate::providers::ProviderTestDto {
+            ok: var_ok,
+            message: var_message,
+            trace: var_trace,
+        };
+    }
+}
+
 impl SseDecode for crate::cells::PtDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -3849,11 +3896,13 @@ impl SseDecode for crate::providers::SyncReportDto {
         let mut var_pulled = <usize>::sse_decode(deserializer);
         let mut var_conflicts = <Vec<String>>::sse_decode(deserializer);
         let mut var_errors = <Vec<String>>::sse_decode(deserializer);
+        let mut var_trace = <Vec<String>>::sse_decode(deserializer);
         return crate::providers::SyncReportDto {
             pushed: var_pushed,
             pulled: var_pulled,
             conflicts: var_conflicts,
             errors: var_errors,
+            trace: var_trace,
         };
     }
 }
@@ -4011,39 +4060,40 @@ fn pde_ffi_dispatcher_primary_impl(
         53 => wire__crate__providers__providers_list_impl(port, ptr, rust_vec_len, data_len),
         54 => wire__crate__providers__providers_set_active_impl(port, ptr, rust_vec_len, data_len),
         55 => wire__crate__providers__providers_sync_impl(port, ptr, rust_vec_len, data_len),
-        56 => {
+        56 => wire__crate__providers__providers_test_impl(port, ptr, rust_vec_len, data_len),
+        57 => {
             wire__crate__stroke__purge_sessions_for_surface_impl(port, ptr, rust_vec_len, data_len)
         }
-        57 => wire__crate__selection__sel_erase_impl(port, ptr, rust_vec_len, data_len),
-        58 => wire__crate__selection__sel_extract_impl(port, ptr, rust_vec_len, data_len),
-        59 => wire__crate__selection__sel_flip_impl(port, ptr, rust_vec_len, data_len),
-        60 => wire__crate__selection__sel_flood_impl(port, ptr, rust_vec_len, data_len),
-        61 => wire__crate__selection__sel_grow_impl(port, ptr, rust_vec_len, data_len),
-        62 => wire__crate__selection__sel_invert_impl(port, ptr, rust_vec_len, data_len),
-        63 => wire__crate__selection__sel_paste_impl(port, ptr, rust_vec_len, data_len),
-        64 => wire__crate__selection__sel_recolor_impl(port, ptr, rust_vec_len, data_len),
-        65 => wire__crate__selection__sel_rotate_impl(port, ptr, rust_vec_len, data_len),
-        66 => wire__crate__selection__sel_shape_impl(port, ptr, rust_vec_len, data_len),
-        67 => wire__crate__selection__sel_shrink_impl(port, ptr, rust_vec_len, data_len),
-        68 => wire__crate__selection__sel_stretch_impl(port, ptr, rust_vec_len, data_len),
-        69 => {
+        58 => wire__crate__selection__sel_erase_impl(port, ptr, rust_vec_len, data_len),
+        59 => wire__crate__selection__sel_extract_impl(port, ptr, rust_vec_len, data_len),
+        60 => wire__crate__selection__sel_flip_impl(port, ptr, rust_vec_len, data_len),
+        61 => wire__crate__selection__sel_flood_impl(port, ptr, rust_vec_len, data_len),
+        62 => wire__crate__selection__sel_grow_impl(port, ptr, rust_vec_len, data_len),
+        63 => wire__crate__selection__sel_invert_impl(port, ptr, rust_vec_len, data_len),
+        64 => wire__crate__selection__sel_paste_impl(port, ptr, rust_vec_len, data_len),
+        65 => wire__crate__selection__sel_recolor_impl(port, ptr, rust_vec_len, data_len),
+        66 => wire__crate__selection__sel_rotate_impl(port, ptr, rust_vec_len, data_len),
+        67 => wire__crate__selection__sel_shape_impl(port, ptr, rust_vec_len, data_len),
+        68 => wire__crate__selection__sel_shrink_impl(port, ptr, rust_vec_len, data_len),
+        69 => wire__crate__selection__sel_stretch_impl(port, ptr, rust_vec_len, data_len),
+        70 => {
             wire__crate__stroke__session_count_for_surface_impl(port, ptr, rust_vec_len, data_len)
         }
-        70 => wire__crate__smooth_points_impl(port, ptr, rust_vec_len, data_len),
-        71 => wire__crate__stroke__stroke_close_impl(port, ptr, rust_vec_len, data_len),
-        72 => wire__crate__stroke__stroke_open_impl(port, ptr, rust_vec_len, data_len),
-        73 => wire__crate__stroke__stroke_push_impl(port, ptr, rust_vec_len, data_len),
-        74 => wire__crate__stroke__stroke_set_stamp_mask_impl(port, ptr, rust_vec_len, data_len),
-        75 => wire__crate__stroke__stroke_tile_impl(port, ptr, rust_vec_len, data_len),
-        76 => wire__crate__stroke__stroke_tile_png_impl(port, ptr, rust_vec_len, data_len),
-        77 => wire__crate__surface__surface_close_impl(port, ptr, rust_vec_len, data_len),
-        78 => wire__crate__stroke__surface_flood_fill_impl(port, ptr, rust_vec_len, data_len),
-        79 => wire__crate__stroke__surface_history_impl(port, ptr, rust_vec_len, data_len),
-        80 => wire__crate__surface__surface_open_impl(port, ptr, rust_vec_len, data_len),
-        81 => wire__crate__stroke__surface_redo_impl(port, ptr, rust_vec_len, data_len),
-        82 => wire__crate__surface__surface_tiles_impl(port, ptr, rust_vec_len, data_len),
-        83 => wire__crate__stroke__surface_undo_impl(port, ptr, rust_vec_len, data_len),
-        84 => wire__crate__stroke__tools_list_impl(port, ptr, rust_vec_len, data_len),
+        71 => wire__crate__smooth_points_impl(port, ptr, rust_vec_len, data_len),
+        72 => wire__crate__stroke__stroke_close_impl(port, ptr, rust_vec_len, data_len),
+        73 => wire__crate__stroke__stroke_open_impl(port, ptr, rust_vec_len, data_len),
+        74 => wire__crate__stroke__stroke_push_impl(port, ptr, rust_vec_len, data_len),
+        75 => wire__crate__stroke__stroke_set_stamp_mask_impl(port, ptr, rust_vec_len, data_len),
+        76 => wire__crate__stroke__stroke_tile_impl(port, ptr, rust_vec_len, data_len),
+        77 => wire__crate__stroke__stroke_tile_png_impl(port, ptr, rust_vec_len, data_len),
+        78 => wire__crate__surface__surface_close_impl(port, ptr, rust_vec_len, data_len),
+        79 => wire__crate__stroke__surface_flood_fill_impl(port, ptr, rust_vec_len, data_len),
+        80 => wire__crate__stroke__surface_history_impl(port, ptr, rust_vec_len, data_len),
+        81 => wire__crate__surface__surface_open_impl(port, ptr, rust_vec_len, data_len),
+        82 => wire__crate__stroke__surface_redo_impl(port, ptr, rust_vec_len, data_len),
+        83 => wire__crate__surface__surface_tiles_impl(port, ptr, rust_vec_len, data_len),
+        84 => wire__crate__stroke__surface_undo_impl(port, ptr, rust_vec_len, data_len),
+        85 => wire__crate__stroke__tools_list_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -4393,6 +4443,28 @@ impl flutter_rust_bridge::IntoIntoDart<crate::providers::ProviderInfoDto>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::providers::ProviderTestDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.ok.into_into_dart().into_dart(),
+            self.message.into_into_dart().into_dart(),
+            self.trace.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::providers::ProviderTestDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::providers::ProviderTestDto>
+    for crate::providers::ProviderTestDto
+{
+    fn into_into_dart(self) -> crate::providers::ProviderTestDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::cells::PtDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -4521,6 +4593,7 @@ impl flutter_rust_bridge::IntoDart for crate::providers::SyncReportDto {
             self.pulled.into_into_dart().into_dart(),
             self.conflicts.into_into_dart().into_dart(),
             self.errors.into_into_dart().into_dart(),
+            self.trace.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -5140,6 +5213,15 @@ impl SseEncode for crate::providers::ProviderInfoDto {
     }
 }
 
+impl SseEncode for crate::providers::ProviderTestDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.ok, serializer);
+        <String>::sse_encode(self.message, serializer);
+        <Vec<String>>::sse_encode(self.trace, serializer);
+    }
+}
+
 impl SseEncode for crate::cells::PtDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -5228,6 +5310,7 @@ impl SseEncode for crate::providers::SyncReportDto {
         <usize>::sse_encode(self.pulled, serializer);
         <Vec<String>>::sse_encode(self.conflicts, serializer);
         <Vec<String>>::sse_encode(self.errors, serializer);
+        <Vec<String>>::sse_encode(self.trace, serializer);
     }
 }
 

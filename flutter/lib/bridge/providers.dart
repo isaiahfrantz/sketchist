@@ -8,7 +8,7 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `kind_key`, `kind_of`, `load_configs`, `migrate_legacy_providers_file`, `platform_available`, `providers_config_path`, `read_providers_file`, `resolve_endpoint_key`, `save_configs`, `slug_for_endpoint`, `write_providers_file`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `eq`, `eq`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`
 
 /// Local + every configured named remote endpoint + unconfigured placeholders
 /// for remote kinds that have no configured endpoint yet.
@@ -22,6 +22,12 @@ Future<void> providersConfigure({required String configJson}) => RustLib
     .instance
     .api
     .crateProvidersProvidersConfigure(configJson: configJson);
+
+/// Probe an endpoint's reachability and credentials without saving it.
+/// Preserves stored secrets when editing an existing endpoint and leaving
+/// password/token blank.
+Future<ProviderTestDto> providersTest({required String configJson}) =>
+    RustLib.instance.api.crateProvidersProvidersTest(configJson: configJson);
 
 /// Remove a configured remote endpoint by its unique `id`.
 Future<void> providersDelete({required String id}) =>
@@ -101,23 +107,54 @@ class ProviderInfoDto {
           folder == other.folder;
 }
 
+/// Result of testing a storage endpoint's reachability and credentials.
+class ProviderTestDto {
+  final bool ok;
+  final String message;
+  final List<String> trace;
+
+  const ProviderTestDto({
+    required this.ok,
+    required this.message,
+    required this.trace,
+  });
+
+  @override
+  int get hashCode => ok.hashCode ^ message.hashCode ^ trace.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ProviderTestDto &&
+          runtimeType == other.runtimeType &&
+          ok == other.ok &&
+          message == other.message &&
+          trace == other.trace;
+}
+
 /// Sync outcome for the UI.
 class SyncReportDto {
   final BigInt pushed;
   final BigInt pulled;
   final List<String> conflicts;
   final List<String> errors;
+  final List<String> trace;
 
   const SyncReportDto({
     required this.pushed,
     required this.pulled,
     required this.conflicts,
     required this.errors,
+    required this.trace,
   });
 
   @override
   int get hashCode =>
-      pushed.hashCode ^ pulled.hashCode ^ conflicts.hashCode ^ errors.hashCode;
+      pushed.hashCode ^
+      pulled.hashCode ^
+      conflicts.hashCode ^
+      errors.hashCode ^
+      trace.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -127,5 +164,6 @@ class SyncReportDto {
           pushed == other.pushed &&
           pulled == other.pulled &&
           conflicts == other.conflicts &&
-          errors == other.errors;
+          errors == other.errors &&
+          trace == other.trace;
 }

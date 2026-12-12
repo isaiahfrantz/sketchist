@@ -5297,6 +5297,85 @@ class StorageDialog extends StatefulWidget {
   State<StorageDialog> createState() => _StorageDialogState();
 }
 
+/// Indeterminate progress bar + status label shown during network/IO work
+/// (testing an endpoint, syncing, importing, or exporting).
+class _ActivityIndicator extends StatelessWidget {
+  const _ActivityIndicator({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      key: const Key('remote-activity-indicator'),
+      padding: const EdgeInsets.only(top: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const LinearProgressIndicator(),
+          const SizedBox(height: 6),
+          Text(
+            label,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Compact collapsible HTTP trace viewer for WebDAV / Drive troubleshooting
+/// (credentials are never logged by Rust).
+class _TraceBox extends StatelessWidget {
+  const _TraceBox({required this.lines, this.initiallyExpanded = false});
+
+  final List<String> lines;
+  final bool initiallyExpanded;
+
+  @override
+  Widget build(BuildContext context) {
+    if (lines.isEmpty) return const SizedBox.shrink();
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Theme(
+        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+        child: ExpansionTile(
+          key: const Key('remote-trace-box'),
+          tilePadding: EdgeInsets.zero,
+          childrenPadding: const EdgeInsets.only(bottom: 4),
+          dense: true,
+          initiallyExpanded: initiallyExpanded,
+          title: Text(
+            'Activity trace (${lines.length})',
+            style: Theme.of(context).textTheme.labelMedium,
+          ),
+          children: [
+            Container(
+              width: double.infinity,
+              constraints: const BoxConstraints(maxHeight: 140),
+              padding: const EdgeInsets.all(6),
+              decoration: BoxDecoration(
+                color: cs.surfaceContainerHighest.withValues(alpha: 0.6),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: SingleChildScrollView(
+                child: SelectableText(
+                  lines.join('\n'),
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        fontFamily: 'monospace',
+                        fontSize: 11,
+                      ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _StorageDialogState extends State<StorageDialog> {
   List<ProviderRow> _rows = const [];
   String _active = 'local';
@@ -5309,7 +5388,10 @@ class _StorageDialogState extends State<StorageDialog> {
   final TextEditingController _token = TextEditingController();
   final TextEditingController _folder = TextEditingController();
   String _report = '';
+  List<String> _trace = const [];
+  bool _hasError = false;
   bool _busy = false;
+  String _busyLabel = '';
 
   @override
   void initState() {
@@ -5474,8 +5556,44 @@ class _StorageDialogState extends State<StorageDialog> {
         }
       }
     }
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _busyLabel = _kind == 'local'
+          ? 'Activating local folder…'
+          : 'Testing connection to ${_kindLabel(_kind)}…';
+      _report = '';
+      _trace = const [];
+      _hasError = false;
+    });
     try {
+      String? testMsg;
+      if (_kind != 'local') {
+        final test = await widget.providers.testConnection(
+          _kind,
+          id: _editingId ?? '',
+          name: trimmedName,
+          url: _url.text,
+          user: _user.text,
+          pass: _pass.text,
+          token: _token.text,
+          folder: _folder.text,
+        );
+        if (!mounted) return;
+        if (!test.ok) {
+          setState(() {
+            _report = 'Connection test failed: ${test.message}';
+            _trace = test.trace;
+            _hasError = true;
+            _busy = false;
+          });
+          return;
+        }
+        testMsg = test.message;
+        setState(() {
+          _busyLabel = 'Saving endpoint…';
+          _trace = test.trace;
+        });
+      }
       await widget.providers.configure(
         _kind,
         id: _editingId ?? '',
@@ -5488,42 +5606,112 @@ class _StorageDialogState extends State<StorageDialog> {
       );
       if (!mounted) return;
       final label = trimmedName.isEmpty ? _kind : trimmedName;
-      setState(() => _report = 'Saved and activated: $label');
+      setState(() {
+        _report = testMsg != null && testMsg.isNotEmpty
+            ? 'Saved and activated: $label ($testMsg)'
+            : 'Saved and activated: $label';
+        _hasError = false;
+      });
     } catch (e) {
       if (!mounted) return;
-      setState(() => _report = 'Save failed: $e');
+      setState(() {
+        _report = 'Save failed: $e';
+        _hasError = true;
+      });
     }
     if (mounted) setState(() => _busy = false);
     await _load();
   }
 
-  Future<void> _sync({String? endpointId}) async {
-    setState(() => _busy = true);
+  Future<void> _test() async {
+    setState(() {
+      _busy = true;
+      _busyLabel = 'Testing connection to ${_kindLabel(_kind)}…';
+      _report = '';
+      _trace = const [];
+      _hasError = false;
+    });
     try {
-      final target = endpointId ?? _editingId;
+      final res = await widget.providers.testConnection(
+        _kind,
+        id: _editingId ?? '',
+        name: _name.text.trim(),
+        url: _url.text,
+        user: _user.text,
+        pass: _pass.text,
+        token: _token.text,
+        folder: _folder.text,
+      );
+      if (!mounted) return;
+      setState(() {
+        _report = res.ok
+            ? 'Connection OK: ${res.message}'
+            : 'Connection test failed: ${res.message}';
+        _trace = res.trace;
+        _hasError = !res.ok;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _report = 'Connection test failed: $e';
+        _hasError = true;
+      });
+    }
+    if (mounted) setState(() => _busy = false);
+  }
+
+  Future<void> _sync({String? endpointId}) async {
+    final target = endpointId ?? _editingId;
+    final row = _rows.where((r) => r.id == target).firstOrNull;
+    final label = row?.label ?? _kindLabel(_kind);
+    setState(() {
+      _busy = true;
+      _busyLabel = 'Syncing with $label…';
+      _report = '';
+      _trace = const [];
+      _hasError = false;
+    });
+    try {
       final r = await widget.providers.sync(
         kind: (target != null && target != 'local') ? target : null,
       );
       if (!mounted) return;
-      setState(() => _report = 'Synced: pushed ${r.pushed}, pulled ${r.pulled}'
-          '${r.conflicts.isEmpty ? '' : ', conflicts ${r.conflicts.join(", ")}'}'
-          '${r.errors.isEmpty ? '' : ', errors ${r.errors.join(", ")}'}');
+      setState(() {
+        _report = 'Synced: pushed ${r.pushed}, pulled ${r.pulled}'
+            '${r.conflicts.isEmpty ? '' : ', conflicts ${r.conflicts.join(", ")}'}'
+            '${r.errors.isEmpty ? '' : ', errors ${r.errors.join(", ")}'}';
+        _trace = r.trace;
+        _hasError = r.errors.isNotEmpty;
+      });
     } catch (e) {
       if (!mounted) return;
-      setState(() => _report = 'Sync failed: $e');
+      setState(() {
+        _report = 'Sync failed: $e';
+        _hasError = true;
+      });
     }
     if (mounted) setState(() => _busy = false);
   }
 
   Future<void> _deleteEndpoint(String id) async {
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _busyLabel = 'Deleting endpoint…';
+    });
     try {
       await widget.providers.deleteEndpoint(id);
       if (!mounted) return;
-      setState(() => _report = 'Deleted endpoint');
+      setState(() {
+        _report = 'Deleted endpoint';
+        _trace = const [];
+        _hasError = false;
+      });
     } catch (e) {
       if (!mounted) return;
-      setState(() => _report = 'Delete failed: $e');
+      setState(() {
+        _report = 'Delete failed: $e';
+        _hasError = true;
+      });
     }
     if (mounted) setState(() => _busy = false);
     await _load();
@@ -5752,11 +5940,19 @@ class _StorageDialogState extends State<StorageDialog> {
                   padding: EdgeInsets.only(top: 8),
                   child: Text('Books live in the local library folder.'),
                 ),
+              if (_busy) _ActivityIndicator(label: _busyLabel),
               if (_report.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
-                  child: Text(_report),
+                  child: Text(
+                    _report,
+                    style: _hasError
+                        ? TextStyle(color: theme.colorScheme.error)
+                        : null,
+                  ),
                 ),
+              if (_trace.isNotEmpty)
+                _TraceBox(lines: _trace, initiallyExpanded: _hasError),
             ],
           ),
         ),
@@ -5766,6 +5962,12 @@ class _StorageDialogState extends State<StorageDialog> {
           onPressed: _busy ? null : () => Navigator.of(context).pop(),
           child: const Text('Close'),
         ),
+        if (_kind != 'local')
+          OutlinedButton(
+            key: const Key('storage-test-btn'),
+            onPressed: _busy ? null : _test,
+            child: const Text('Test'),
+          ),
         OutlinedButton(
           onPressed: _busy ? null : () => _sync(),
           child: const Text('Sync now'),
@@ -5793,7 +5995,10 @@ class _ImportDialogState extends State<_ImportDialog> {
   List<ProviderRow> _endpoints = const [];
   String? _selectedId;
   String _report = '';
+  List<String> _trace = const [];
+  bool _hasError = false;
   bool _busy = false;
+  String _busyLabel = '';
 
   @override
   void initState() {
@@ -5826,19 +6031,32 @@ class _ImportDialogState extends State<_ImportDialog> {
   Future<void> _runImport() async {
     final id = _selectedId;
     if (id == null) return;
-    setState(() => _busy = true);
+    final row = _endpoints.where((e) => e.id == id).firstOrNull;
+    final label = row?.label ?? id;
+    setState(() {
+      _busy = true;
+      _busyLabel = 'Importing from $label…';
+      _report = '';
+      _trace = const [];
+      _hasError = false;
+    });
     try {
       final r = await widget.providers.sync(kind: id);
       if (!mounted) return;
-      final row = _endpoints.where((e) => e.id == id).firstOrNull;
-      final label = row?.label ?? id;
-      setState(() => _report = r.errors.isEmpty
-          ? 'Imported from $label: pulled ${r.pulled}, pushed ${r.pushed}'
-              '${r.conflicts.isEmpty ? '' : ', conflicts ${r.conflicts.join(", ")}'}'
-          : 'Import errors: ${r.errors.join(", ")}');
+      setState(() {
+        _report = r.errors.isEmpty
+            ? 'Imported from $label: pulled ${r.pulled}, pushed ${r.pushed}'
+                '${r.conflicts.isEmpty ? '' : ', conflicts ${r.conflicts.join(", ")}'}'
+            : 'Import errors: ${r.errors.join(", ")}';
+        _trace = r.trace;
+        _hasError = r.errors.isNotEmpty;
+      });
     } catch (e) {
       if (!mounted) return;
-      setState(() => _report = 'Import failed: $e');
+      setState(() {
+        _report = 'Import failed: $e';
+        _hasError = true;
+      });
     }
     if (mounted) setState(() => _busy = false);
   }
@@ -5908,11 +6126,19 @@ class _ImportDialogState extends State<_ImportDialog> {
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ),
+            if (_busy) _ActivityIndicator(label: _busyLabel),
             if (_report.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
-                child: Text(_report),
+                child: Text(
+                  _report,
+                  style: _hasError
+                      ? TextStyle(color: Theme.of(context).colorScheme.error)
+                      : null,
+                ),
               ),
+            if (_trace.isNotEmpty)
+              _TraceBox(lines: _trace, initiallyExpanded: _hasError),
           ],
         ),
       ),
@@ -5963,8 +6189,11 @@ class _ExportDialogState extends State<_ExportDialog> {
   String _dest = 'local';
   List<ProviderRow> _rows = const [];
   String _report = '';
+  List<String> _trace = const [];
+  bool _hasError = false;
   Uri? _exportedUri;
   bool _busy = false;
+  String _busyLabel = '';
 
   @override
   void initState() {
@@ -5977,14 +6206,24 @@ class _ExportDialogState extends State<_ExportDialog> {
   String get _ext => _format;
 
   Future<void> _save() async {
+    final destRow = _rows.where((e) => e.id == _dest).firstOrNull;
+    final destLabel = (destRow != null && destRow.name.isNotEmpty)
+        ? destRow.label
+        : _dest;
     setState(() {
       _busy = true;
+      _busyLabel = _dest == 'local'
+          ? 'Saving export…'
+          : 'Exporting & uploading to $destLabel…';
       _exportedUri = null;
+      _report = '';
+      _trace = const [];
+      _hasError = false;
     });
     try {
       // UX-R3-02/BUG-R3-05: exports land in the user's library (exports/),
       // reachable from a file manager on every platform; remote destinations
-      // additionally sync that provider and surface its errors.
+      // upload just the exported file via bookPrefix: rel so exports stay fast.
       final rel = 'exports/${widget.book.id}-${widget.pageId}.$_ext';
       await widget.exportBackend.save(
           widget.book.id, widget.pageId, _format, _quality.round(), rel,
@@ -6002,12 +6241,8 @@ class _ExportDialogState extends State<_ExportDialog> {
           _report = 'Saved to library: $rel';
         });
       } else {
-        final r = await widget.providers.sync(kind: _dest);
+        final r = await widget.providers.sync(bookPrefix: rel, kind: _dest);
         if (!mounted) return;
-        final destRow = _rows.where((e) => e.id == _dest).firstOrNull;
-        final destLabel = (destRow != null && destRow.name.isNotEmpty)
-            ? destRow.label
-            : _dest;
         final uri = r.errors.isEmpty
             ? (exportDestinationUri(
                     dest: _dest, libraryRoot: root, rows: _rows) ??
@@ -6019,11 +6254,16 @@ class _ExportDialogState extends State<_ExportDialog> {
           _report = r.errors.isEmpty
               ? 'Synced $destLabel: pushed ${r.pushed}, pulled ${r.pulled}'
               : 'Sync errors: ${r.errors.join(", ")}';
+          _trace = r.trace;
+          _hasError = r.errors.isNotEmpty;
         });
       }
     } catch (e) {
       if (!mounted) return;
-      setState(() => _report = 'Export failed: $e');
+      setState(() {
+        _report = 'Export failed: $e';
+        _hasError = true;
+      });
     }
     if (mounted) setState(() => _busy = false);
   }
@@ -6041,7 +6281,12 @@ class _ExportDialogState extends State<_ExportDialog> {
       setState(() => _report = kEmailUnsupportedMessage);
       return;
     }
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _busyLabel = 'Preparing export for share…';
+      _report = '';
+      _hasError = false;
+    });
     try {
       final f = await widget.exportBackend.export(
           widget.book.id, widget.pageId, _format, _quality.round(),
@@ -6155,11 +6400,19 @@ class _ExportDialogState extends State<_ExportDialog> {
                 ),
               ],
             ),
+            if (_busy) _ActivityIndicator(label: _busyLabel),
             if (_report.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
-                child: Text(_report),
+                child: Text(
+                  _report,
+                  style: _hasError
+                      ? TextStyle(color: Theme.of(context).colorScheme.error)
+                      : null,
+                ),
               ),
+            if (_trace.isNotEmpty)
+              _TraceBox(lines: _trace, initiallyExpanded: _hasError),
             ],
           ),
         ),
