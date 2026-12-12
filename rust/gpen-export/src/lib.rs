@@ -403,7 +403,17 @@ fn blend_px(dst: &mut [u8], src: &[u8]) {
     dst[3] = ((a + da * (1.0 - a)) * 255.0).round().min(255.0) as u8;
 }
 
-/// Stamp a 2px-wide closed or open polyline (flat [x,y,...], page space).
+/// One styled cell border entry for the export compositor.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportBorder {
+    pub polylines: Vec<Vec<f64>>,
+    pub rgb: [u8; 3],
+    pub width: f64,
+}
+
+/// Stamp a closed or open polyline (flat [x,y,...], page space) offset by
+/// `(off_x, off_y)` (for print bleed margin).
+#[allow(clippy::too_many_arguments)]
 fn stamp_polyline(
     out: &mut [u8],
     ow: u32,
@@ -412,12 +422,14 @@ fn stamp_polyline(
     rgb: [u8; 3],
     closed: bool,
     half: i64,
+    off_x: f64,
+    off_y: f64,
 ) {
     let verts: Vec<(f64, f64)> = pts
         .as_chunks::<2>()
         .0
         .iter()
-        .map(|p| (p[0], p[1]))
+        .map(|p| (p[0] + off_x, p[1] + off_y))
         .collect();
     if verts.len() < 2 {
         return;
@@ -453,18 +465,13 @@ fn stamp_polyline(
     }
 }
 
-/// Print-ready composite: optional bleed margin + paper background + page
-/// raster + cell-border polylines (flat [x,y,...] per closed stroke).
-/// Returns straight-alpha RGBA of `(w + 2b) x (h + 2b)`, `b = BLEED_PX` when
-/// `bleed`. This is the export compositor v1 (cell-canvas rasters come later).
-#[allow(clippy::too_many_arguments)]
-pub fn compose_composite(
+/// Print-ready composite with per-cell border colors & widths: optional bleed
+/// margin + paper background + page raster + styled cell borders.
+pub fn compose_composite_styled(
     page: &[u8],
     w: u32,
     h: u32,
-    polylines: &[Vec<f64>],
-    border_rgb: [u8; 3],
-    border_w: f64,
+    borders: &[ExportBorder],
     paper: bool,
     bleed: bool,
 ) -> Vec<u8> {
@@ -487,11 +494,44 @@ pub fn compose_composite(
             blend_px(&mut out[d..d + 4], &page[s..s + 4]);
         }
     }
-    for pl in polylines {
-        let half = ((border_w / 2.0).ceil().max(1.0)) as i64;
-        stamp_polyline(&mut out, ow, oh, pl, border_rgb, true, half);
+    let off = b as f64;
+    for cell in borders {
+        if cell.width <= 0.0 {
+            continue;
+        }
+        let half = ((cell.width / 2.0).ceil().max(1.0)) as i64;
+        for pl in &cell.polylines {
+            stamp_polyline(&mut out, ow, oh, pl, cell.rgb, true, half, off, off);
+        }
     }
     out
+}
+
+/// Print-ready composite: optional bleed margin + paper background + page
+/// raster + cell-border polylines (flat [x,y,...] per closed stroke).
+/// Returns straight-alpha RGBA of `(w + 2b) x (h + 2b)`, `b = BLEED_PX` when
+/// `bleed`. This is the export compositor v1 (cell-canvas rasters come later).
+#[allow(clippy::too_many_arguments)]
+pub fn compose_composite(
+    page: &[u8],
+    w: u32,
+    h: u32,
+    polylines: &[Vec<f64>],
+    border_rgb: [u8; 3],
+    border_w: f64,
+    paper: bool,
+    bleed: bool,
+) -> Vec<u8> {
+    let borders = if polylines.is_empty() {
+        Vec::new()
+    } else {
+        vec![ExportBorder {
+            polylines: polylines.to_vec(),
+            rgb: border_rgb,
+            width: border_w,
+        }]
+    };
+    compose_composite_styled(page, w, h, &borders, paper, bleed)
 }
 
 #[cfg(test)]

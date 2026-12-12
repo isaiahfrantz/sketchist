@@ -9,7 +9,9 @@ use flutter_rust_bridge::frb;
 use gpen_core::cells::linestyles::border_polylines;
 use gpen_core::cells::types::default_border;
 use gpen_core::raster::{PageSize, TileGrid};
-use gpen_export::{compose_composite, compose_page, encode_pdf, encode_png, encode_svg};
+use gpen_export::{
+    compose_composite_styled, compose_page, encode_pdf, encode_png, encode_svg, ExportBorder,
+};
 use gpen_storage::{page_doc_id, persistence::PagePersistence, PageStore};
 
 use crate::library::with_local_store;
@@ -38,40 +40,86 @@ fn ext_of(format: &str) -> Result<&'static str, String> {
     }
 }
 
-/// Cell border polylines (flat [x,y,...] per closed stroke) for a page's
-/// cells, using the editor's default border/seed; the second element is the
-/// page setup's border thickness (slice J).
-fn cell_polylines(
+/// Per-cell styled border polylines (respecting each cell's custom borderColor,
+/// borderWidth, and onTop/gutterEnabled stacking order; falling back to page
+/// setup defaults when unset).
+fn styled_cell_borders(
     store: &mut dyn PageStore,
     book_id: &str,
     page_id: &str,
-) -> (Vec<Vec<f64>>, f64, [u8; 3]) {
+) -> Vec<ExportBorder> {
     let mut out = Vec::new();
     let Some(file) = gpen_storage::LibraryStore::new(store).load_book(book_id) else {
-        return (out, 2.0, [0x10, 0x10, 0x14]);
+        return out;
     };
     let Some(page) = file.pages.get(page_id) else {
-        return (out, 2.0, [0x10, 0x10, 0x14]);
+        return out;
     };
-    let border_w = page.setup.border_width;
-    let border_rgb = crate::cells::hex_to_rgb(&page.setup.border_color);
-    let mut border = default_border();
-    border.width = border_w;
-    for cell in &page.cells {
+    let page_w = page.setup.border_width;
+    let page_rgb = crate::cells::hex_to_rgb(&page.setup.border_color);
+
+    // Sort by stacking layer: onBottom (0) < normal (1) < onTop (2).
+    let mut indexed: Vec<(u8, usize, &serde_json::Value)> = page
+        .cells
+        .iter()
+        .enumerate()
+        .map(|(idx, cell)| {
+            let gutter_on = cell
+                .get("gutterEnabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let on_top = cell.get("onTop").and_then(|v| v.as_bool()).unwrap_or(true);
+            let layer = if gutter_on {
+                1
+            } else if on_top {
+                2
+            } else {
+                0
+            };
+            (layer, idx, cell)
+        })
+        .collect();
+    indexed.sort_by_key(|&(layer, idx, _)| (layer, idx));
+
+    for (_, _, cell) in indexed {
         let Some(shape) = cell.get("shape") else { continue };
         let Some(shape_t) = crate::cells::parse_cell_shape(shape) else {
             continue;
         };
+        let eff_w = cell
+            .get("borderWidth")
+            .and_then(|v| v.as_f64())
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(0.0, 24.0))
+            .unwrap_or(page_w);
+        if eff_w <= 0.0 {
+            continue;
+        }
+        let eff_rgb = cell
+            .get("borderColor")
+            .and_then(|v| v.as_str())
+            .map(crate::cells::hex_to_rgb)
+            .unwrap_or(page_rgb);
+        let mut border = default_border();
+        border.width = eff_w;
+        let mut polylines = Vec::new();
         for pl in border_polylines(&shape_t, &border, 7) {
             let mut flat = Vec::with_capacity(pl.len() * 2);
             for p in pl {
                 flat.push(p.x);
                 flat.push(p.y);
             }
-            out.push(flat);
+            polylines.push(flat);
+        }
+        if !polylines.is_empty() {
+            out.push(ExportBorder {
+                polylines,
+                rgb: eff_rgb,
+                width: eff_w,
+            });
         }
     }
-    (out, border_w, border_rgb)
+    out
 }
 
 /// Encode `book/page` into (bytes, mime) for `format` / `quality`.
@@ -93,19 +141,17 @@ fn encode_page(
         let mut grid = TileGrid::new(page, EXPORT_TILE);
         PagePersistence::load(&mut grid, store, &doc_id);
         let rgba = compose_page(&grid, &page);
-        // Export compositor v1: paper background, print bleed margin and cell
-        // borders (gutter/trim conventions from the layout research).
-        let (borders, border_w, border_rgb) = cell_polylines(store, book_id, page_id);
+        // Export compositor: paper background, print bleed margin, page raster,
+        // and per-cell styled borders (color + width + stacking).
+        let borders = styled_cell_borders(store, book_id, page_id);
         let (final_rgba, ow, oh) = if paper || bleed || !borders.is_empty() {
             let b = if bleed { gpen_export::BLEED_PX } else { 0 };
             (
-                compose_composite(
+                compose_composite_styled(
                     &rgba,
                     page.width,
                     page.height,
                     &borders,
-                    border_rgb,
-                    border_w,
                     paper,
                     bleed,
                 ),
@@ -219,8 +265,21 @@ pub fn export_book_pdf(book_id: String, quality: i32) -> Result<ExportFileDto, S
                     height: EXPORT_PAGE_H,
                 },
             );
+            let borders = styled_cell_borders(store, &book_id, pid);
+            let final_rgba = if !borders.is_empty() {
+                compose_composite_styled(
+                    &rgba,
+                    EXPORT_PAGE_W,
+                    EXPORT_PAGE_H,
+                    &borders,
+                    true,
+                    false,
+                )
+            } else {
+                rgba
+            };
             sections.push(gpen_export::PdfPage {
-                rgba,
+                rgba: final_rgba,
                 w: EXPORT_PAGE_W,
                 h: EXPORT_PAGE_H,
                 scale: (quality.clamp(10, 100) as f32) / 100.0,
@@ -346,6 +405,55 @@ mod tests {
         assert_eq!(dto.mime, "application/pdf");
         assert!(dto.filename.ends_with("-book.pdf"));
         assert!(export_book_pdf("../evil".into(), 92).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn png_and_pdf_preserve_per_cell_border_colors() {
+        let (root, _guard) = setup();
+        let b = library_create_book("ColorExport".into()).unwrap();
+        let p = library_add_page(b.id.clone()).unwrap();
+        let cid = crate::cells::cells_add_shape(
+            b.id.clone(),
+            p.id.clone(),
+            "rect".into(),
+            vec![100.0, 100.0, 300.0, 300.0],
+        )
+        .unwrap();
+        assert!(crate::cells::cells_set_style(
+            b.id.clone(),
+            p.id.clone(),
+            cid,
+            Some(6.0),
+            Some("#388E3C".into()),
+            true,
+            None,
+            true,
+        ));
+        let png = export_page(
+            b.id.clone(),
+            p.id.clone(),
+            "png".into(),
+            100,
+            Some(true),
+            Some(false),
+        )
+        .unwrap();
+        let (rgba, w, _h) = gpen_format::decode_tile_png(&png.bytes, 4096).unwrap();
+        // Top border at (200, 100) must carry green RGB (0x38, 0x8E, 0x3C).
+        let idx = (100 * w as usize + 200) * 4;
+        assert_eq!((rgba[idx], rgba[idx + 1], rgba[idx + 2]), (0x38, 0x8E, 0x3C));
+
+        let pdf = export_page(
+            b.id.clone(),
+            p.id.clone(),
+            "pdf".into(),
+            100,
+            Some(true),
+            Some(false),
+        )
+        .unwrap();
+        assert!(pdf.bytes.starts_with(b"%PDF-1.4"));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

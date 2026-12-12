@@ -2247,6 +2247,77 @@ void main() {
     expect(lib.cellStyleCalls.last.gutterWidth, greaterThan(20.0));
   });
 
+  testWidgets(
+      'page clear dialog asks whether to remove cells, and sidebar hover/click highlights blue and activates edit mode',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final lib = FakeLibraryBackend(isConfigured: true);
+    lib.pagesByBook['b1'] = [const PageRefDto(id: 'p1', docId: 'b1--p1')];
+    lib.cellsByPage['b1/p1'] = [
+      '{"id":"cell-1","shape":{"kind":"rect","points":[120,120,520,520]}}',
+    ];
+    final sel = FakeSelectionBackend();
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          selectionBackend: sel,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Hover over cell-1 in the left sidebar -> overlay gets sidebarHoveredCellId (blue outline).
+    final sidebarCell = find.descendant(
+      of: find.byKey(const Key('page-thumbnail-sidebar')),
+      matching: find.text('cell-1'),
+    );
+    final hover = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await hover.addPointer(location: Offset.zero);
+    addTearDown(hover.removePointer);
+    await hover.moveTo(tester.getCenter(sidebarCell));
+    await tester.pumpAndSettle();
+    final dynamic pHover = tester
+        .widget<CustomPaint>(find.byKey(const Key('cell-overlay-paint')))
+        .painter;
+    expect(pHover.sidebarHoveredCellId, 'cell-1');
+
+    // Clicking cell-1 in the left sidebar activates cellEdit mode (gizmo + inline bar).
+    await tester.tap(sidebarCell);
+    await tester.pumpAndSettle();
+    final dynamic pEdit = tester
+        .widget<CustomPaint>(find.byKey(const Key('cell-overlay-paint')))
+        .painter;
+    expect(pEdit.gizmo, isNotNull,
+        reason: 'clicking a cell in the sidebar must activate edit mode');
+    expect(find.byKey(const Key('selected-cell-bar')), findsOneWidget);
+
+    // Page -> Clear asks whether to also remove cells; checking it deletes cell-1.
+    await tester.tap(find.text('Page'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Clear'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('clear-remove-cells-checkbox')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('clear-remove-cells-checkbox')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Clear'));
+    await tester.pumpAndSettle();
+    expect(sel.eraseCalls, hasLength(1));
+    expect(lib.cellsByPage['b1/p1'], isEmpty,
+        reason: 'checking Also remove cells deletes all cells on the page');
+  });
+
   testWidgets('storage dialog configures a provider and syncs',
       (tester) async {
     final lib = FakeLibraryBackend(isConfigured: true);

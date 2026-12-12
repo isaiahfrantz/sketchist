@@ -154,9 +154,13 @@ pub fn providers_list() -> Vec<ProviderInfoDto> {
             let key = kind_key(*k);
             let cfg = configs.get(key);
             let configured = cfg.map(|c| c.validate().is_ok()).unwrap_or(false);
-            let available = match cfg {
-                Some(c) => build_remote(c, Box::new(LiveTransport)).available(),
-                None => false,
+            // `available` reports platform support (so unconfigured WebDAV and
+            // Google Drive remain selectable & configurable in StorageDialog),
+            // whereas Local is not a remote target and iCloud is iOS-only.
+            let available = match k {
+                ProviderKind::Local => false,
+                ProviderKind::WebDav | ProviderKind::GoogleDrive => true,
+                ProviderKind::ICloud => cfg!(target_os = "ios"),
             };
             ProviderInfoDto {
                 kind: key.into(),
@@ -271,6 +275,13 @@ mod tests {
         assert_eq!(list.len(), 4);
         assert_eq!(list[0].kind, "local");
         assert!(!list[0].available, "local is not a remote");
+        // WebDAV & Google Drive must be available to configure even before setup.
+        let dav = list.iter().find(|p| p.kind == "webdav").unwrap();
+        assert!(dav.available && !dav.configured);
+        let gdrive = list.iter().find(|p| p.kind == "googleDrive").unwrap();
+        assert!(gdrive.available && !gdrive.configured);
+        let icloud = list.iter().find(|p| p.kind == "iCloud").unwrap();
+        assert_eq!(icloud.available, cfg!(target_os = "ios"));
         assert_eq!(providers_active(), "local");
         let _ = std::fs::remove_dir_all(&root);
     }

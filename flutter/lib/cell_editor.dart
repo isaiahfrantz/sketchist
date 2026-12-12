@@ -317,26 +317,46 @@ class ParsedCell {
     required this.id,
     required this.kind,
     required this.points,
+    String? baseKind,
+    List<Offset>? basePoints,
     this.borderWidth,
     this.borderColorHex,
     this.gutterEnabled = true,
     this.gutterWidth,
     this.onTop = true,
-  });
+  })  : baseKind = baseKind ?? kind,
+        basePoints = basePoints ?? points;
 
   final String id;
 
-  /// `'rect' | 'ellipse' | 'polygon' | 'freehand'`
+  /// `'rect' | 'ellipse' | 'polygon' | 'freehand'` (currently displayed shape)
   final String kind;
 
-  /// Raw stored points: 2 diagonal corners for `rect`/`ellipse`, vertex list
-  /// for `polygon`/`freehand`.
+  /// Raw stored points of displayed shape.
   final List<Offset> points;
+
+  /// Original un-carved shape (`baseShape`), preserved across neighbor reforms
+  /// so moving/resizing/rotating/flipping a cell never bakes another cell's
+  /// temporary cutout into it.
+  final String baseKind;
+  final List<Offset> basePoints;
   final double? borderWidth;
   final String? borderColorHex;
   final bool gutterEnabled;
   final double? gutterWidth;
   final bool onTop;
+
+  /// View of this cell using its clean un-carved `baseShape`.
+  ParsedCell asBase() => ParsedCell(
+        id: id,
+        kind: baseKind,
+        points: basePoints,
+        borderWidth: borderWidth,
+        borderColorHex: borderColorHex,
+        gutterEnabled: gutterEnabled,
+        gutterWidth: gutterWidth,
+        onTop: onTop,
+      );
 
   int get layer => gutterEnabled ? 1 : (onTop ? 2 : 0);
 
@@ -404,36 +424,44 @@ class ParsedCell {
   }
 }
 
+(String, List<Offset>)? _parseShapeMap(Map<String, dynamic>? shape) {
+  if (shape == null) return null;
+  final kind = shape['kind'] as String? ?? 'rect';
+  final pts = <Offset>[];
+  final flat = shape['points'];
+  if (flat is List && flat.length >= 4) {
+    for (var i = 0; i + 1 < flat.length; i += 2) {
+      pts.add(Offset(
+        (flat[i] as num).toDouble(),
+        (flat[i + 1] as num).toDouble(),
+      ));
+    }
+  } else if (shape['x'] != null) {
+    final x = (shape['x'] as num).toDouble();
+    final y = (shape['y'] as num).toDouble();
+    final w = (shape['w'] as num).toDouble();
+    final h = (shape['h'] as num).toDouble();
+    pts.addAll([Offset(x, y), Offset(x + w, y + h)]);
+  } else {
+    return null;
+  }
+  if (pts.length < 2) return null;
+  return (kind, pts);
+}
+
 ParsedCell? parseCellJson(String raw) {
   try {
     final map = jsonDecode(raw) as Map<String, dynamic>;
     final id = map['id'] as String? ?? 'cell';
-    final shape = map['shape'] as Map<String, dynamic>?;
-    if (shape == null) return null;
-    final kind = shape['kind'] as String? ?? 'rect';
-    final pts = <Offset>[];
-    final flat = shape['points'];
-    if (flat is List && flat.length >= 4) {
-      for (var i = 0; i + 1 < flat.length; i += 2) {
-        pts.add(Offset(
-          (flat[i] as num).toDouble(),
-          (flat[i + 1] as num).toDouble(),
-        ));
-      }
-    } else if (shape['x'] != null) {
-      final x = (shape['x'] as num).toDouble();
-      final y = (shape['y'] as num).toDouble();
-      final w = (shape['w'] as num).toDouble();
-      final h = (shape['h'] as num).toDouble();
-      pts.addAll([Offset(x, y), Offset(x + w, y + h)]);
-    } else {
-      return null;
-    }
-    if (pts.length < 2) return null;
+    final parsed = _parseShapeMap(map['shape'] as Map<String, dynamic>?);
+    if (parsed == null) return null;
+    final base = _parseShapeMap(map['baseShape'] as Map<String, dynamic>?);
     return ParsedCell(
       id: id,
-      kind: kind,
-      points: pts,
+      kind: parsed.$1,
+      points: parsed.$2,
+      baseKind: base?.$1,
+      basePoints: base?.$2,
       borderWidth: map['borderWidth'] is num
           ? (map['borderWidth'] as num).toDouble()
           : null,
@@ -629,9 +657,10 @@ List<double> _flattenOffsets(List<Offset> pts) => [
     ];
 
 (String, List<double>) translateCellShape(ParsedCell start, Offset delta) {
+  final base = start.asBase();
   return (
-    start.kind,
-    _flattenOffsets([for (final p in start.points) p + delta]),
+    base.kind,
+    _flattenOffsets([for (final p in base.points) p + delta]),
   );
 }
 
@@ -657,6 +686,7 @@ List<double> _flattenOffsets(List<Offset> pts) => [
   CellHandleKind handle,
   Offset pagePt,
 ) {
+  final base = start.asBase();
   const minSize = 24.0;
   var left = startBounds.left;
   var top = startBounds.top;
@@ -687,24 +717,25 @@ List<double> _flattenOffsets(List<Offset> pts) => [
     case CellHandleKind.move:
     case CellHandleKind.vertex:
     case CellHandleKind.rotate:
-      return (start.kind, _flattenOffsets(start.points));
+      return (base.kind, _flattenOffsets(base.points));
   }
 
-  if (start.kind == 'rect' || start.kind == 'ellipse') {
-    return (start.kind, [left, top, right, bottom]);
+  if (base.kind == 'rect' || base.kind == 'ellipse') {
+    return (base.kind, [left, top, right, bottom]);
   }
-  final oldW = startBounds.width.abs() < 1e-3 ? 1.0 : startBounds.width;
-  final oldH = startBounds.height.abs() < 1e-3 ? 1.0 : startBounds.height;
+  final baseBounds = base.bounds();
+  final oldW = baseBounds.width.abs() < 1e-3 ? 1.0 : baseBounds.width;
+  final oldH = baseBounds.height.abs() < 1e-3 ? 1.0 : baseBounds.height;
   final newW = right - left;
   final newH = bottom - top;
   final scaled = [
-    for (final p in start.points)
+    for (final p in base.points)
       Offset(
-        left + ((p.dx - startBounds.left) / oldW) * newW,
-        top + ((p.dy - startBounds.top) / oldH) * newH,
+        left + ((p.dx - baseBounds.left) / oldW) * newW,
+        top + ((p.dy - baseBounds.top) / oldH) * newH,
       ),
   ];
-  return (start.kind, _flattenOffsets(scaled));
+  return (base.kind, _flattenOffsets(scaled));
 }
 
 (String, List<double>) rotateCellShape(
@@ -712,6 +743,7 @@ List<double> _flattenOffsets(List<Offset> pts) => [
   Offset center,
   double dAngle,
 ) {
+  final base = start.asBase();
   final cos = math.cos(dAngle);
   final sin = math.sin(dAngle);
   Offset rot(Offset p) {
@@ -723,31 +755,32 @@ List<double> _flattenOffsets(List<Offset> pts) => [
     );
   }
 
-  if (start.kind == 'rect') {
-    final corners = start.editableVertices();
+  if (base.kind == 'rect') {
+    final corners = base.editableVertices();
     return ('polygon', _flattenOffsets([for (final p in corners) rot(p)]));
   }
-  if (start.kind == 'ellipse') {
-    final poly = start.outlinePolygon();
+  if (base.kind == 'ellipse') {
+    final poly = base.outlinePolygon();
     return ('polygon', _flattenOffsets([for (final p in poly) rot(p)]));
   }
-  return (start.kind, _flattenOffsets([for (final p in start.points) rot(p)]));
+  return (base.kind, _flattenOffsets([for (final p in base.points) rot(p)]));
 }
 
 (String, List<double>) flipCellShape(
   ParsedCell start, {
   required bool horizontal,
 }) {
-  final b = start.bounds();
+  final base = start.asBase();
+  final b = base.bounds();
   final cx = b.center.dx;
   final cy = b.center.dy;
   Offset mirror(Offset p) => horizontal
       ? Offset(2 * cx - p.dx, p.dy)
       : Offset(p.dx, 2 * cy - p.dy);
-  if (start.kind == 'rect' || start.kind == 'ellipse') {
+  if (base.kind == 'rect' || base.kind == 'ellipse') {
     // Axis-aligned rect/ellipse are symmetric around their own center.
-    return (start.kind, _flattenOffsets(start.points));
+    return (base.kind, _flattenOffsets(base.points));
   }
-  final flipped = [for (final p in start.points) mirror(p)];
-  return (start.kind, _flattenOffsets(flipped));
+  final flipped = [for (final p in base.points) mirror(p)];
+  return (base.kind, _flattenOffsets(flipped));
 }

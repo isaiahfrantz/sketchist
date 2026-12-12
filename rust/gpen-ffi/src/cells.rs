@@ -386,9 +386,12 @@ pub fn cells_apply_template(
         for c in (tmpl.make)(CELL_PAGE_W, CELL_PAGE_H) {
             let id = format!("cell-{}", crate::library::next_cell_index(&page.cells) + 1);
             ids.push(id.clone());
-            page
-                .cells
-                .push(serde_json::json!({ "id": id, "shape": shape_to_json(&c.shape) }));
+            let sj = shape_to_json(&c.shape);
+            page.cells.push(serde_json::json!({
+                "id": id,
+                "shape": sj.clone(),
+                "baseShape": sj,
+            }));
         }
         l.save_book(&mut file).ok()?;
         Some(ids)
@@ -658,9 +661,12 @@ pub fn cells_add_grid(
         for shape in &shapes {
             let id = format!("cell-{}", crate::library::next_cell_index(&page.cells) + 1);
             ids.push(id.clone());
-            page
-                .cells
-                .push(serde_json::json!({ "id": id, "shape": shape_to_json(shape) }));
+            let sj = shape_to_json(shape);
+            page.cells.push(serde_json::json!({
+                "id": id,
+                "shape": sj.clone(),
+                "baseShape": sj,
+            }));
         }
         l.save_book(&mut file).ok()?;
         Some(ids)

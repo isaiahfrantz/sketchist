@@ -146,6 +146,7 @@ Uri? exportDestinationUri({
       }
       return null;
     case 'gdrive':
+    case 'googleDrive':
       final folder = row?.folder.trim() ?? '';
       return folder.isEmpty
           ? Uri.parse('https://drive.google.com/drive/my-drive')
@@ -153,6 +154,7 @@ Uri? exportDestinationUri({
               'https://drive.google.com/drive/folders/${Uri.encodeComponent(folder)}',
             );
     case 'icloud':
+    case 'iCloud':
       return Uri.parse('https://www.icloud.com/iclouddrive');
     default:
       return null;

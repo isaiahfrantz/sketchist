@@ -393,6 +393,7 @@ class PageThumbnailCard extends StatelessWidget {
     required this.onDeletePage,
     required this.onToggleCells,
     required this.onSelectCell,
+    this.onHoverCell,
     required this.onToggleVertexEdit,
     this.onStyleCell,
     required this.onDeleteCell,
@@ -415,6 +416,7 @@ class PageThumbnailCard extends StatelessWidget {
   final VoidCallback onDeletePage;
   final VoidCallback onToggleCells;
   final ValueChanged<String> onSelectCell;
+  final ValueChanged<String?>? onHoverCell;
   final VoidCallback onToggleVertexEdit;
   final ValueChanged<String>? onStyleCell;
   final ValueChanged<String> onDeleteCell;
@@ -528,6 +530,7 @@ class PageThumbnailCard extends StatelessWidget {
                         vertexEdit:
                             selected && selectedCellId == cid && vertexEdit,
                         onTap: () => onSelectCell(cid),
+                        onHover: onHoverCell,
                         onToggleVertexEdit: onToggleVertexEdit,
                         onStyle: onStyleCell == null
                             ? null
@@ -550,6 +553,7 @@ class _CellSidebarRow extends StatelessWidget {
     required this.selected,
     required this.vertexEdit,
     required this.onTap,
+    this.onHover,
     required this.onToggleVertexEdit,
     this.onStyle,
     required this.onDelete,
@@ -559,6 +563,7 @@ class _CellSidebarRow extends StatelessWidget {
   final bool selected;
   final bool vertexEdit;
   final VoidCallback onTap;
+  final ValueChanged<String?>? onHover;
   final VoidCallback onToggleVertexEdit;
   final VoidCallback? onStyle;
   final VoidCallback onDelete;
@@ -566,14 +571,17 @@ class _CellSidebarRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    return Material(
-      color: selected
-          ? cs.secondaryContainer.withValues(alpha: 0.7)
-          : Colors.transparent,
-      borderRadius: BorderRadius.circular(4),
-      child: InkWell(
-        onTap: onTap,
+    return MouseRegion(
+      onEnter: (_) => onHover?.call(cellId),
+      onExit: (_) => onHover?.call(null),
+      child: Material(
+        color: selected
+            ? cs.secondaryContainer.withValues(alpha: 0.7)
+            : Colors.transparent,
         borderRadius: BorderRadius.circular(4),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(4),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
           child: Column(
@@ -663,6 +671,7 @@ class _CellSidebarRow extends StatelessWidget {
                 ),
             ],
           ),
+        ),
         ),
       ),
     );

@@ -734,6 +734,7 @@ class PageEditorState extends State<PageEditor> {
   // drag-edit, custom polygon placement, and freehand closed-loop drawing.
   String? _selectedCellId;
   String? _hoveredCellId;
+  String? _sidebarHoveredCellId;
   bool _vertexEdit = false;
   int? _dragVertex;
   Offset? _dragPos;
@@ -1525,17 +1526,70 @@ class PageEditorState extends State<PageEditor> {
     }
   }
 
-  Future<void> _clearPage() async {
+  Future<void> _clearPage({bool removeCells = false}) async {
     _discardFloatingPaste();
     _selClear();
     final s = _surface;
-    if (s == null) return;
-    final mask = await widget.selectionBackend
-        .shape(s, 'rect', 0, 0, pageW.round() - 1, pageH.round() - 1);
-    if (mask == null) return;
-    final dirty = await widget.selectionBackend.erase(s, mask);
-    if (dirty.isNotEmpty) await tiles.uploadDirty(dirty, tileSize);
-    await _refreshHistory();
+    final pid = _pageId;
+    if (s != null) {
+      final mask = await widget.selectionBackend
+          .shape(s, 'rect', 0, 0, pageW.round() - 1, pageH.round() - 1);
+      if (mask != null) {
+        final dirty = await widget.selectionBackend.erase(s, mask);
+        if (dirty.isNotEmpty) await tiles.uploadDirty(dirty, tileSize);
+      }
+      await _refreshHistory();
+    }
+    if (removeCells && pid != null) {
+      final ids = [for (final raw in _cellJson) _cellId(raw)];
+      for (final cid in ids) {
+        await widget.library.deleteCell(widget.book.id, pid, cid);
+      }
+      await _refreshCells();
+    }
+  }
+
+  /// Clear-page confirmation dialog that also asks whether to remove all cells.
+  Future<(bool, bool)> _confirmClearPage() async {
+    var removeCells = false;
+    final hasCells = _cellJson.isNotEmpty;
+    final res = await showDialog<(bool, bool)>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('Clear page?'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Erase all drawn artwork on page $_pageId?'),
+              if (hasCells) ...[
+                const SizedBox(height: 8),
+                CheckboxListTile(
+                  key: const Key('clear-remove-cells-checkbox'),
+                  contentPadding: EdgeInsets.zero,
+                  value: removeCells,
+                  title: const Text('Also remove cells'),
+                  onChanged: (v) =>
+                      setDialogState(() => removeCells = v ?? false),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop((false, false)),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop((true, removeCells)),
+              child: const Text('Clear'),
+            ),
+          ],
+        ),
+      ),
+    );
+    return res ?? (false, false);
   }
 
   Future<void> _showPageMenu() async {
@@ -1584,12 +1638,9 @@ class PageEditorState extends State<PageEditor> {
         await _removePage(_pageId!);
       }
     } else if (choice == 'clear' && _pageId != null) {
-      if (await _confirmDelete(
-        'Clear page?',
-        'Erase all drawn artwork on page $_pageId?',
-        confirmLabel: 'Clear',
-      )) {
-        await _clearPage();
+      final (ok, removeCells) = await _confirmClearPage();
+      if (ok) {
+        await _clearPage(removeCells: removeCells);
       }
     }
   }
@@ -2480,6 +2531,7 @@ class PageEditorState extends State<PageEditor> {
     final pid = _pageId;
     final hit = _activeCellHandle;
     final start = _dragStartCell;
+    final startPage = _dragStartPage;
     final latest = _dragLatestShape;
     final lastPt = _lastCursorPage;
     setState(() {
@@ -2492,6 +2544,13 @@ class PageEditorState extends State<PageEditor> {
       _previewQueuedShape = null;
     });
     if (pid == null || hit == null || start == null || latest == null) return;
+    // A zero-travel click to select a cell must not rewrite its baseShape.
+    if (hit.kind == CellHandleKind.move &&
+        startPage != null &&
+        lastPt != null &&
+        (lastPt - startPage).distance < 2.0) {
+      return;
+    }
     if (hit.kind == CellHandleKind.vertex &&
         hit.vertexIndex != null &&
         lastPt != null &&
@@ -3182,6 +3241,7 @@ class PageEditorState extends State<PageEditor> {
                             selectedCellId: _selectedCellId,
                             hoveredCellId:
                                 _mode == 'cellEdit' ? _hoveredCellId : null,
+                            sidebarHoveredCellId: _sidebarHoveredCellId,
                             gizmo: _mode == 'cellEdit' &&
                                     _selectedCellId != null &&
                                     _parsedCellById(_selectedCellId) != null
@@ -3796,6 +3856,7 @@ class PageEditorState extends State<PageEditor> {
                   ? null
                   : () async {
                       await _commitFloatingPaste();
+                      await _feedQ;
                       // BUG-R3-05: exports read from disk, so flush the
                       // open surface's live ink before showing the dialog.
                       final s = _surface;
@@ -3876,10 +3937,27 @@ class PageEditorState extends State<PageEditor> {
                 if (!mounted) return;
               }
               setState(() {
-                _selectedCellId = _selectedCellId == cid ? null : cid;
-                _vertexEdit = false;
+                if (_selectedCellId == cid && _mode == 'cellEdit') {
+                  _selectedCellId = null;
+                  _vertexEdit = false;
+                  _liveBorderWidth = null;
+                  _liveGutterWidth = null;
+                } else {
+                  _selectedCellId = cid;
+                  _mode = 'cellEdit';
+                  _vertexEdit = false;
+                  _liveBorderWidth = null;
+                  _liveGutterWidth = null;
+                }
               });
             },
+            onHoverCell: isCurrent
+                ? (cid) {
+                    if (cid != _sidebarHoveredCellId) {
+                      setState(() => _sidebarHoveredCellId = cid);
+                    }
+                  }
+                : null,
             onToggleVertexEdit: () =>
                 setState(() => _vertexEdit = !_vertexEdit),
             onStyleCell: (cid) async {
@@ -4154,6 +4232,7 @@ class _CellOverlayPainter extends CustomPainter {
     this.vp, {
     this.selectedCellId,
     this.hoveredCellId,
+    this.sidebarHoveredCellId,
     this.gizmo,
     this.draggingVertex = false,
     this.polyPts = const [],
@@ -4169,6 +4248,7 @@ class _CellOverlayPainter extends CustomPainter {
   final CanvasViewport vp;
   final String? selectedCellId;
   final String? hoveredCellId;
+  final String? sidebarHoveredCellId;
   final CellTransformGizmo? gizmo;
   final bool draggingVertex;
 
@@ -4240,7 +4320,17 @@ class _CellOverlayPainter extends CustomPainter {
             Path.combine(PathOperation.difference, pageBoundsPath, higherUnion),
           );
         }
-        if (cell.id == hoveredCellId && cell.id != selectedCellId) {
+        if (cell.id == sidebarHoveredCellId) {
+          canvas.drawPath(
+            cellPath,
+            Paint()
+              ..color = const Color(0xEE1E88E5)
+              ..style = PaintingStyle.stroke
+              ..strokeJoin = StrokeJoin.miter
+              ..strokeMiterLimit = 2.5
+              ..strokeWidth = (math.max(cell.borderWidth, 2.0) + 5) / s,
+          );
+        } else if (cell.id == hoveredCellId && cell.id != selectedCellId) {
           canvas.drawPath(
             cellPath,
             Paint()
@@ -4446,6 +4536,7 @@ class _CellOverlayPainter extends CustomPainter {
       old.cells != cells ||
       old.selectedCellId != selectedCellId ||
       old.hoveredCellId != hoveredCellId ||
+      old.sidebarHoveredCellId != sidebarHoveredCellId ||
       old.gizmo != gizmo ||
       old.draggingVertex != draggingVertex ||
       old.polyPts != polyPts ||
@@ -5489,10 +5580,15 @@ class _ExportDialogState extends State<_ExportDialog> {
                 IconButton(
                   icon: const Icon(Icons.settings),
                   tooltip: 'Storage providers',
-                  onPressed: () => showDialog<void>(
-                    context: context,
-                    builder: (_) => StorageDialog(providers: widget.providers),
-                  ),
+                  onPressed: () async {
+                    await showDialog<void>(
+                      context: context,
+                      builder: (_) =>
+                          StorageDialog(providers: widget.providers),
+                    );
+                    final rows = await widget.providers.list();
+                    if (mounted) setState(() => _rows = rows);
+                  },
                 ),
               ],
             ),
