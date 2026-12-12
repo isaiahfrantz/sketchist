@@ -36,6 +36,7 @@ class FakeRasterBackend implements RasterBackend {
   final closedSessions = <int>[];
   final pushes = <int>[];
   final begunTools = <String>[];
+  final configs = <ToolConfigDto?>[];
   final stampMaskCalls = <({
     int session,
     int bytes,
@@ -60,6 +61,7 @@ class FakeRasterBackend implements RasterBackend {
           {ToolConfigDto? config}) async {
     surfaces.add(surface);
     begunTools.add(toolId);
+    configs.add(config);
     final s = next++;
     sessions.add(s);
     return s;
