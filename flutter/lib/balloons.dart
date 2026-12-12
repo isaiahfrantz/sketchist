@@ -39,6 +39,7 @@ class BalloonSpec {
     this.borderHex = '#101014',
     this.borderWidth = 4.0,
     this.tailWidth = 44.0,
+    this.onTop = true,
   });
 
   final String id;
@@ -53,6 +54,9 @@ class BalloonSpec {
 
   /// Base width of the tapered tail where it meets the balloon body (px).
   final double tailWidth;
+
+  /// True = drawn above cells (default); false = under the cell overlay.
+  final bool onTop;
 
   final String fillHex;
   final String borderHex;
@@ -109,6 +113,7 @@ class BalloonSpec {
         borderHex: m['border'] is String ? m['border'] as String : '#101014',
         borderWidth: (m['borderWidth'] as num?)?.toDouble() ?? 4.0,
         tailWidth: (m['tailWidth'] as num?)?.toDouble() ?? 44.0,
+        onTop: m['onTop'] is bool ? m['onTop'] as bool : true,
       );
     } catch (_) {
       return null;
@@ -130,6 +135,7 @@ class BalloonSpec {
         'border': borderHex,
         'borderWidth': borderWidth,
         'tailWidth': tailWidth,
+        'onTop': onTop,
       };
 
   String toJson() => jsonEncode(toJsonMap());
@@ -143,6 +149,9 @@ class BalloonSpec {
     double? tailY,
     double? tailWidth,
     BalloonType? type,
+    bool? onTop,
+    String? borderHex,
+    double? borderWidth,
   }) =>
       BalloonSpec(
         id: id,
@@ -154,9 +163,10 @@ class BalloonSpec {
         tailX: tailX ?? this.tailX,
         tailY: tailY ?? this.tailY,
         tailWidth: tailWidth ?? this.tailWidth,
+        onTop: onTop ?? this.onTop,
         fillHex: fillHex,
-        borderHex: borderHex,
-        borderWidth: borderWidth,
+        borderHex: borderHex ?? this.borderHex,
+        borderWidth: borderWidth ?? this.borderWidth,
       );
 }
 

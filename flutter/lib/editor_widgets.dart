@@ -536,6 +536,13 @@ class PageThumbnailCard extends StatelessWidget {
     required this.onToggleVertexEdit,
     this.onStyleCell,
     required this.onDeleteCell,
+    this.balloonIds = const [],
+    this.textIds = const [],
+    this.selectedTopId,
+    this.onSelectTop,
+    this.onHoverTop,
+    this.onStyleTop,
+    this.onDeleteTop,
   });
 
   final String pageId;
@@ -559,6 +566,16 @@ class PageThumbnailCard extends StatelessWidget {
   final VoidCallback onToggleVertexEdit;
   final ValueChanged<String>? onStyleCell;
   final ValueChanged<String> onDeleteCell;
+
+  /// Top objects (balloons / text fields) on this page, listed like cells so
+  /// their border / on-top / gutter can be tuned from the sidebar.
+  final List<String> balloonIds;
+  final List<String> textIds;
+  final String? selectedTopId;
+  final void Function(String kind, String id)? onSelectTop;
+  final void Function(String? id)? onHoverTop;
+  final void Function(String kind, String id)? onStyleTop;
+  final void Function(String kind, String id)? onDeleteTop;
 
   @override
   Widget build(BuildContext context) {
@@ -680,7 +697,132 @@ class PageThumbnailCard extends StatelessWidget {
                 ),
               ),
           ],
+            if (balloonIds.isNotEmpty || textIds.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(left: 10, top: 4),
+                child: Column(
+                  children: [
+                    for (final bid in balloonIds)
+                      _TopSidebarRow(
+                        rowKey: ValueKey('top-row-$bid'),
+                        icon: Icons.chat_bubble_outline,
+                        label: 'Balloon',
+                        selected: selected && selectedTopId == bid,
+                        onTap: onSelectTop == null
+                            ? null
+                            : () => onSelectTop!('balloon', bid),
+                        onHover: onHoverTop,
+                        onStyle: onStyleTop == null
+                            ? null
+                            : () => onStyleTop!('balloon', bid),
+                        onDelete: onDeleteTop == null
+                            ? null
+                            : () => onDeleteTop!('balloon', bid),
+                      ),
+                    for (final tid in textIds)
+                      _TopSidebarRow(
+                        rowKey: ValueKey('top-row-$tid'),
+                        icon: Icons.title,
+                        label: 'Text',
+                        selected: selected && selectedTopId == tid,
+                        onTap: onSelectTop == null
+                            ? null
+                            : () => onSelectTop!('text', tid),
+                        onHover: onHoverTop,
+                        onStyle: onStyleTop == null
+                            ? null
+                            : () => onStyleTop!('text', tid),
+                        onDelete: onDeleteTop == null
+                            ? null
+                            : () => onDeleteTop!('text', tid),
+                      ),
+                  ],
+                ),
+              ),
         ],
+      ),
+    );
+  }
+}
+
+/// Sidebar row for a top object (balloon / text field): hover highlights its
+/// border blue on the canvas; tap selects; the brush/delete buttons open the
+/// style dialog and delete, mirroring the cell rows.
+class _TopSidebarRow extends StatelessWidget {
+  const _TopSidebarRow({
+    required this.rowKey,
+    required this.icon,
+    required this.label,
+    required this.selected,
+    this.onTap,
+    this.onHover,
+    this.onStyle,
+    this.onDelete,
+  });
+
+  final Key rowKey;
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final VoidCallback? onTap;
+  final void Function(String? id)? onHover;
+  final VoidCallback? onStyle;
+  final VoidCallback? onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final id = (rowKey as ValueKey<String>).value
+        .replaceFirst('top-row-', '');
+    return MouseRegion(
+      onEnter: (_) => onHover?.call(id),
+      onExit: (_) => onHover?.call(null),
+      child: InkWell(
+        key: rowKey,
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(4),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+          decoration: BoxDecoration(
+            color: selected
+                ? cs.primaryContainer.withValues(alpha: 0.35)
+                : null,
+            borderRadius: BorderRadius.circular(4),
+          ),
+          child: Row(
+            children: [
+              Icon(icon, size: 14, color: cs.onSurfaceVariant),
+              const SizedBox(width: 4),
+              Expanded(
+                child: Text(
+                  label,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelSmall,
+                ),
+              ),
+              if (onStyle != null)
+                IconButton(
+                  key: ValueKey('top-style-$id'),
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                  tooltip: 'Style $label',
+                  icon: const Icon(Icons.format_color_fill, size: 14),
+                  onPressed: onStyle,
+                ),
+              if (onDelete != null)
+                IconButton(
+                  key: ValueKey('top-delete-$id'),
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                  tooltip: 'Delete $label',
+                  icon: const Icon(Icons.delete_outline, size: 14),
+                  onPressed: onDelete,
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }

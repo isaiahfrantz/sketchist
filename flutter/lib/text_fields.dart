@@ -32,6 +32,9 @@ class TextFieldSpec {
     this.borderHex = '#101014',
     this.borderWidth = 2.0,
     this.parent,
+    this.onTop = true,
+    this.gutterEnabled = false,
+    this.gutterWidth = 0.0,
   });
 
   final String id;
@@ -50,6 +53,13 @@ class TextFieldSpec {
 
   /// Id of the balloon this field is attached to (null = free field).
   final String? parent;
+
+  /// True = drawn above cells (default); false = under the cell overlay.
+  final bool onTop;
+
+  /// When true, the content is inset from the border by [gutterWidth].
+  final bool gutterEnabled;
+  final double gutterWidth;
 
   Rect get rect => Rect.fromLTWH(x, y, w, h);
   Offset get center => Offset(x + w / 2, y + h / 2);
@@ -93,6 +103,10 @@ class TextFieldSpec {
         borderHex: m['border'] is String ? m['border'] as String : '#101014',
         borderWidth: (m['borderWidth'] as num?)?.toDouble() ?? 2.0,
         parent: m['parent'] is String ? m['parent'] as String : null,
+        onTop: m['onTop'] is bool ? m['onTop'] as bool : true,
+        gutterEnabled:
+            m['gutterEnabled'] is bool ? m['gutterEnabled'] as bool : false,
+        gutterWidth: (m['gutterWidth'] as num?)?.toDouble() ?? 0.0,
       );
     } catch (_) {
       return null;
@@ -116,6 +130,9 @@ class TextFieldSpec {
         'border': borderHex,
         'borderWidth': borderWidth,
         if (parent != null) 'parent': parent,
+        'onTop': onTop,
+        'gutterEnabled': gutterEnabled,
+        'gutterWidth': gutterWidth,
       };
 
   String toJson() => jsonEncode(toJsonMap());
@@ -134,6 +151,9 @@ class TextFieldSpec {
     String? borderHex,
     double? borderWidth,
     String? parent,
+    bool? onTop,
+    bool? gutterEnabled,
+    double? gutterWidth,
   }) =>
       TextFieldSpec(
         id: id,
@@ -150,6 +170,9 @@ class TextFieldSpec {
         borderHex: borderHex ?? this.borderHex,
         borderWidth: borderWidth ?? this.borderWidth,
         parent: parent ?? this.parent,
+        onTop: onTop ?? this.onTop,
+        gutterEnabled: gutterEnabled ?? this.gutterEnabled,
+        gutterWidth: gutterWidth ?? this.gutterWidth,
       );
 }
 
@@ -191,6 +214,7 @@ void paintTextFieldBody(
     canvas.drawRect(t.rect, bp);
   }
   if (t.content.isNotEmpty) {
+    final inset = t.gutterEnabled ? t.gutterWidth : 0.0;
     final tp = TextPainter(
       text: TextSpan(
         text: t.content,
@@ -204,10 +228,12 @@ void paintTextFieldBody(
       ),
       textDirection: TextDirection.ltr,
       textAlign: t.flutterAlign,
-    )..layout(maxWidth: math.max(8.0, t.w - 8));
-    final ty =
-        t.y + ((t.h - tp.height) / 2).clamp(2.0, math.max(2.0, t.h - 2.0));
-    tp.paint(canvas, Offset(t.x + 4, ty));
+    )..layout(maxWidth: math.max(8.0, t.w - 8 - inset * 2));
+    final ty = t.y +
+        inset +
+        ((t.h - inset * 2 - tp.height) / 2).clamp(
+            inset, math.max(inset, t.h - inset - 2));
+    tp.paint(canvas, Offset(t.x + 4 + inset, ty));
   }
   if (showHandles || selectedId == t.id) {
     final s = vp.scale <= 0 ? 1.0 : vp.scale;

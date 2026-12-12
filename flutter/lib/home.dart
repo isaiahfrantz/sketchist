@@ -803,6 +803,7 @@ class PageEditorState extends State<PageEditor> {
   Offset _balloonResizeFixed = Offset.zero;
   Offset _balloonDragGrab = Offset.zero;
   String? _sidebarHoveredCellId;
+  String? _sidebarHoveredTopId;
   bool _vertexEdit = false;
   int? _dragVertex;
   Offset? _dragPos;
@@ -3040,6 +3041,88 @@ class PageEditorState extends State<PageEditor> {
     );
   }
 
+  /// Style dialog for a top object (balloon / text field): border thickness &
+  /// color, on-top and gutter toggles — persisted into the object JSON.
+  Future<void> _openTopStyle(String kind, String id) async {
+    final bl = _balloons.where((b) => b.id == id).toList();
+    final tl = _texts.where((t) => t.id == id).toList();
+    final bw = kind == 'balloon'
+        ? (bl.isEmpty ? 4.0 : bl.first.borderWidth)
+        : (tl.isEmpty ? 2.0 : tl.first.borderWidth);
+    final bcHex = kind == 'balloon'
+        ? (bl.isEmpty ? '#101014' : bl.first.borderHex)
+        : (tl.isEmpty ? '#101014' : tl.first.borderHex);
+    final bc = balloonHexColor(bcHex, _borderColor);
+    final onTop = kind == 'balloon'
+        ? (bl.isEmpty ? true : bl.first.onTop)
+        : (tl.isEmpty ? true : tl.first.onTop);
+    final gut = kind == 'text' && tl.isNotEmpty && tl.first.gutterEnabled;
+    final gw = kind == 'text' && tl.isNotEmpty ? tl.first.gutterWidth : 0.0;
+    final res = await showDialog<_TopStyleResult>(
+      context: context,
+      builder: (context) => _TopStyleDialog(
+        title: kind == 'balloon' ? 'Balloon style' : 'Text style',
+        showGutter: kind == 'text',
+        borderWidth: bw,
+        borderColor: bc,
+        onTop: onTop,
+        gutterEnabled: gut,
+        gutterWidth: gw,
+      ),
+    );
+    if (res == null || !mounted) return;
+    final pid = _pageId;
+    if (kind == 'balloon') {
+      final i = _balloons.indexWhere((b) => b.id == id);
+      if (i < 0) return;
+      setState(() => _balloons[i] = _balloons[i].copyWith(
+          borderWidth: res.borderWidth,
+          borderHex: colorToHex(res.borderColor),
+          onTop: res.onTop));
+      if (pid != null) {
+        try {
+          await widget.lettering.updateObject(
+              widget.book.id, pid, _balloons[i].toJson());
+        } catch (_) {}
+      }
+    } else {
+      final i = _texts.indexWhere((t) => t.id == id);
+      if (i < 0) return;
+      setState(() => _texts[i] = _texts[i].copyWith(
+          borderWidth: res.borderWidth,
+          borderHex: colorToHex(res.borderColor),
+          onTop: res.onTop,
+          gutterEnabled: res.gutterEnabled,
+          gutterWidth: res.gutterWidth));
+      if (pid != null) {
+        try {
+          await widget.lettering.updateObject(
+              widget.book.id, pid, _texts[i].toJson());
+        } catch (_) {}
+      }
+    }
+  }
+
+  /// Deletes a balloon / text field top object and drops it from z-order.
+  Future<void> _deleteTopObject(String kind, String id) async {
+    final pid = _pageId;
+    if (pid == null) return;
+    try {
+      await widget.lettering.deleteObject(widget.book.id, pid, id);
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      if (kind == 'balloon') {
+        _balloons = _balloons.where((b) => b.id != id).toList();
+        if (_selectedBalloonId == id) _selectedBalloonId = null;
+      } else {
+        _texts = _texts.where((t) => t.id != id).toList();
+        if (_selectedTextId == id) _selectedTextId = null;
+      }
+      _topOrder = _topOrder.where((i) => i != id).toList();
+    });
+  }
+
   Future<void> _addCell() async {
     final pid = _pageId;
     if (pid == null) return;
@@ -4233,6 +4316,18 @@ class PageEditorState extends State<PageEditor> {
                           ),
                         ),
                       ),
+                      if (_balloons.isNotEmpty || _texts.isNotEmpty)
+                        IgnorePointer(
+                          child: CustomPaint(
+                            painter: TopObjectsPainter(
+                              balloons: _balloons,
+                              texts: _texts,
+                              topOrder: _topOrder,
+                              vp: vp,
+                              onTopFilter: false,
+                            ),
+                          ),
+                        ),
                       IgnorePointer(
                         child: CustomPaint(
                           key: const Key('cell-overlay-paint'),
@@ -4279,6 +4374,8 @@ class PageEditorState extends State<PageEditor> {
                                   _selectedBalloonId ?? _selectedTextId,
                               showHandles:
                                   _mode == 'letter' || _mode == 'text',
+                              onTopFilter: true,
+                              hoveredId: _sidebarHoveredTopId,
                             ),
                           ),
                         ),
@@ -5084,6 +5181,47 @@ class PageEditorState extends State<PageEditor> {
                       if (!mounted) return;
                     }
                     await _deleteCell(cid);
+                  },
+                  balloonIds: isCurrent
+                      ? [for (final b in _balloons) b.id]
+                      : const [],
+                  textIds: isCurrent
+                      ? [for (final t in _texts) t.id]
+                      : const [],
+                  selectedTopId: _selectedBalloonId ?? _selectedTextId,
+                  onSelectTop: (kind, id) async {
+                    if (!isCurrent) {
+                      await _openPage(p.id);
+                      if (!mounted) return;
+                    }
+                    if (kind == 'balloon') {
+                      _bringBalloonToFront(id);
+                      setState(() => _selectedBalloonId = id);
+                    } else {
+                      _bringTextToFront(id);
+                      setState(() => _selectedTextId = id);
+                    }
+                  },
+                  onHoverTop: isCurrent
+                      ? (id) {
+                          if (id != _sidebarHoveredTopId) {
+                            setState(() => _sidebarHoveredTopId = id);
+                          }
+                        }
+                      : null,
+                  onStyleTop: (kind, id) async {
+                    if (!isCurrent) {
+                      await _openPage(p.id);
+                      if (!mounted) return;
+                    }
+                    await _openTopStyle(kind, id);
+                  },
+                  onDeleteTop: (kind, id) async {
+                    if (!isCurrent) {
+                      await _openPage(p.id);
+                      if (!mounted) return;
+                    }
+                    await _deleteTopObject(kind, id);
                   },
                 );
               },
@@ -6071,6 +6209,157 @@ class _PageSetupDialogState extends State<_PageSetupDialog> {
         FilledButton(
           onPressed: () =>
               Navigator.pop(context, (_gutter, _border, _borderColor)),
+          child: const Text('Apply'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Result of the top-object style dialog.
+class _TopStyleResult {
+  const _TopStyleResult({
+    required this.borderWidth,
+    required this.borderColor,
+    required this.onTop,
+    required this.gutterEnabled,
+    required this.gutterWidth,
+  });
+
+  final double borderWidth;
+  final Color borderColor;
+  final bool onTop;
+  final bool gutterEnabled;
+  final double gutterWidth;
+}
+
+/// Border / on-top / gutter dialog for balloon & text-field top objects,
+/// mirroring the per-cell style dialog.
+class _TopStyleDialog extends StatefulWidget {
+  const _TopStyleDialog({
+    required this.title,
+    required this.showGutter,
+    required this.borderWidth,
+    required this.borderColor,
+    required this.onTop,
+    required this.gutterEnabled,
+    required this.gutterWidth,
+  });
+
+  final String title;
+  final bool showGutter;
+  final double borderWidth;
+  final Color borderColor;
+  final bool onTop;
+  final bool gutterEnabled;
+  final double gutterWidth;
+
+  @override
+  State<_TopStyleDialog> createState() => _TopStyleDialogState();
+}
+
+class _TopStyleDialogState extends State<_TopStyleDialog> {
+  late double _bw = widget.borderWidth;
+  late Color _bc = widget.borderColor;
+  late bool _onTop = widget.onTop;
+  late bool _gut = widget.gutterEnabled;
+  late double _gw = widget.gutterWidth;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return AlertDialog(
+      title: Text(widget.title),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              const Text('Border'),
+              const SizedBox(width: 8),
+              _CompactStepper(
+                valueText: _bw.toStringAsFixed(1),
+                decKey: const Key('top-style-border-dec'),
+                incKey: const Key('top-style-border-inc'),
+                decTooltip: 'Decrease border (-0.5 px)',
+                incTooltip: 'Increase border (+0.5 px)',
+                onDec: _bw > 0
+                    ? () => setState(() => _bw = (_bw - 0.5).clamp(0, 24))
+                    : null,
+                onInc: _bw < 24
+                    ? () => setState(() => _bw = (_bw + 0.5).clamp(0, 24))
+                    : null,
+              ),
+              const SizedBox(width: 8),
+              Tooltip(
+                message: 'Border color: ${colorName(_bc)}',
+                child: InkWell(
+                  key: const Key('top-style-color'),
+                  onTap: () async {
+                    final c = await showDialog<Color>(
+                      context: context,
+                      builder: (context) => _InkPaletteDialog(initial: _bc),
+                    );
+                    if (c != null && mounted) setState(() => _bc = c);
+                  },
+                  child: Container(
+                    width: 22,
+                    height: 22,
+                    decoration: BoxDecoration(
+                      color: _bc,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: cs.outline),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          SwitchListTile(
+            key: const Key('top-style-ontop'),
+            value: _onTop,
+            title: const Text('On top of cells'),
+            onChanged: (v) => setState(() => _onTop = v),
+          ),
+          if (widget.showGutter) ...[
+            SwitchListTile(
+              key: const Key('top-style-gutter'),
+              value: _gut,
+              title: const Text('Gutter (inner padding)'),
+              onChanged: (v) => setState(() => _gut = v),
+            ),
+            if (_gut)
+              _CompactStepper(
+                valueText: '${_gw.round()}px',
+                decKey: const Key('top-style-gutter-dec'),
+                incKey: const Key('top-style-gutter-inc'),
+                decTooltip: 'Decrease gutter (-2 px)',
+                incTooltip: 'Increase gutter (+2 px)',
+                onDec: () =>
+                    setState(() => _gw = (_gw - 2).clamp(0, 100).toDouble()),
+                onInc: () =>
+                    setState(() => _gw = (_gw + 2).clamp(0, 100).toDouble()),
+              ),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const Key('top-style-apply'),
+          onPressed: () => Navigator.pop(
+            context,
+            _TopStyleResult(
+              borderWidth: _bw,
+              borderColor: _bc,
+              onTop: _onTop,
+              gutterEnabled: _gut,
+              gutterWidth: _gw,
+            ),
+          ),
           child: const Text('Apply'),
         ),
       ],

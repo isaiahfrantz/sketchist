@@ -16,6 +16,8 @@ class TopObjectsPainter extends CustomPainter {
     required this.vp,
     this.selectedId,
     this.showHandles = false,
+    this.onTopFilter,
+    this.hoveredId,
   });
 
   final List<BalloonSpec> balloons;
@@ -24,6 +26,13 @@ class TopObjectsPainter extends CustomPainter {
   final CanvasViewport vp;
   final String? selectedId;
   final bool showHandles;
+
+  /// When non-null, paint only objects whose `onTop` matches (used to split
+  /// the layer into under-cells / above-cells painters).
+  final bool? onTopFilter;
+
+  /// Object whose border highlights blue (sidebar hover).
+  final String? hoveredId;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -40,17 +49,35 @@ class TopObjectsPainter extends CustomPainter {
     for (final id in ids) {
       final b = bById[id];
       if (b != null) {
+        if (onTopFilter != null && b.onTop != onTopFilter) continue;
         paintBalloonBody(canvas, b,
             vp: vp, selectedId: selectedId, showHandles: showHandles);
+        if (id == hoveredId) {
+          _paintHover(canvas, b.rect);
+        }
         continue;
       }
       final t = tById[id];
       if (t != null) {
+        if (onTopFilter != null && t.onTop != onTopFilter) continue;
         paintTextFieldBody(canvas, t,
             vp: vp, selectedId: selectedId, showHandles: showHandles);
+        if (id == hoveredId) {
+          _paintHover(canvas, t.rect);
+        }
       }
     }
     canvas.restore();
+  }
+
+  /// Blue highlight outline around a hovered top object's border.
+  void _paintHover(Canvas canvas, Rect rect) {
+    final s = vp.scale <= 0 ? 1.0 : vp.scale;
+    final p = Paint()
+      ..color = const Color(0xFF1E88E5)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.5 / s;
+    canvas.drawRect(rect, p);
   }
 
   @override

@@ -4017,4 +4017,57 @@ void main() {
     expect(lettering.updated, hasLength(1));
     expect(lettering.updated.single, contains('"fontSize":34'));
   });
+
+  testWidgets('top objects list in the sidebar with a style dialog',
+      (tester) async {
+    // The sidebar only renders at desktop widths (like other sidebar tests).
+    tester.view.physicalSize = const Size(1600, 1000);
+    addTearDown(tester.view.resetPhysicalSize);
+    final lettering = FakeLetteringBackend();
+    final lib = FakeLibraryBackend(isConfigured: true);
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          lettering: lettering,
+          selectionBackend: FakeSelectionBackend(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Create a balloon; it is listed in the sidebar like a cell.
+    await tester.tap(find.byKey(const Key('balloon-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Speech bubble'));
+    await tester.pumpAndSettle();
+    expect(find.text('Balloon'), findsOneWidget,
+        reason: 'balloons appear in the page cell list');
+
+    final id = RegExp('"id":"([^"]*)"')
+        .firstMatch(lettering.added.single)!
+        .group(1)!;
+    // The row sits inside a lazy ListView; scroll it into the viewport
+    // before tapping its (small) action buttons.
+    await tester.ensureVisible(find.byKey(ValueKey('top-style-$id')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(ValueKey('top-style-$id')));
+    await tester.pumpAndSettle();
+    expect(find.text('Balloon style'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('top-style-border-inc')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('top-style-apply')));
+    await tester.pumpAndSettle();
+    expect(lettering.updated, isNotEmpty,
+        reason: 'style dialog persists the border change');
+    expect(lettering.updated.last, contains('"borderWidth":4.5'));
+  });
 }

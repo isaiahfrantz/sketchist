@@ -58,5 +58,14 @@ void main() {
           '{"id":"x","kind":"balloon","x":0,"y":0,"w":10,"h":10}')!;
       expect(back.tailWidth, 44);
     });
+
+    test('onTop + border round-trip', () {
+      final b2 =
+          b.copyWith(onTop: false, borderHex: '#FF0000', borderWidth: 6);
+      final back = BalloonSpec.tryParse(b2.toJson())!;
+      expect(back.onTop, isFalse);
+      expect(back.borderHex, '#FF0000');
+      expect(back.borderWidth, 6);
+    });
   });
 }

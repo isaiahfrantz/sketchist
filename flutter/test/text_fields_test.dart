@@ -74,5 +74,14 @@ void main() {
       expect(next.w, 250);
       expect(next.h, 140);
     });
+
+    test('onTop + gutter round-trip', () {
+      final t2 = const TextFieldSpec(id: 'x', x: 0, y: 0, w: 10, h: 10)
+          .copyWith(onTop: false, gutterEnabled: true, gutterWidth: 6);
+      final back = TextFieldSpec.tryParse(t2.toJson())!;
+      expect(back.onTop, isFalse);
+      expect(back.gutterEnabled, isTrue);
+      expect(back.gutterWidth, 6);
+    });
   });
 }
