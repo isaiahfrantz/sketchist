@@ -33,7 +33,9 @@ import 'package:sketchist/selection.dart';
 import 'package:sketchist/stamps.dart';
 import 'package:sketchist/viewport.dart';
 
-import 'raster_test.dart' show FakeRasterBackend, kPngB64;
+import 'raster_test.dart'
+    show FakeRasterBackend, kPngB64;
+import 'lettering_test.dart' show FakeLetteringBackend;
 
 class FakeProvidersBackend implements ProvidersBackend {
   FakeProvidersBackend();
@@ -3833,5 +3835,55 @@ void main() {
       ),
       isNull,
     );
+  });
+
+  testWidgets('speech-bubble toolbar adds a balloon top object (letter mode)',
+      (tester) async {
+    final lettering = FakeLetteringBackend();
+    final lib = FakeLibraryBackend(isConfigured: true);
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          lettering: lettering,
+          selectionBackend: FakeSelectionBackend(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // The speech-bubble tool lives in the toolbar and opens a type dropdown.
+    final bubbleBtn = find.byKey(const Key('balloon-button'));
+    expect(bubbleBtn, findsOneWidget,
+        reason: 'speech-bubble tool must be on the toolbar');
+    await tester.tap(bubbleBtn);
+    await tester.pumpAndSettle();
+
+    // Dropdown offers speech + thought balloon types.
+    expect(find.text('Speech bubble'), findsOneWidget);
+    expect(find.text('Thought bubble'), findsOneWidget);
+
+    // Pick a speech bubble -> it is persisted and the balloons layer renders.
+    await tester.tap(find.text('Speech bubble'));
+    await tester.pumpAndSettle();
+    expect(lettering.added, hasLength(1),
+        reason: 'creating a balloon persists it');
+    expect(find.byKey(const Key('balloons-paint')), findsOneWidget,
+        reason: 'the balloon renders in the top-object layer');
+
+    // A thought bubble adds a second top object.
+    await tester.tap(bubbleBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Thought bubble'));
+    await tester.pumpAndSettle();
+    expect(lettering.added, hasLength(2));
   });
 }

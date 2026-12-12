@@ -17,8 +17,10 @@ import 'bridge/cells.dart';
 import 'bridge/library.dart';
 import 'bridge/selection.dart';
 import 'bridge/stroke.dart';
+import 'balloons.dart';
 import 'book_sync_ui.dart';
 import 'cell_editor.dart';
+import 'lettering.dart';
 import 'editor_widgets.dart';
 import 'library.dart';
 import 'orientation.dart';
@@ -559,6 +561,7 @@ class EditorShell extends StatefulWidget {
     this.initialPage,
     this.backend = const FfiRasterBackend(),
     this.library = const FfiLibraryBackend(),
+    this.lettering = const FfiLetteringBackend(),
     this.exportBackend = const FfiExportBackend(),
     this.shareBackend = const PlatformShareBackend(),
     this.providers = const FfiProvidersBackend(),
@@ -571,6 +574,8 @@ class EditorShell extends StatefulWidget {
   });
 
   final BookMetaDto book;
+  /// Lettering/top-object backend (balloons); passed through to [PageEditor].
+  final LetteringBackend lettering;
   final String? initialPage;
   final RasterBackend backend;
 
@@ -668,6 +673,7 @@ class _EditorShellState extends State<EditorShell> {
             initialPage: widget.initialPage,
             backend: widget.backend,
             library: widget.library,
+            lettering: widget.lettering,
             exportBackend: widget.exportBackend,
             shareBackend: widget.shareBackend,
             providers: widget.providers,
@@ -698,6 +704,7 @@ class PageEditor extends StatefulWidget {
     this.initialPage,
     this.backend = const FfiRasterBackend(),
     this.library = const FfiLibraryBackend(),
+    this.lettering = const FfiLetteringBackend(),
     this.exportBackend = const FfiExportBackend(),
     this.shareBackend = const PlatformShareBackend(),
     this.providers = const FfiProvidersBackend(),
@@ -710,6 +717,9 @@ class PageEditor extends StatefulWidget {
   });
 
   final BookMetaDto book;
+
+  /// Lettering/top-object backend (balloons); injectable for widget tests.
+  final LetteringBackend lettering;
   /// Live book title shown at the top of the left sidebar (falls back to `book.title`).
   final String? bookTitle;
   /// Rename-book callback invoked when tapping the sidebar book title.
@@ -772,6 +782,13 @@ class PageEditorState extends State<PageEditor> {
   // drag-edit, custom polygon placement, and freehand closed-loop drawing.
   String? _selectedCellId;
   String? _hoveredCellId;
+
+  // Balloons (M5 lettering top objects): rendered + edited in 'letter' mode.
+  List<BalloonSpec> _balloons = const [];
+  String? _selectedBalloonId;
+  String? _dragBalloonId;
+  bool _dragBalloonTail = false;
+  Offset _balloonDragGrab = Offset.zero;
   String? _sidebarHoveredCellId;
   bool _vertexEdit = false;
   int? _dragVertex;
@@ -802,7 +819,7 @@ class PageEditorState extends State<PageEditor> {
   String _toolId = 'core.pen';
 
   // Select is the initial tool (mouse pointer; never draws marks).
-  String _mode = 'select'; // select | draw | fill | eyedropper
+  String _mode = 'select'; // select | draw | fill | eyedropper | cellEdit | letter
   String _selShapeTool = 'rect'; // rect | square | ellipse | circle | magic
   SelMaskDto? _selMask;
   ClipDto? _clip;
@@ -821,6 +838,7 @@ class PageEditorState extends State<PageEditor> {
   final GlobalKey _stampBtnKey = GlobalKey();
   final GlobalKey _pageBtnKey = GlobalKey();
   final GlobalKey _cellsBtnKey = GlobalKey();
+  final GlobalKey _balloonBtnKey = GlobalKey();
   final GlobalKey _zoomBtnKey = GlobalKey();
 
   // Custom stamp active selection + transform/tint state.
@@ -2181,6 +2199,7 @@ class PageEditorState extends State<PageEditor> {
     );
     _surface = surface;
     _pageId = id;
+    await _refreshBalloons();
     // slice J: page setup (gutter + border thickness + border color) precedes border render
     final st = await widget.library.fetchPageSetup(widget.book.id, id);
     if (st != null) {
@@ -2440,6 +2459,29 @@ class PageEditorState extends State<PageEditor> {
     await _clipGutters();
   }
 
+  /// Reloads the page's balloon top objects (M5 lettering).
+  Future<void> _refreshBalloons() async {
+    final pid = _pageId;
+    if (pid == null) return;
+    List<String> json = const [];
+    try {
+      json = await widget.lettering.objects(widget.book.id, pid);
+    } catch (_) {
+      // No native lib (widget tests) or a transient store error: degrade to
+      // no balloons rather than failing the whole page open.
+    }
+    if (!mounted) return;
+    setState(() {
+      _balloons = [
+        for (final raw in json) ?BalloonSpec.tryParse(raw),
+      ];
+      if (_selectedBalloonId != null &&
+          !_balloons.any((b) => b.id == _selectedBalloonId)) {
+        _selectedBalloonId = null;
+      }
+    });
+  }
+
   List<ParsedCell> _parseAllCells(List<String> rawList) => [
         for (final raw in rawList) ?parseCellJson(raw),
       ];
@@ -2455,6 +2497,143 @@ class PageEditorState extends State<PageEditor> {
   /// Open the Add Cell shape-chooser dialog: circle/oval, square/rect,
   /// triangle, trapezoid (configurable point count), custom polygon, or
   /// freehand closed-loop drawing.
+  // -- Balloons (M5 lettering top objects) ---------------------------------
+  /// Speech-bubble toolbar dropdown: balloon type. Creating one places it
+  /// near the page center, persists it, and enters letter mode so the tail
+  /// can be dragged to point at the speaker.
+  Future<void> _showBalloonMenu() async {
+    await _commitFloatingPaste();
+    // Capture the menu position before any await so `context` is never read
+    // across an async gap (use_build_context_synchronously).
+    final position = _menuBelow(_balloonBtnKey, width: 210);
+    if (!mounted) return;
+    final type = await showMenu<BalloonType>(
+      context: context,
+      position: position,
+      items: const [
+        PopupMenuItem(
+          value: BalloonType.speech,
+          child: Row(children: [
+            Icon(Icons.chat_bubble_outline, size: 18),
+            SizedBox(width: 8),
+            Text('Speech bubble'),
+          ]),
+        ),
+        PopupMenuItem(
+          value: BalloonType.thought,
+          child: Row(children: [
+            Icon(Icons.filter_vintage, size: 18),
+            SizedBox(width: 8),
+            Text('Thought bubble'),
+          ]),
+        ),
+      ],
+    );
+    if (type != null) await _addBalloon(type);
+  }
+
+  Future<void> _addBalloon(BalloonType type) async {
+    final pid = _pageId;
+    if (pid == null) return;
+    const w = 420.0;
+    const h = 280.0;
+    final b = BalloonSpec(
+      id: 'balloon-${DateTime.now().microsecondsSinceEpoch}',
+      type: type,
+      x: pageW / 2 - w / 2,
+      y: pageH / 2 - h / 2 - 120,
+      w: w,
+      h: h,
+      tailX: pageW / 2 - 40,
+      tailY: pageH / 2 + 220,
+    );
+    try {
+      await widget.lettering.addObject(widget.book.id, pid, b.toJson());
+    } catch (_) {
+      // No native lib (widget tests): keep the in-memory balloon so the UI
+      // still renders/exercises.
+    }
+    if (!mounted) return;
+    setState(() {
+      _balloons = [..._balloons, b];
+      _selectedBalloonId = b.id;
+      _mode = 'letter';
+    });
+  }
+
+  /// Creates a balloon of [type] centered on page point [p] (tap-to-place).
+  Future<void> _balloonAt(BalloonType type, Offset p) async {
+    final pid = _pageId;
+    if (pid == null) return;
+    const w = 420.0;
+    const h = 280.0;
+    final b = BalloonSpec(
+      id: 'balloon-${DateTime.now().microsecondsSinceEpoch}',
+      type: type,
+      x: p.dx - w / 2,
+      y: p.dy - h / 2,
+      w: w,
+      h: h,
+      tailX: p.dx - 40,
+      tailY: p.dy + 220,
+    );
+    try {
+      await widget.lettering.addObject(widget.book.id, pid, b.toJson());
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      _balloons = [..._balloons, b];
+      _selectedBalloonId = b.id;
+      _mode = 'letter';
+    });
+  }
+
+  /// Persists a balloon move / tail drag (called on pointer release).
+  Future<void> _persistBalloon() async {
+    final id = _dragBalloonId;
+    final pid = _pageId;
+    if (id == null || pid == null) return;
+    final b = _balloons.where((b) => b.id == id).toList();
+    if (b.isEmpty) return;
+    try {
+      await widget.lettering.updateObject(
+          widget.book.id, pid, b.first.toJson());
+    } catch (_) {}
+  }
+
+  /// Topmost balloon under [pagePt] (tail handle first, then body). Returns
+  /// null when the pointer misses every balloon.
+  ({BalloonSpec balloon, bool tail})? _hitBalloon(Offset pagePt) {
+    for (final b in _balloons.reversed) {
+      if (balloonHandleHit(pagePt, b, 22 / vp.scale)) {
+        return (balloon: b, tail: true);
+      }
+    }
+    for (final b in _balloons.reversed) {
+      if (balloonBodyHit(pagePt, b)) return (balloon: b, tail: false);
+    }
+    return null;
+  }
+
+  /// Live balloon drag: moves the tail anchor or the whole balloon body to
+  /// follow [pagePt] (offset by the initial grab point). Mutates [_balloons];
+  /// the caller setState's and [_persistBalloon] saves on release.
+  void _moveBalloonDrag(Offset pagePt) {
+    final id = _dragBalloonId;
+    if (id == null) return;
+    final i = _balloons.indexWhere((b) => b.id == id);
+    if (i < 0) return;
+    final b = _balloons[i];
+    if (_dragBalloonTail) {
+      _balloons[i] = b.copyWith(tailX: pagePt.dx - _balloonDragGrab.dx,
+          tailY: pagePt.dy - _balloonDragGrab.dy);
+    } else {
+      final center = pagePt - _balloonDragGrab;
+      _balloons[i] = b.copyWith(
+          x: center.dx - b.w / 2, y: center.dy - b.h / 2);
+    }
+  }
+
   Future<void> _addCell() async {
     final pid = _pageId;
     if (pid == null) return;
@@ -3211,6 +3390,27 @@ class PageEditorState extends State<PageEditor> {
                             }
                             return;
                           }
+                          if (_mode == 'letter') {
+                            final p = vp.screenToPage(e.localPosition);
+                            final hit = _hitBalloon(p);
+                            if (hit != null) {
+                              setState(() {
+                                _selectedBalloonId = hit.balloon.id;
+                                _dragBalloonId = hit.balloon.id;
+                                _dragBalloonTail = hit.tail;
+                                _balloonDragGrab = p -
+                                    (hit.tail
+                                        ? hit.balloon.tailAnchor
+                                        : hit.balloon.center);
+                              });
+                            } else if (_isDrawKind(e.kind)) {
+                              setState(() => _selectedBalloonId = null);
+                              // Tap on empty space places a speech balloon at
+                              // the pointer (letter mode = balloon editing).
+                              _balloonAt(BalloonType.speech, p);
+                            }
+                            return;
+                          }
                           if (_isDrawKind(e.kind)) {
                             _drawing = true;
                             _clock
@@ -3296,6 +3496,11 @@ class PageEditorState extends State<PageEditor> {
                                 _dragPos = vp.screenToPage(e.localPosition));
                             return;
                           }
+                          if (_dragBalloonId != null) {
+                            setState(() => _moveBalloonDrag(
+                                vp.screenToPage(e.localPosition)));
+                            return;
+                          }
                           if (_drawing) _feedSample(e);
                         },
                         onPointerUp: (_) {
@@ -3344,6 +3549,12 @@ class PageEditorState extends State<PageEditor> {
                               _dragPos = null;
                             });
                             if (pos != null) _commitVertex(idx, pos);
+                            return;
+                          }
+                          if (_dragBalloonId != null) {
+                            _dragBalloonId = null;
+                            _dragBalloonTail = false;
+                            _persistBalloon();
                             return;
                           }
                           if (_drawing) {
@@ -3534,6 +3745,18 @@ class PageEditorState extends State<PageEditor> {
                           ),
                         ),
                       ),
+                      if (_balloons.isNotEmpty)
+                        IgnorePointer(
+                          child: CustomPaint(
+                            key: const Key('balloons-paint'),
+                            painter: BalloonsPainter(
+                              balloons: _balloons,
+                              vp: vp,
+                              selectedId: _selectedBalloonId,
+                              showHandles: _mode == 'letter',
+                            ),
+                          ),
+                        ),
                       if (_floatingPaste != null)
                         IgnorePointer(
                           child: CustomPaint(
@@ -3943,6 +4166,33 @@ class PageEditorState extends State<PageEditor> {
                             ? 'magic'
                             : 'select',
                         color: _mode == 'select'
+                            ? Theme.of(context).colorScheme.primary
+                            : null,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            // Speech-bubble tool (M5 lettering): click opens a dropdown of
+            // balloon types; picking one adds it and enters letter mode.
+            Semantics(
+              key: _balloonBtnKey,
+              button: true,
+              selected: _mode == 'letter',
+              label: 'Tool: speech bubble',
+              child: Tooltip(
+                message: 'Speech bubble — choose a type',
+                child: InkWell(
+                  key: const ValueKey('balloon-button'),
+                  onTap: _showBalloonMenu,
+                  child: SizedBox(
+                    width: 44,
+                    height: 44,
+                    child: Center(
+                      child: Icon(
+                        Icons.chat_bubble_outline,
+                        color: _mode == 'letter'
                             ? Theme.of(context).colorScheme.primary
                             : null,
                       ),
