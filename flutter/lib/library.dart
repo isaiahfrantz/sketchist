@@ -20,6 +20,15 @@ abstract class LibraryBackend {
   Future<PageRefDto?> addPage(String bookId);
   Future<bool> deletePage(String bookId, String pageId);
 
+  /// Copy one or more pages from `sourceBookId` into an existing local book
+  /// (`targetBookId`) or a brand-new local book (`newBookTitle`).
+  Future<BookMetaDto> copyPages(
+    String sourceBookId,
+    List<String> pageIds, {
+    String? targetBookId,
+    String? newBookTitle,
+  });
+
   /// Cells on a page as JSON strings (geometry for rendering + ids).
   Future<List<String>> cells(String bookId, String pageId);
   Future<String?> addCell(String bookId, String pageId);
@@ -128,6 +137,20 @@ class FfiLibraryBackend implements LibraryBackend {
   @override
   Future<bool> deletePage(String bookId, String pageId) =>
       libraryDeletePage(bookId: bookId, pageId: pageId);
+
+  @override
+  Future<BookMetaDto> copyPages(
+    String sourceBookId,
+    List<String> pageIds, {
+    String? targetBookId,
+    String? newBookTitle,
+  }) =>
+      libraryCopyPages(
+        sourceBookId: sourceBookId,
+        pageIds: pageIds,
+        targetBookId: targetBookId,
+        newBookTitle: newBookTitle,
+      );
 
   @override
   Future<List<String>> cells(String bookId, String pageId) =>

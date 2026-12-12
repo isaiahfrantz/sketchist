@@ -56,6 +56,7 @@ class FakeProvidersBackend implements ProvidersBackend {
     ),
   ].toList();
   String activeKind = 'local';
+  String? syncTargetId;
   final Map<String, Map<String, String>> configs = {};
   int syncCalls = 0;
   final syncKinds = <String?>[];
@@ -68,6 +69,15 @@ class FakeProvidersBackend implements ProvidersBackend {
   );
   Completer<SyncSummary>? pendingSync;
   Completer<ProviderTestResult>? pendingTest;
+
+  // Book sync (.books/) fake state & call logs
+  final List<BookSyncRow> bookSyncRows = [];
+  final Map<String, List<RemoteCopyRow>> remoteCopiesByBook = {};
+  final List<(String, bool)> pushBookCalls = [];
+  final List<(String, String?, String?, bool)> pullBookCalls = [];
+  final List<String> offloadBookCalls = [];
+  final List<(String, List<String>)> deleteRemoteCopyCalls = [];
+  final List<(String?, bool)> setSyncTargetCalls = [];
 
   static String _kindLabel(String kind) => switch (kind) {
         'local' => 'Local folder',
@@ -212,6 +222,130 @@ class FakeProvidersBackend implements ProvidersBackend {
   Future<void> setActive(String kind) async => activeKind = kind;
 
   @override
+  Future<String?> syncTarget() async => syncTargetId;
+
+  @override
+  Future<ProviderTestResult> setSyncTarget(
+    String? id, {
+    bool createBooksDir = true,
+  }) async {
+    setSyncTargetCalls.add((id, createBooksDir));
+    syncTargetId = (id == null || id.isEmpty) ? null : id;
+    for (var i = 0; i < rows.length; i++) {
+      final r = rows[i];
+      rows[i] = ProviderRow(
+        id: r.id,
+        name: r.name,
+        kind: r.kind,
+        label: r.label,
+        configured: r.configured,
+        available: r.available,
+        url: r.url,
+        user: r.user,
+        folder: r.folder,
+        isSyncTarget: syncTargetId != null && r.id == syncTargetId,
+      );
+    }
+    return ProviderTestResult(
+      ok: true,
+      message: syncTargetId == null
+          ? 'Sync location cleared'
+          : 'Sync location set (.books/ ready)',
+    );
+  }
+
+  @override
+  Future<BookSyncListResult> listBookSync() async {
+    if (syncTargetId == null) {
+      return const BookSyncListResult(
+        ok: false,
+        error: 'No sync location designated.',
+      );
+    }
+    final target = rows.where((r) => r.id == syncTargetId).firstOrNull;
+    return BookSyncListResult(
+      ok: true,
+      targetId: syncTargetId!,
+      targetLabel: target?.label ?? syncTargetId!,
+      books: List.of(bookSyncRows),
+    );
+  }
+
+  @override
+  Future<BookSyncActionResult> pushBook(
+    String bookId, {
+    bool force = false,
+  }) async {
+    pushBookCalls.add((bookId, force));
+    return BookSyncActionResult(
+      ok: true,
+      bookId: bookId,
+      savedRemoteCopyId: force ? 'copy-backup-push' : null,
+      filesTransferred: 2,
+      message: 'Pushed $bookId',
+    );
+  }
+
+  @override
+  Future<BookSyncActionResult> pullBook(
+    String bookId, {
+    String? copyId,
+    String? pullAsTitle,
+    bool force = false,
+  }) async {
+    pullBookCalls.add((bookId, copyId, pullAsTitle, force));
+    return BookSyncActionResult(
+      ok: true,
+      bookId: bookId,
+      createdBookId: pullAsTitle != null ? 'book-pull-as' : null,
+      savedRemoteCopyId: (pullAsTitle == null && force) ? 'copy-backup-pull' : null,
+      filesTransferred: 2,
+      message: pullAsTitle != null
+          ? "Pulled copy as '$pullAsTitle'"
+          : 'Pulled $bookId',
+    );
+  }
+
+  @override
+  Future<BookSyncActionResult> offloadBook(String bookId) async {
+    offloadBookCalls.add(bookId);
+    return BookSyncActionResult(
+      ok: true,
+      bookId: bookId,
+      filesTransferred: 2,
+      message: 'Offloaded $bookId',
+    );
+  }
+
+  @override
+  Future<RemoteCopiesResult> remoteCopies(String bookId) async {
+    final copies = remoteCopiesByBook[bookId] ?? const [];
+    final target = rows.where((r) => r.id == syncTargetId).firstOrNull;
+    return RemoteCopiesResult(
+      hasSyncTarget: syncTargetId != null,
+      targetLabel: target?.label ?? '',
+      copies: List.of(copies),
+    );
+  }
+
+  @override
+  Future<BookSyncActionResult> deleteRemoteCopies(
+    String bookId,
+    List<String> copyIds,
+  ) async {
+    deleteRemoteCopyCalls.add((bookId, List.of(copyIds)));
+    remoteCopiesByBook[bookId]?.removeWhere((c) {
+      final k = c.isPrimary ? 'primary' : c.copyId;
+      return copyIds.contains(k) || copyIds.contains(c.copyId);
+    });
+    return BookSyncActionResult(
+      ok: true,
+      bookId: bookId,
+      message: 'Deleted ${copyIds.length} remote copies',
+    );
+  }
+
+  @override
   Future<SyncSummary> sync({String? bookPrefix, String? kind}) async {
     syncCalls++;
     syncKinds.add(kind);
@@ -315,6 +449,41 @@ class FakeLibraryBackend implements LibraryBackend {
   Future<bool> deleteBook(String id) async {
     books.removeWhere((b) => b.id == id);
     return true;
+  }
+
+  final List<
+      ({
+        String sourceBookId,
+        List<String> pageIds,
+        String? targetBookId,
+        String? newBookTitle,
+      })> copyPagesCalls = [];
+
+  @override
+  Future<BookMetaDto> copyPages(
+    String sourceBookId,
+    List<String> pageIds, {
+    String? targetBookId,
+    String? newBookTitle,
+  }) async {
+    copyPagesCalls.add((
+      sourceBookId: sourceBookId,
+      pageIds: List.of(pageIds),
+      targetBookId: targetBookId,
+      newBookTitle: newBookTitle,
+    ));
+    BookMetaDto dst;
+    if (targetBookId != null) {
+      dst = books.firstWhere((b) => b.id == targetBookId);
+    } else {
+      dst = (await createBook(newBookTitle ?? 'Copied'))!;
+    }
+    final list = pagesByBook.putIfAbsent(dst.id, () => []);
+    for (var i = 0; i < pageIds.length; i++) {
+      final pid = 'p${list.length + 1}';
+      list.add(PageRefDto(id: pid, docId: '${dst.id}--$pid'));
+    }
+    return dst;
   }
 
   @override
@@ -3386,6 +3555,228 @@ void main() {
       findsOneWidget,
       reason: 'core.pen renders the custom click-pen vector glyph',
     );
+  });
+
+  testWidgets(
+      'designate sync location, manage books in BookSyncDialog (push/pull/pull-as/offload), and selectively delete remote copies',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final lib = FakeLibraryBackend(isConfigured: true);
+    final b1 = (await lib.createBook('Episode One'))!;
+    await lib.addPage(b1.id);
+    final prov = FakeProvidersBackend();
+    await prov.configure(
+      'webdav',
+      name: 'Home NAS',
+      url: 'dav://192.168.1.203:30035/gutterpen',
+      user: 'alice',
+      pass: 'pw',
+    );
+    final epId = prov.activeKind;
+
+    // 1. Designate endpoint as sync location via StorageDialog.
+    await tester.pumpWidget(
+      MaterialApp(
+        home: BookshelfScreen(
+          library: lib,
+          providers: prov,
+          backend: FakeRasterBackend(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Storage providers'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(Key('storage-sync-target-$epId')));
+    await tester.pumpAndSettle();
+    expect(prov.syncTargetId, epId);
+    expect(prov.setSyncTargetCalls.last, (epId, true));
+    expect(find.text('Sync location'), findsOneWidget);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+
+    // Seed local + remote-only + multi-copy books for BookSyncDialog.
+    prov.bookSyncRows.addAll([
+      BookSyncRow(
+        bookId: b1.id,
+        title: 'Episode One',
+        localExists: true,
+        localPageCount: 2,
+        localSha256: 'aaaa1111aaaa1111',
+        remoteExists: true,
+        remotePageCount: 2,
+        remoteSha256: 'bbbb2222bbbb2222',
+        status: 'diverged',
+        changedFiles: 2,
+        remoteCopies: const [
+          RemoteCopyRow(
+            copyId: '',
+            isPrimary: true,
+            label: 'Primary',
+            title: 'Episode One',
+            pageCount: 2,
+            bookSha256: 'bbbb2222bbbb2222',
+          ),
+          RemoteCopyRow(
+            copyId: 'copy-2026-push',
+            isPrimary: false,
+            label: 'Remote snapshot before push',
+            title: 'Episode One',
+            pageCount: 1,
+            bookSha256: 'cccc3333cccc3333',
+          ),
+        ],
+      ),
+      const BookSyncRow(
+        bookId: 'remote-offloaded',
+        title: 'Offloaded Vol 2',
+        localExists: false,
+        remoteExists: true,
+        remotePageCount: 4,
+        remoteSha256: 'dddd4444dddd4444',
+        status: 'remoteOnly',
+        remoteCopies: [
+          RemoteCopyRow(
+            copyId: '',
+            isPrimary: true,
+            label: 'Primary',
+            title: 'Offloaded Vol 2',
+            pageCount: 4,
+            bookSha256: 'dddd4444dddd4444',
+          ),
+        ],
+      ),
+    ]);
+    prov.remoteCopiesByBook[b1.id] = List.of(prov.bookSyncRows.first.remoteCopies);
+
+    // 2. Open BookSyncDialog from Home Sync button.
+    await tester.tap(find.byKey(const Key('shelf-sync-btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('Book sync'), findsOneWidget);
+    expect(find.text('Episode One'), findsWidgets);
+    expect(find.text('Offloaded Vol 2'), findsOneWidget);
+
+    // Select Episode One -> Push (force = true because SHAs differ).
+    await tester.tap(find.byKey(Key('book-sync-check-${b1.id}')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('book-sync-push-btn')));
+    await tester.pumpAndSettle();
+    expect(prov.pushBookCalls.last, (b1.id, true));
+
+    // Switch remote copy dropdown to backup copy and Pull as a new local book.
+    await tester.tap(find.byKey(Key('book-sync-copy-${b1.id}')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Remote snapshot before push').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('book-sync-pull-as-btn')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('pull-as-title-field')),
+      'Episode One Alt',
+    );
+    await tester.tap(find.byKey(const Key('pull-as-confirm-btn')));
+    await tester.pumpAndSettle();
+    expect(
+      prov.pullBookCalls.last,
+      (b1.id, 'copy-2026-push', 'Episode One Alt', false),
+    );
+
+    // Offload Episode One (sync + remove local).
+    await tester.tap(find.byKey(const Key('book-sync-offload-btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('offload-confirm-btn')));
+    await tester.pumpAndSettle();
+    expect(prov.offloadBookCalls, [b1.id]);
+
+    // Close BookSyncDialog.
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+
+    // 3. Delete book on Home shelf when remote copies exist: choose 1 of 2 copies.
+    await tester.tap(find.byTooltip('Delete Episode One'));
+    await tester.pumpAndSettle();
+    expect(find.text('Delete book?'), findsOneWidget);
+    expect(find.byKey(const Key('delete-remote-copy-primary')), findsOneWidget);
+    expect(
+      find.byKey(const Key('delete-remote-copy-copy-2026-push')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const Key('delete-remote-copy-copy-2026-push')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('delete-book-confirm-btn')));
+    await tester.pumpAndSettle();
+    expect(lib.books.any((b) => b.id == b1.id), isFalse);
+    expect(prov.deleteRemoteCopyCalls.last.$1, b1.id);
+    expect(prov.deleteRemoteCopyCalls.last.$2, ['copy-2026-push']);
+  });
+
+  testWidgets(
+      'editor Page -> Copy pages copies selected pages to another local book or a new local book',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final lib = FakeLibraryBackend(isConfigured: true);
+    final src = (await lib.createBook('Main Comic'))!;
+    final other = (await lib.createBook('Anthology'))!;
+    await lib.addPage(src.id);
+    await lib.addPage(src.id);
+    await lib.addPage(other.id);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: src,
+          library: lib,
+          backend: FakeRasterBackend(),
+          selectionBackend: FakeSelectionBackend(),
+          templateLoader: () async => const [],
+          cellShapeLoader: (_) async => const [],
+          toolLoader: () async => const [],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Copy both pages to the existing local book "Anthology".
+    await tester.tap(find.text('Page'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('page-menu-copy')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('copy-pages-confirm-btn')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('copy-pages-select-all')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('copy-pages-confirm-btn')));
+    await tester.pumpAndSettle();
+
+    expect(lib.copyPagesCalls.length, 1);
+    expect(lib.copyPagesCalls.first.sourceBookId, src.id);
+    expect(lib.copyPagesCalls.first.pageIds, ['p1', 'p2']);
+    expect(lib.copyPagesCalls.first.targetBookId, other.id);
+    expect(lib.copyPagesCalls.first.newBookTitle, isNull);
+
+    // 2. Copy current page to a brand-new local book.
+    await tester.tap(find.text('Page'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('page-menu-copy')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('copy-dest-new')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('copy-new-book-title')),
+      'Bonus Issue',
+    );
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+
+    expect(lib.copyPagesCalls.length, 2);
+    expect(lib.copyPagesCalls.last.pageIds, ['p1']);
+    expect(lib.copyPagesCalls.last.targetBookId, isNull);
+    expect(lib.copyPagesCalls.last.newBookTitle, 'Bonus Issue');
   });
 
   test('formatUpdatedAt renders human dates', () {

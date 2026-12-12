@@ -7,8 +7,8 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `kind_key`, `kind_of`, `load_configs`, `migrate_legacy_providers_file`, `platform_available`, `providers_config_path`, `read_providers_file`, `resolve_endpoint_key`, `save_configs`, `slug_for_endpoint`, `write_providers_file`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `action_to_dto`, `copy_to_dto`, `entry_to_dto`, `kind_key`, `kind_of`, `load_configs`, `migrate_legacy_providers_file`, `platform_available`, `providers_config_path`, `read_providers_file`, `resolve_endpoint_key`, `resolve_sync_target_cfg`, `save_configs`, `slug_for_endpoint`, `write_providers_file`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Local + every configured named remote endpoint + unconfigured placeholders
 /// for remote kinds that have no configured endpoint yet.
@@ -41,6 +41,68 @@ Future<void> providersSetActive({required String kind}) =>
 Future<String> providersActive() =>
     RustLib.instance.api.crateProvidersProvidersActive();
 
+/// The designated remote book-sync endpoint id (None when unset).
+Future<String?> providersSyncTarget() =>
+    RustLib.instance.api.crateProvidersProvidersSyncTarget();
+
+/// Designate (or clear with `None`) a configured remote endpoint as the book
+/// sync location. When `create_books_dir` is true and an endpoint is selected,
+/// creates the `.books/` folder on the remote host before saving.
+Future<ProviderTestDto> providersSetSyncTarget({
+  String? id,
+  required bool createBooksDir,
+}) => RustLib.instance.api.crateProvidersProvidersSetSyncTarget(
+  id: id,
+  createBooksDir: createBooksDir,
+);
+
+/// List all known local & remote books with SHA-256 sync status against the
+/// designated sync location's `.books/` directory.
+Future<BookSyncListDto> bookSyncList() =>
+    RustLib.instance.api.crateProvidersBookSyncList();
+
+/// Push a local book to `.books/<book_id>/` on the designated sync host.
+Future<BookSyncActionDto> bookSyncPush({
+  required String bookId,
+  required bool force,
+}) => RustLib.instance.api.crateProvidersBookSyncPush(
+  bookId: bookId,
+  force: force,
+);
+
+/// Pull a book (primary or selected `copy_id`) from `.books/<book_id>/`.
+/// Pass `pull_as_title: Some(title)` to pull as a brand-new local book copy.
+Future<BookSyncActionDto> bookSyncPull({
+  required String bookId,
+  String? copyId,
+  String? pullAsTitle,
+  required bool force,
+}) => RustLib.instance.api.crateProvidersBookSyncPull(
+  bookId: bookId,
+  copyId: copyId,
+  pullAsTitle: pullAsTitle,
+  force: force,
+);
+
+/// Offload a local book: push to designated sync host, verify SHA-256, and
+/// remove the local copy.
+Future<BookSyncActionDto> bookSyncOffload({required String bookId}) =>
+    RustLib.instance.api.crateProvidersBookSyncOffload(bookId: bookId);
+
+/// List remote copies of `book_id` on the designated sync host (used by the
+/// Delete book dialog to offer selective remote copy deletion).
+Future<RemoteCopiesListDto> bookSyncRemoteCopies({required String bookId}) =>
+    RustLib.instance.api.crateProvidersBookSyncRemoteCopies(bookId: bookId);
+
+/// Delete zero or more selected remote copies of `book_id` from `.books/`.
+Future<BookSyncActionDto> bookSyncDeleteRemoteCopies({
+  required String bookId,
+  required List<String> copyIds,
+}) => RustLib.instance.api.crateProvidersBookSyncDeleteRemoteCopies(
+  bookId: bookId,
+  copyIds: copyIds,
+);
+
 /// Two-way sync of the local library against the chosen endpoint `kind` (either
 /// a specific endpoint `id` or legacy kind key; defaults to the active endpoint).
 Future<SyncReportDto> providersSync({String? bookPrefix, String? kind}) =>
@@ -48,6 +110,173 @@ Future<SyncReportDto> providersSync({String? bookPrefix, String? kind}) =>
       bookPrefix: bookPrefix,
       kind: kind,
     );
+
+/// Result of a push / pull / offload / delete-remote-copies action.
+class BookSyncActionDto {
+  final bool ok;
+  final String bookId;
+  final String? createdBookId;
+  final String? savedRemoteCopyId;
+  final int filesTransferred;
+  final String message;
+  final List<String> errors;
+  final List<String> trace;
+
+  const BookSyncActionDto({
+    required this.ok,
+    required this.bookId,
+    this.createdBookId,
+    this.savedRemoteCopyId,
+    required this.filesTransferred,
+    required this.message,
+    required this.errors,
+    required this.trace,
+  });
+
+  @override
+  int get hashCode =>
+      ok.hashCode ^
+      bookId.hashCode ^
+      createdBookId.hashCode ^
+      savedRemoteCopyId.hashCode ^
+      filesTransferred.hashCode ^
+      message.hashCode ^
+      errors.hashCode ^
+      trace.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BookSyncActionDto &&
+          runtimeType == other.runtimeType &&
+          ok == other.ok &&
+          bookId == other.bookId &&
+          createdBookId == other.createdBookId &&
+          savedRemoteCopyId == other.savedRemoteCopyId &&
+          filesTransferred == other.filesTransferred &&
+          message == other.message &&
+          errors == other.errors &&
+          trace == other.trace;
+}
+
+/// One book's local vs remote sync status in the Home Book Sync dialog.
+class BookSyncEntryDto {
+  final String bookId;
+  final String title;
+  final bool localExists;
+  final int localPageCount;
+  final String localUpdatedAt;
+  final BigInt localModifiedMs;
+  final String localSha256;
+  final bool remoteExists;
+  final int remotePageCount;
+  final String remoteUpdatedAt;
+  final BigInt remoteModifiedMs;
+  final String remoteSha256;
+
+  /// One of `"inSync"`, `"localOnly"`, `"remoteOnly"`, `"localNewer"`,
+  /// `"remoteNewer"`, `"diverged"`.
+  final String status;
+  final int changedFiles;
+  final List<RemoteCopyDto> remoteCopies;
+
+  const BookSyncEntryDto({
+    required this.bookId,
+    required this.title,
+    required this.localExists,
+    required this.localPageCount,
+    required this.localUpdatedAt,
+    required this.localModifiedMs,
+    required this.localSha256,
+    required this.remoteExists,
+    required this.remotePageCount,
+    required this.remoteUpdatedAt,
+    required this.remoteModifiedMs,
+    required this.remoteSha256,
+    required this.status,
+    required this.changedFiles,
+    required this.remoteCopies,
+  });
+
+  @override
+  int get hashCode =>
+      bookId.hashCode ^
+      title.hashCode ^
+      localExists.hashCode ^
+      localPageCount.hashCode ^
+      localUpdatedAt.hashCode ^
+      localModifiedMs.hashCode ^
+      localSha256.hashCode ^
+      remoteExists.hashCode ^
+      remotePageCount.hashCode ^
+      remoteUpdatedAt.hashCode ^
+      remoteModifiedMs.hashCode ^
+      remoteSha256.hashCode ^
+      status.hashCode ^
+      changedFiles.hashCode ^
+      remoteCopies.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BookSyncEntryDto &&
+          runtimeType == other.runtimeType &&
+          bookId == other.bookId &&
+          title == other.title &&
+          localExists == other.localExists &&
+          localPageCount == other.localPageCount &&
+          localUpdatedAt == other.localUpdatedAt &&
+          localModifiedMs == other.localModifiedMs &&
+          localSha256 == other.localSha256 &&
+          remoteExists == other.remoteExists &&
+          remotePageCount == other.remotePageCount &&
+          remoteUpdatedAt == other.remoteUpdatedAt &&
+          remoteModifiedMs == other.remoteModifiedMs &&
+          remoteSha256 == other.remoteSha256 &&
+          status == other.status &&
+          changedFiles == other.changedFiles &&
+          remoteCopies == other.remoteCopies;
+}
+
+/// Listing response for the Book Sync dialog.
+class BookSyncListDto {
+  final bool ok;
+  final String targetId;
+  final String targetLabel;
+  final List<BookSyncEntryDto> books;
+  final String error;
+  final List<String> trace;
+
+  const BookSyncListDto({
+    required this.ok,
+    required this.targetId,
+    required this.targetLabel,
+    required this.books,
+    required this.error,
+    required this.trace,
+  });
+
+  @override
+  int get hashCode =>
+      ok.hashCode ^
+      targetId.hashCode ^
+      targetLabel.hashCode ^
+      books.hashCode ^
+      error.hashCode ^
+      trace.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BookSyncListDto &&
+          runtimeType == other.runtimeType &&
+          ok == other.ok &&
+          targetId == other.targetId &&
+          targetLabel == other.targetLabel &&
+          books == other.books &&
+          error == other.error &&
+          trace == other.trace;
+}
 
 /// One storage endpoint row for the picker in the UI.
 class ProviderInfoDto {
@@ -67,6 +296,9 @@ class ProviderInfoDto {
   final String user;
   final String folder;
 
+  /// True when this endpoint is designated as the book sync location (`.books/`).
+  final bool isSyncTarget;
+
   const ProviderInfoDto({
     required this.id,
     required this.name,
@@ -77,6 +309,7 @@ class ProviderInfoDto {
     required this.url,
     required this.user,
     required this.folder,
+    required this.isSyncTarget,
   });
 
   @override
@@ -89,7 +322,8 @@ class ProviderInfoDto {
       available.hashCode ^
       url.hashCode ^
       user.hashCode ^
-      folder.hashCode;
+      folder.hashCode ^
+      isSyncTarget.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -104,7 +338,8 @@ class ProviderInfoDto {
           available == other.available &&
           url == other.url &&
           user == other.user &&
-          folder == other.folder;
+          folder == other.folder &&
+          isSyncTarget == other.isSyncTarget;
 }
 
 /// Result of testing a storage endpoint's reachability and credentials.
@@ -130,6 +365,91 @@ class ProviderTestDto {
           ok == other.ok &&
           message == other.message &&
           trace == other.trace;
+}
+
+/// Remote copies lookup result for the Delete Book confirmation dialog.
+class RemoteCopiesListDto {
+  final bool hasSyncTarget;
+  final String targetLabel;
+  final List<RemoteCopyDto> copies;
+  final String error;
+  final List<String> trace;
+
+  const RemoteCopiesListDto({
+    required this.hasSyncTarget,
+    required this.targetLabel,
+    required this.copies,
+    required this.error,
+    required this.trace,
+  });
+
+  @override
+  int get hashCode =>
+      hasSyncTarget.hashCode ^
+      targetLabel.hashCode ^
+      copies.hashCode ^
+      error.hashCode ^
+      trace.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is RemoteCopiesListDto &&
+          runtimeType == other.runtimeType &&
+          hasSyncTarget == other.hasSyncTarget &&
+          targetLabel == other.targetLabel &&
+          copies == other.copies &&
+          error == other.error &&
+          trace == other.trace;
+}
+
+/// One remote copy (primary or backup) of a book in `.books/<bookId>/`.
+class RemoteCopyDto {
+  /// Empty string for the primary copy; non-empty id for additional copies.
+  final String copyId;
+  final bool isPrimary;
+  final String label;
+  final String title;
+  final int pageCount;
+  final String updatedAt;
+  final BigInt modifiedMs;
+  final String bookSha256;
+
+  const RemoteCopyDto({
+    required this.copyId,
+    required this.isPrimary,
+    required this.label,
+    required this.title,
+    required this.pageCount,
+    required this.updatedAt,
+    required this.modifiedMs,
+    required this.bookSha256,
+  });
+
+  @override
+  int get hashCode =>
+      copyId.hashCode ^
+      isPrimary.hashCode ^
+      label.hashCode ^
+      title.hashCode ^
+      pageCount.hashCode ^
+      updatedAt.hashCode ^
+      modifiedMs.hashCode ^
+      bookSha256.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is RemoteCopyDto &&
+          runtimeType == other.runtimeType &&
+          copyId == other.copyId &&
+          isPrimary == other.isPrimary &&
+          label == other.label &&
+          title == other.title &&
+          pageCount == other.pageCount &&
+          updatedAt == other.updatedAt &&
+          modifiedMs == other.modifiedMs &&
+          bookSha256 == other.bookSha256;
 }
 
 /// Sync outcome for the UI.

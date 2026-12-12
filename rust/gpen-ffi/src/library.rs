@@ -395,6 +395,120 @@ fn purge_doc_tree(store: &mut LocalFsStore, doc_id: &str) {
     }
 }
 
+/// Copy every file under `docs/<src_doc>/` to `docs/<dst_doc>/` (tiles + undo/redo history).
+fn copy_doc_tree(store: &mut LocalFsStore, src_doc: &str, dst_doc: &str) -> Result<(), String> {
+    let src_prefix = format!("docs/{src_doc}/");
+    let dst_prefix = format!("docs/{dst_doc}/");
+    for key in store.list(&src_prefix) {
+        if let Some(rel) = key.strip_prefix(&src_prefix) {
+            if let Some(bytes) = store.read(&key) {
+                store.write(&format!("{dst_prefix}{rel}"), &bytes)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Copy one or more pages from `source_book_id` into either an existing local
+/// book (`target_book_id`) or a brand-new local book (`new_book_title`).
+/// Copies vector scenes (cells, objects, setup), page raster tiles, cell
+/// canvas rasters, and persisted undo/redo history.
+#[frb]
+pub fn library_copy_pages(
+    source_book_id: String,
+    page_ids: Vec<String>,
+    target_book_id: Option<String>,
+    new_book_title: Option<String>,
+) -> Result<BookMetaDto, String> {
+    if !gpen_storage::valid_id(&source_book_id) {
+        return Err("Invalid source book id".into());
+    }
+    if page_ids.is_empty() {
+        return Err("Select at least one page to copy".into());
+    }
+    for pid in &page_ids {
+        if !gpen_storage::valid_id(pid) {
+            return Err(format!("Invalid page id: {pid}"));
+        }
+    }
+    with_local_store(|store| {
+        let src_file = LibraryStore::new(store)
+            .load_book(&source_book_id)
+            .ok_or_else(|| format!("Source book '{source_book_id}' not found locally"))?;
+
+        // Collect requested source pages in order, verifying each exists.
+        let mut src_pages: Vec<PageVector> = Vec::with_capacity(page_ids.len());
+        for pid in &page_ids {
+            let p = src_file
+                .pages
+                .get(pid)
+                .ok_or_else(|| format!("Page '{pid}' not found in source book"))?;
+            src_pages.push(p.clone());
+        }
+
+        // Load target local book OR create a brand-new local book.
+        let mut dst_file = if let Some(tid) = target_book_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !gpen_storage::valid_id(tid) {
+                return Err("Invalid target book id".into());
+            }
+            LibraryStore::new(store)
+                .load_book(tid)
+                .ok_or_else(|| format!("Target book '{tid}' not found locally"))?
+        } else {
+            let title = new_book_title
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("");
+            if title.is_empty() {
+                return Err("Provide a target local book or a new book title".into());
+            }
+            LibraryStore::new(store).create_book(title)?
+        };
+        let dst_book_id = dst_file.meta.id.clone();
+
+        // Allocate fresh page ids in the destination book and copy doc trees.
+        let mut doc_copies: Vec<(String, String)> = Vec::new();
+        for src_page in src_pages {
+            let src_pid = src_page.id.clone();
+            let mut n = dst_file.page_order.len() + 1;
+            let mut dst_pid = format!("p{n}");
+            while dst_file.pages.contains_key(&dst_pid) {
+                n += 1;
+                dst_pid = format!("p{n}");
+            }
+            let mut cloned = src_page.clone();
+            cloned.id = dst_pid.clone();
+            dst_file.page_order.push(dst_pid.clone());
+            dst_file.pages.insert(dst_pid.clone(), cloned);
+
+            doc_copies.push((
+                page_doc_id(&source_book_id, &src_pid),
+                page_doc_id(&dst_book_id, &dst_pid),
+            ));
+            for cell in &src_page.cells {
+                if let Some(cid) = cell.get("id").and_then(|v| v.as_str()) {
+                    if gpen_storage::valid_id(cid) {
+                        doc_copies.push((
+                            cell_doc_id(&source_book_id, &src_pid, cid),
+                            cell_doc_id(&dst_book_id, &dst_pid, cid),
+                        ));
+                    }
+                }
+            }
+        }
+
+        for (src_doc, dst_doc) in &doc_copies {
+            copy_doc_tree(store, src_doc, dst_doc)?;
+        }
+        LibraryStore::new(store).save_book(&mut dst_file)?;
+        Ok(to_dto(&dst_file.meta))
+    })
+}
+
 /// Cells on a page (vector layer) as JSON strings, in placement order;
 /// Dart parses geometry for rendering and ids for the cell list.
 #[frb]
@@ -563,17 +677,18 @@ pub fn doc_page_open(book_id: String, page_id: String) -> u32 {
             PagePersistence::load(grid, store, &doc);
         });
     });
+    crate::stroke::load_history_for_surface(surface, &doc);
     surface
 }
 
-/// Persist a surface's dirty tiles under the page's raster doc.
+/// Persist a surface's dirty tiles (and undo/redo history) under the page's raster doc.
 #[frb]
 pub fn doc_page_save(surface: u32, book_id: String, page_id: String) -> bool {
     if !gpen_storage::valid_id(&book_id) || !gpen_storage::valid_id(&page_id) {
         return false;
     }
     let doc = page_doc_id(&book_id, &page_id);
-    crate::surface::with_grid(surface, |grid| {
+    let tiles_ok = crate::surface::with_grid(surface, |grid| {
         // save_pending (not the upload drain set): stroke_push/page_stamp
         // drain `dirty` for Dart uploads; saves track their own pending set.
         let keys = grid.take_save_pending();
@@ -586,7 +701,11 @@ pub fn doc_page_save(surface: u32, book_id: String, page_id: String) -> bool {
             persist.save_now(store)
         })
     })
-    .unwrap_or(false)
+    .unwrap_or(false);
+    if tiles_ok {
+        crate::stroke::save_history_for_surface(surface, &doc);
+    }
+    tiles_ok
 }
 
 #[cfg(test)]
@@ -839,6 +958,137 @@ mod tests {
         let list = library_list();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].title, "New Title");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn history_persists_across_page_close_and_reopen() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("gpen-lib-hist-{nanos}"));
+        set_config_dir_for_test(root.join("cfg"));
+        library_configure_storage(root.to_string_lossy().into_owned());
+        let book = library_create_book("Hist".into()).unwrap();
+        let page = library_add_page(book.id.clone()).unwrap();
+
+        let s1 = doc_page_open(book.id.clone(), page.id.clone());
+        let sess = crate::stroke::stroke_open(s1, "core.pen".into(), None);
+        assert_ne!(sess, 0);
+        crate::stroke::stroke_push(
+            sess,
+            vec![crate::stroke::SampleDto {
+                x: 80.0,
+                y: 80.0,
+                t: 0.0,
+                pressure: 0.8,
+                pointer_kind: crate::stroke::PointerKindDto::Pen,
+                buttons: 1,
+                tilt_x: 0.0,
+                tilt_y: 0.0,
+            }],
+        );
+        assert!(crate::stroke::stroke_close(sess));
+        assert_eq!(crate::stroke::surface_history(s1).undo, 1);
+        assert!(doc_page_save(s1, book.id.clone(), page.id.clone()));
+        crate::surface::surface_close(s1);
+
+        // Reopen page: persisted undo history is restored from history.json.
+        let s2 = doc_page_open(book.id.clone(), page.id.clone());
+        assert_eq!(crate::stroke::surface_history(s2).undo, 1);
+        let undone = crate::stroke::surface_undo(s2);
+        assert!(!undone.is_empty());
+        assert_eq!(crate::stroke::surface_history(s2).undo, 0);
+        assert_eq!(crate::stroke::surface_history(s2).redo, 1);
+        crate::surface::surface_close(s2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn copy_pages_copies_vector_rasters_and_history_to_existing_or_new_local_book() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("gpen-lib-copypages-{nanos}"));
+        set_config_dir_for_test(root.join("cfg"));
+        library_configure_storage(root.to_string_lossy().into_owned());
+
+        let src = library_create_book("Source".into()).unwrap();
+        let p1 = library_add_page(src.id.clone()).unwrap();
+        let p2 = library_add_page(src.id.clone()).unwrap();
+        let c1 = library_add_cell(src.id.clone(), p1.id.clone()).unwrap();
+
+        // Draw ink + create undo history on p1
+        let s1 = doc_page_open(src.id.clone(), p1.id.clone());
+        let sess = crate::stroke::stroke_open(s1, "core.pen".into(), None);
+        crate::stroke::stroke_push(
+            sess,
+            vec![crate::stroke::SampleDto {
+                x: 120.0,
+                y: 120.0,
+                t: 0.0,
+                pressure: 0.8,
+                pointer_kind: crate::stroke::PointerKindDto::Pen,
+                buttons: 1,
+                tilt_x: 0.0,
+                tilt_y: 0.0,
+            }],
+        );
+        crate::stroke::stroke_close(sess);
+        assert!(doc_page_save(s1, src.id.clone(), p1.id.clone()));
+        crate::surface::surface_close(s1);
+
+        // Copy p1 + p2 into an existing local book
+        let dst = library_create_book("Existing Local".into()).unwrap();
+        let existing_p1 = library_add_page(dst.id.clone()).unwrap();
+        assert_eq!(existing_p1.id, "p1");
+        let res = library_copy_pages(
+            src.id.clone(),
+            vec![p1.id.clone(), p2.id.clone()],
+            Some(dst.id.clone()),
+            None,
+        )
+        .expect("copy into existing local book");
+        assert_eq!(res.id, dst.id);
+        let dst_pages = library_pages(dst.id.clone());
+        assert_eq!(dst_pages.len(), 3, "existing p1 + 2 copied pages");
+        assert_eq!(dst_pages[1].id, "p2");
+        assert!(library_cells(dst.id.clone(), "p2".into())[0].contains(&c1));
+
+        // Verify raster ink & undo history landed on dst p2
+        let ds = doc_page_open(dst.id.clone(), "p2".into());
+        assert_eq!(crate::stroke::surface_history(ds).undo, 1);
+        let px = crate::selection::page_pixel(ds, 120, 120).unwrap();
+        assert!(px[3] > 0, "copied page must preserve raster ink");
+        crate::surface::surface_close(ds);
+
+        // Copy p1 into a brand-new book
+        let created = library_copy_pages(
+            src.id.clone(),
+            vec![p1.id.clone()],
+            None,
+            Some("Spinoff Book".into()),
+        )
+        .expect("copy into new book");
+        assert_eq!(created.title, "Spinoff Book");
+        assert_eq!(library_pages(created.id.clone()).len(), 1);
+        let ns = doc_page_open(created.id.clone(), "p1".into());
+        assert_eq!(crate::stroke::surface_history(ns).undo, 1);
+        crate::surface::surface_close(ns);
+
+        // Remote-only / non-existent target book id must be rejected
+        assert!(library_copy_pages(
+            src.id.clone(),
+            vec![p1.id.clone()],
+            Some("remote-only-book".into()),
+            None,
+        )
+        .is_err());
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }

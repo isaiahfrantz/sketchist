@@ -17,6 +17,7 @@ import 'bridge/cells.dart';
 import 'bridge/library.dart';
 import 'bridge/selection.dart';
 import 'bridge/stroke.dart';
+import 'book_sync_ui.dart';
 import 'cell_editor.dart';
 import 'editor_widgets.dart';
 import 'library.dart';
@@ -377,6 +378,27 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
         actions: [
           const ScreenRotateButton(),
           IconButton(
+            key: const Key('shelf-sync-btn'),
+            icon: const Icon(Icons.sync),
+            tooltip: 'Sync books',
+            onPressed: () async {
+              await showDialog<void>(
+                context: context,
+                builder: (_) => BookSyncDialog(
+                  providers: widget.providers,
+                  onOpenStorageSettings: (ctx) => showDialog<void>(
+                    context: ctx,
+                    builder: (_) => StorageDialog(providers: widget.providers),
+                  ),
+                  onDeleteLocalBook: (id) async {
+                    await widget.library.deleteBook(id);
+                  },
+                ),
+              );
+              if (mounted) _load();
+            },
+          ),
+          IconButton(
             key: const Key('shelf-import-btn'),
             icon: const Icon(Icons.cloud_download_outlined),
             tooltip: 'Import from endpoint',
@@ -389,7 +411,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
             },
           ),
           IconButton(
-            icon: const Icon(Icons.cloud_sync_outlined),
+            icon: const Icon(Icons.storage_outlined),
             tooltip: 'Storage providers',
             onPressed: () async {
               await showDialog<void>(
@@ -486,32 +508,33 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                         // UX-R3-02: never delete a book (and all its pages) on a
                         // single unconfirmed tap.
                         onPressed: () async {
-                          final ok = await showDialog<bool>(
+                          final choice = await showDialog<DeleteBookChoice>(
                             context: context,
-                            builder: (context) => AlertDialog(
-                              title: const Text('Delete book?'),
-                              content: Text(
-                                '"${b.title}" and all of its pages will be '
-                                'deleted permanently.',
-                              ),
-                              actions: [
-                                TextButton(
-                                  onPressed: () =>
-                                      Navigator.of(context).pop(false),
-                                  child: const Text('Cancel'),
-                                ),
-                                FilledButton(
-                                  onPressed: () =>
-                                      Navigator.of(context).pop(true),
-                                  child: const Text('Delete'),
-                                ),
-                              ],
+                            builder: (_) => DeleteBookWithRemoteDialog(
+                              bookId: b.id,
+                              bookTitle: b.title,
+                              localExists: true,
+                              providers: widget.providers,
                             ),
                           );
-                          if (ok ?? false) {
+                          if (choice == null) return;
+                          if (choice.deleteLocal) {
                             await widget.library.deleteBook(b.id);
-                            _load();
                           }
+                          if (choice.remoteCopyIds.isNotEmpty) {
+                            final del = await widget.providers
+                                .deleteRemoteCopies(b.id, choice.remoteCopyIds);
+                            if (context.mounted && !del.ok && del.errors.isNotEmpty) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'Remote delete error: ${del.errors.join("; ")}',
+                                  ),
+                                ),
+                              );
+                            }
+                          }
+                          if (mounted) _load();
                         },
                       ),
                     ],
@@ -1785,6 +1808,16 @@ class PageEditorState extends State<PageEditor> {
             Text('Clear'),
           ]),
         ),
+        PopupMenuItem(
+          key: const Key('page-menu-copy'),
+          value: 'copy',
+          enabled: _pages.isNotEmpty,
+          child: const Row(children: [
+            Icon(Icons.content_copy_outlined, size: 18),
+            SizedBox(width: 8),
+            Text('Copy pages…'),
+          ]),
+        ),
       ],
     );
     if (!mounted || choice == null) return;
@@ -1802,6 +1835,55 @@ class PageEditorState extends State<PageEditor> {
       if (ok) {
         await _clearPage(removeCells: removeCells);
       }
+    } else if (choice == 'copy') {
+      await _copyPagesToBook();
+    }
+  }
+
+  Future<void> _copyPagesToBook() async {
+    if (_pages.isEmpty) return;
+    await _commitFloatingPaste();
+    await _feedQ;
+    final s = _surface;
+    final pid = _pageId;
+    if (s != null && pid != null) {
+      await widget.library.pageSave(s, widget.book.id, pid);
+    }
+    // Load ONLY local books (remote-only offloaded books never appear here).
+    final allLocal = await widget.library.list();
+    if (!mounted) return;
+    final others = allLocal.where((b) => b.id != widget.book.id).toList();
+    final sel = await showDialog<CopyPagesSelection>(
+      context: context,
+      builder: (_) => CopyPagesDialog(
+        sourceBookTitle: widget.bookTitle ?? widget.book.title,
+        pages: _pages,
+        initialPageId: _pageId,
+        otherLocalBooks: others,
+      ),
+    );
+    if (sel == null || sel.pageIds.isEmpty || !mounted) return;
+    try {
+      final dst = await widget.library.copyPages(
+        widget.book.id,
+        sel.pageIds,
+        targetBookId: sel.targetBookId,
+        newBookTitle: sel.newBookTitle,
+      );
+      if (!mounted) return;
+      final n = sel.pageIds.length;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Copied $n page${n == 1 ? '' : 's'} to "${dst.title}"',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Copy pages failed: $e')),
+      );
     }
   }
 
@@ -5807,6 +5889,8 @@ class _TraceBox extends StatelessWidget {
 class _StorageDialogState extends State<StorageDialog> {
   List<ProviderRow> _rows = const [];
   String _active = 'local';
+  String? _syncTargetId;
+  bool _setAsSyncTargetOnSave = false;
   String _kind = 'local';
   String? _editingId;
   final TextEditingController _name = TextEditingController();
@@ -5876,6 +5960,7 @@ class _StorageDialogState extends State<StorageDialog> {
   Future<void> _load() async {
     final rows = await widget.providers.list();
     final active = await widget.providers.active();
+    final syncTarget = await widget.providers.syncTarget();
     if (!mounted) return;
     ProviderRow? activeRow;
     for (final r in rows) {
@@ -5895,11 +5980,13 @@ class _StorageDialogState extends State<StorageDialog> {
     setState(() {
       _rows = rows;
       _active = active;
+      _syncTargetId = syncTarget;
       _kind = activeRow?.kind ?? 'local';
       if (activeRow != null &&
           activeRow.configured &&
           activeRow.kind != 'local') {
         _editingId = activeRow.id;
+        _setAsSyncTargetOnSave = activeRow.isSyncTarget || activeRow.id == syncTarget;
         _name.text = activeRow.name;
         _url.text = activeRow.url;
         _user.text = activeRow.user;
@@ -5908,6 +5995,7 @@ class _StorageDialogState extends State<StorageDialog> {
         _token.clear();
       } else {
         _editingId = null;
+        _setAsSyncTargetOnSave = false;
         _name.clear();
         _url.clear();
         _user.clear();
@@ -5922,6 +6010,7 @@ class _StorageDialogState extends State<StorageDialog> {
     setState(() {
       _editingId = row.id;
       _kind = row.kind;
+      _setAsSyncTargetOnSave = row.isSyncTarget || row.id == _syncTargetId;
       _name.text = row.name;
       _url.text = row.url;
       _user.text = row.user;
@@ -5939,6 +6028,7 @@ class _StorageDialogState extends State<StorageDialog> {
         : (opts.any((o) => o.kind == 'webdav') ? 'webdav' : 'local');
     setState(() {
       _editingId = null;
+      _setAsSyncTargetOnSave = false;
       _kind = defaultKind;
       _name.clear();
       _url.clear();
@@ -5948,6 +6038,40 @@ class _StorageDialogState extends State<StorageDialog> {
       _folder.clear();
       _report = '';
     });
+  }
+
+  Future<void> _toggleSyncTarget(ProviderRow row) async {
+    final clearing = row.isSyncTarget || row.id == _syncTargetId;
+    final label = row.name.isEmpty ? row.label : row.name;
+    setState(() {
+      _busy = true;
+      _busyLabel = clearing
+          ? 'Clearing sync location…'
+          : 'Setting "$label" as sync location & creating .books/…';
+      _report = '';
+      _trace = const [];
+      _hasError = false;
+    });
+    try {
+      final res = await widget.providers.setSyncTarget(
+        clearing ? null : row.id,
+        createBooksDir: !clearing,
+      );
+      if (!mounted) return;
+      setState(() {
+        _report = res.message;
+        _trace = res.trace;
+        _hasError = !res.ok;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _report = 'Sync location update failed: $e';
+        _hasError = true;
+      });
+    }
+    if (mounted) setState(() => _busy = false);
+    await _load();
   }
 
   Future<void> _save() async {
@@ -6033,10 +6157,42 @@ class _StorageDialogState extends State<StorageDialog> {
         folder: _folder.text,
       );
       if (!mounted) return;
+      String? syncNote;
+      if (_kind != 'local' && _setAsSyncTargetOnSave) {
+        final savedId = await widget.providers.active();
+        if (!mounted) return;
+        setState(() => _busyLabel = 'Creating .books/ sync folder…');
+        final sr = await widget.providers.setSyncTarget(
+          savedId,
+          createBooksDir: true,
+        );
+        if (!mounted) return;
+        if (sr.trace.isNotEmpty) {
+          _trace = [..._trace, ...sr.trace];
+        }
+        if (!sr.ok) {
+          setState(() {
+            _report = 'Saved endpoint, but sync setup failed: ${sr.message}';
+            _hasError = true;
+          });
+          setState(() => _busy = false);
+          await _load();
+          return;
+        }
+        syncNote = '.books/ sync location ready';
+      } else if (_editingId != null &&
+          _editingId == _syncTargetId &&
+          !_setAsSyncTargetOnSave) {
+        await widget.providers.setSyncTarget(null, createBooksDir: false);
+      }
       final label = trimmedName.isEmpty ? _kind : trimmedName;
+      final extra = [
+        if (testMsg != null && testMsg.isNotEmpty) testMsg,
+        ?syncNote,
+      ].join(' · ');
       setState(() {
-        _report = testMsg != null && testMsg.isNotEmpty
-            ? 'Saved and activated: $label ($testMsg)'
+        _report = extra.isNotEmpty
+            ? 'Saved and activated: $label ($extra)'
             : 'Saved and activated: $label';
         _hasError = false;
       });
@@ -6202,10 +6358,35 @@ class _StorageDialogState extends State<StorageDialog> {
                         child: ListTile(
                           dense: true,
                           selected: _editingId == r.id,
-                          title: Text(
-                            '${r.name.isEmpty ? r.label : r.name}'
-                            '${r.id == _active ? ' (active)' : ''}',
-                            overflow: TextOverflow.ellipsis,
+                          title: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  '${r.name.isEmpty ? r.label : r.name}'
+                                  '${r.id == _active ? ' (active)' : ''}',
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              if (r.isSyncTarget || r.id == _syncTargetId)
+                                Container(
+                                  margin: const EdgeInsets.only(left: 6),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 1,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: theme.colorScheme.primaryContainer,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    'Sync location',
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      color:
+                                          theme.colorScheme.onPrimaryContainer,
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ),
                           subtitle: Text(
                             '${_kindLabel(r.kind)}'
@@ -6217,6 +6398,26 @@ class _StorageDialogState extends State<StorageDialog> {
                           trailing: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
+                              IconButton(
+                                key: Key('storage-sync-target-${r.id}'),
+                                icon: Icon(
+                                  (r.isSyncTarget || r.id == _syncTargetId)
+                                      ? Icons.cloud_done
+                                      : Icons.cloud_done_outlined,
+                                  size: 18,
+                                  color:
+                                      (r.isSyncTarget || r.id == _syncTargetId)
+                                          ? theme.colorScheme.primary
+                                          : null,
+                                ),
+                                tooltip: (r.isSyncTarget ||
+                                        r.id == _syncTargetId)
+                                    ? 'Clear as sync location'
+                                    : 'Designate as sync location (.books/)',
+                                onPressed: _busy
+                                    ? null
+                                    : () => _toggleSyncTarget(r),
+                              ),
                               IconButton(
                                 key: Key('storage-sync-${r.id}'),
                                 icon: const Icon(Icons.sync, size: 18),
@@ -6355,6 +6556,19 @@ class _StorageDialogState extends State<StorageDialog> {
                   decoration: const InputDecoration(labelText: 'Folder id'),
                 ),
               ],
+              if (_kind == 'webdav' || _kind == 'googleDrive')
+                CheckboxListTile(
+                  key: const Key('storage-use-sync-target-checkbox'),
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  value: _setAsSyncTargetOnSave,
+                  onChanged: _busy
+                      ? null
+                      : (v) => setState(
+                          () => _setAsSyncTargetOnSave = v ?? false),
+                  title: const Text('Use as book sync location (.books/)'),
+                ),
               if (_kind == 'iCloud')
                 const Padding(
                   padding: EdgeInsets.only(top: 8),

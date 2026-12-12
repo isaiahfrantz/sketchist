@@ -10,6 +10,10 @@ use std::collections::HashMap;
 
 use flutter_rust_bridge::frb;
 
+use gpen_storage::book_sync::{
+    delete_remote_copies, ensure_books_root, list_book_sync_status, list_remote_copies,
+    offload_book, pull_book, push_book, BookSyncActionReport, BookSyncEntry, RemoteCopyInfo,
+};
 use gpen_storage::providers::{
     build_remote, normalize_webdav_url, sync_two_way, LiveTransport, ProviderConfig, ProviderKind,
 };
@@ -61,11 +65,16 @@ fn migrate_legacy_providers_file() {
     crate::library::with_local_store(|s| s.remove(LEGACY_PROVIDERS_PATH));
 }
 
-fn load_configs() -> (String, HashMap<String, ProviderConfig>) {
+fn load_configs() -> (String, Option<String>, HashMap<String, ProviderConfig>) {
     migrate_legacy_providers_file();
     let v = read_providers_file(&providers_config_path())
         .unwrap_or_else(|| serde_json::json!({}));
     let active = v["active"].as_str().unwrap_or("local").to_string();
+    let sync_target = v["syncTarget"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "local")
+        .map(String::from);
     let mut configs: HashMap<String, ProviderConfig> = HashMap::new();
     if let Some(obj) = v["configs"].as_object() {
         for (k, val) in obj {
@@ -80,15 +89,20 @@ fn load_configs() -> (String, HashMap<String, ProviderConfig>) {
             }
         }
     }
-    (active, configs)
+    let valid_sync = sync_target.filter(|id| configs.contains_key(id));
+    (active, valid_sync, configs)
 }
 
 fn save_configs(
     active: &str,
+    sync_target: Option<&str>,
     configs: &HashMap<String, ProviderConfig>,
 ) -> Result<(), String> {
     let mut map = serde_json::Map::new();
     map.insert("active".into(), serde_json::json!(active));
+    if let Some(st) = sync_target.filter(|s| !s.trim().is_empty() && *s != "local") {
+        map.insert("syncTarget".into(), serde_json::json!(st));
+    }
     let mut cvals = serde_json::Map::new();
     for (k, c) in configs {
         cvals.insert(
@@ -180,6 +194,8 @@ pub struct ProviderInfoDto {
     pub url: String,
     pub user: String,
     pub folder: String,
+    /// True when this endpoint is designated as the book sync location (`.books/`).
+    pub is_sync_target: bool,
 }
 
 /// Sync outcome for the UI.
@@ -206,7 +222,7 @@ pub struct ProviderTestDto {
 /// for remote kinds that have no configured endpoint yet.
 #[frb]
 pub fn providers_list() -> Vec<ProviderInfoDto> {
-    let (_, configs) = load_configs();
+    let (_, sync_target, configs) = load_configs();
     let mut out = vec![ProviderInfoDto {
         id: "local".into(),
         name: "Local folder".into(),
@@ -217,6 +233,7 @@ pub fn providers_list() -> Vec<ProviderInfoDto> {
         url: String::new(),
         user: String::new(),
         folder: String::new(),
+        is_sync_target: false,
     }];
 
     // Collect all configured remote endpoints sorted stably by (kind, name, id).
@@ -260,6 +277,7 @@ pub fn providers_list() -> Vec<ProviderInfoDto> {
             url: cfg.url.clone(),
             user: cfg.user.clone(),
             folder: cfg.folder.clone(),
+            is_sync_target: sync_target.as_deref() == Some(id.as_str()),
         });
     }
 
@@ -284,6 +302,7 @@ pub fn providers_list() -> Vec<ProviderInfoDto> {
             url: String::new(),
             user: String::new(),
             folder: String::new(),
+            is_sync_target: false,
         });
     }
     out
@@ -299,7 +318,7 @@ pub fn providers_configure(config_json: String) -> Result<(), String> {
     if cfg.kind == ProviderKind::WebDav {
         cfg.url = normalize_webdav_url(&cfg.url);
     }
-    let mut configs = load_configs().1;
+    let (_, sync_target, mut configs) = load_configs();
     let trimmed_id = cfg.id.trim().to_string();
     // Preserve saved secrets when editing an existing endpoint and leaving
     // password / access token blank in the UI form.
@@ -313,7 +332,7 @@ pub fn providers_configure(config_json: String) -> Result<(), String> {
     }
     cfg.validate()?;
     if cfg.kind == ProviderKind::Local {
-        return save_configs("local", &configs);
+        return save_configs("local", sync_target.as_deref(), &configs);
     }
 
     let trimmed_name = cfg.name.trim().to_string();
@@ -352,7 +371,7 @@ pub fn providers_configure(config_json: String) -> Result<(), String> {
     cfg.id = target_id.clone();
     cfg.name = final_name;
     configs.insert(target_id.clone(), cfg);
-    save_configs(&target_id, &configs)
+    save_configs(&target_id, sync_target.as_deref(), &configs)
 }
 
 /// Probe an endpoint's reachability and credentials without saving it.
@@ -373,7 +392,7 @@ pub fn providers_test(config_json: String) -> ProviderTestDto {
     if cfg.kind == ProviderKind::WebDav {
         cfg.url = normalize_webdav_url(&cfg.url);
     }
-    let configs = load_configs().1;
+    let configs = load_configs().2;
     let trimmed_id = cfg.id.trim().to_string();
     if let Some(prev) = configs.get(&trimmed_id).filter(|p| p.kind == cfg.kind) {
         if cfg.pass.is_empty() {
@@ -417,7 +436,7 @@ pub fn providers_test(config_json: String) -> ProviderTestDto {
 /// Remove a configured remote endpoint by its unique `id`.
 #[frb]
 pub fn providers_delete(id: String) -> Result<(), String> {
-    let (active, mut configs) = load_configs();
+    let (active, sync_target, mut configs) = load_configs();
     if id == "local" {
         return Err("Local folder cannot be deleted".into());
     }
@@ -429,7 +448,12 @@ pub fn providers_delete(id: String) -> Result<(), String> {
     } else {
         active
     };
-    save_configs(&next_active, &configs)
+    let next_sync = if sync_target.as_deref() == Some(id.as_str()) {
+        None
+    } else {
+        sync_target
+    };
+    save_configs(&next_active, next_sync.as_deref(), &configs)
 }
 
 /// Resolve an endpoint id OR legacy provider kind key to the stored config key.
@@ -451,13 +475,13 @@ fn resolve_endpoint_key<'a>(
 #[frb]
 pub fn providers_set_active(kind: String) -> Result<(), String> {
     if kind == "local" {
-        let (_, configs) = load_configs();
-        return save_configs("local", &configs);
+        let (_, sync_target, configs) = load_configs();
+        return save_configs("local", sync_target.as_deref(), &configs);
     }
-    let (_, configs) = load_configs();
+    let (_, sync_target, configs) = load_configs();
     if let Some(resolved) = resolve_endpoint_key(&kind, &configs) {
         let owned = resolved.to_string();
-        return save_configs(&owned, &configs);
+        return save_configs(&owned, sync_target.as_deref(), &configs);
     }
     if let Some(k) = kind_of(&kind) {
         return Err(format!("{} is not configured", k.label()));
@@ -471,6 +495,402 @@ pub fn providers_active() -> String {
     load_configs().0
 }
 
+/// The designated remote book-sync endpoint id (None when unset).
+#[frb]
+pub fn providers_sync_target() -> Option<String> {
+    load_configs().1
+}
+
+/// Designate (or clear with `None`) a configured remote endpoint as the book
+/// sync location. When `create_books_dir` is true and an endpoint is selected,
+/// creates the `.books/` folder on the remote host before saving.
+#[frb]
+pub fn providers_set_sync_target(
+    id: Option<String>,
+    create_books_dir: bool,
+) -> ProviderTestDto {
+    let (active, _, configs) = load_configs();
+    let Some(raw_id) = id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+        return match save_configs(&active, None, &configs) {
+            Ok(()) => ProviderTestDto {
+                ok: true,
+                message: "Sync location cleared".into(),
+                trace: Vec::new(),
+            },
+            Err(e) => ProviderTestDto {
+                ok: false,
+                message: e,
+                trace: Vec::new(),
+            },
+        };
+    };
+    if raw_id == "local" {
+        return ProviderTestDto {
+            ok: false,
+            message: "Choose a remote storage endpoint as the sync location".into(),
+            trace: Vec::new(),
+        };
+    }
+    let Some(resolved) = resolve_endpoint_key(&raw_id, &configs).map(String::from) else {
+        return ProviderTestDto {
+            ok: false,
+            message: format!("Unknown endpoint: {raw_id}"),
+            trace: Vec::new(),
+        };
+    };
+    let cfg = configs[&resolved].clone();
+    let mut trace = Vec::new();
+    if create_books_dir {
+        let mut remote = build_remote(&cfg, Box::new(LiveTransport));
+        match ensure_books_root(remote.as_mut()) {
+            Ok(t) => trace = t,
+            Err(e) => {
+                trace = remote.take_trace();
+                return ProviderTestDto {
+                    ok: false,
+                    message: format!("Could not initialize .books/ on '{}': {e}", cfg.name),
+                    trace,
+                };
+            }
+        }
+    }
+    match save_configs(&active, Some(&resolved), &configs) {
+        Ok(()) => ProviderTestDto {
+            ok: true,
+            message: format!("Sync location set to '{}' (.books/ ready)", cfg.name),
+            trace,
+        },
+        Err(e) => ProviderTestDto {
+            ok: false,
+            message: e,
+            trace,
+        },
+    }
+}
+
+/// One remote copy (primary or backup) of a book in `.books/<bookId>/`.
+#[frb]
+#[derive(Clone, Debug, PartialEq)]
+pub struct RemoteCopyDto {
+    /// Empty string for the primary copy; non-empty id for additional copies.
+    pub copy_id: String,
+    pub is_primary: bool,
+    pub label: String,
+    pub title: String,
+    pub page_count: u32,
+    pub updated_at: String,
+    pub modified_ms: u64,
+    pub book_sha256: String,
+}
+
+/// One book's local vs remote sync status in the Home Book Sync dialog.
+#[frb]
+#[derive(Clone, Debug, PartialEq)]
+pub struct BookSyncEntryDto {
+    pub book_id: String,
+    pub title: String,
+    pub local_exists: bool,
+    pub local_page_count: u32,
+    pub local_updated_at: String,
+    pub local_modified_ms: u64,
+    pub local_sha256: String,
+    pub remote_exists: bool,
+    pub remote_page_count: u32,
+    pub remote_updated_at: String,
+    pub remote_modified_ms: u64,
+    pub remote_sha256: String,
+    /// One of `"inSync"`, `"localOnly"`, `"remoteOnly"`, `"localNewer"`,
+    /// `"remoteNewer"`, `"diverged"`.
+    pub status: String,
+    pub changed_files: u32,
+    pub remote_copies: Vec<RemoteCopyDto>,
+}
+
+/// Listing response for the Book Sync dialog.
+#[frb]
+#[derive(Clone, Debug, PartialEq)]
+pub struct BookSyncListDto {
+    pub ok: bool,
+    pub target_id: String,
+    pub target_label: String,
+    pub books: Vec<BookSyncEntryDto>,
+    pub error: String,
+    pub trace: Vec<String>,
+}
+
+/// Result of a push / pull / offload / delete-remote-copies action.
+#[frb]
+#[derive(Clone, Debug, PartialEq)]
+pub struct BookSyncActionDto {
+    pub ok: bool,
+    pub book_id: String,
+    pub created_book_id: Option<String>,
+    pub saved_remote_copy_id: Option<String>,
+    pub files_transferred: u32,
+    pub message: String,
+    pub errors: Vec<String>,
+    pub trace: Vec<String>,
+}
+
+/// Remote copies lookup result for the Delete Book confirmation dialog.
+#[frb]
+#[derive(Clone, Debug, PartialEq)]
+pub struct RemoteCopiesListDto {
+    pub has_sync_target: bool,
+    pub target_label: String,
+    pub copies: Vec<RemoteCopyDto>,
+    pub error: String,
+    pub trace: Vec<String>,
+}
+
+fn copy_to_dto(c: RemoteCopyInfo) -> RemoteCopyDto {
+    RemoteCopyDto {
+        copy_id: c.copy_id,
+        is_primary: c.is_primary,
+        label: c.label,
+        title: c.title,
+        page_count: c.page_count as u32,
+        updated_at: c.updated_at,
+        modified_ms: c.modified_ms,
+        book_sha256: c.book_sha256,
+    }
+}
+
+fn entry_to_dto(e: BookSyncEntry) -> BookSyncEntryDto {
+    BookSyncEntryDto {
+        book_id: e.book_id,
+        title: e.title,
+        local_exists: e.local_exists,
+        local_page_count: e.local_page_count as u32,
+        local_updated_at: e.local_updated_at,
+        local_modified_ms: e.local_modified_ms,
+        local_sha256: e.local_sha256,
+        remote_exists: e.remote_exists,
+        remote_page_count: e.remote_page_count as u32,
+        remote_updated_at: e.remote_updated_at,
+        remote_modified_ms: e.remote_modified_ms,
+        remote_sha256: e.remote_sha256,
+        status: e.status.as_str().to_string(),
+        changed_files: e.changed_files as u32,
+        remote_copies: e.remote_copies.into_iter().map(copy_to_dto).collect(),
+    }
+}
+
+fn action_to_dto(r: BookSyncActionReport) -> BookSyncActionDto {
+    BookSyncActionDto {
+        ok: r.ok,
+        book_id: r.book_id,
+        created_book_id: r.created_book_id,
+        saved_remote_copy_id: r.saved_remote_copy_id,
+        files_transferred: r.files_transferred as u32,
+        message: r.message,
+        errors: r.errors,
+        trace: r.trace,
+    }
+}
+
+fn resolve_sync_target_cfg() -> Result<(String, String, ProviderConfig), String> {
+    let (_, sync_target, configs) = load_configs();
+    let Some(id) = sync_target else {
+        return Err("No sync location designated. Open Storage providers and designate a remote endpoint as the sync location.".into());
+    };
+    let Some(cfg) = configs.get(&id).cloned() else {
+        return Err(format!("Designated sync location '{id}' no longer exists"));
+    };
+    let label = if cfg.name.trim().is_empty() {
+        cfg.kind.label().to_string()
+    } else {
+        format!("{} ({})", cfg.name, cfg.kind.label())
+    };
+    Ok((id, label, cfg))
+}
+
+/// List all known local & remote books with SHA-256 sync status against the
+/// designated sync location's `.books/` directory.
+#[frb]
+pub fn book_sync_list() -> BookSyncListDto {
+    let (target_id, target_label, cfg) = match resolve_sync_target_cfg() {
+        Ok(v) => v,
+        Err(e) => {
+            return BookSyncListDto {
+                ok: false,
+                target_id: String::new(),
+                target_label: String::new(),
+                books: Vec::new(),
+                error: e,
+                trace: Vec::new(),
+            };
+        }
+    };
+    let mut remote = build_remote(&cfg, Box::new(LiveTransport));
+    let root = std::path::PathBuf::from(crate::library::library_root());
+    let mut local = gpen_storage::LocalFsStore::new(root);
+    match list_book_sync_status(&mut local, remote.as_mut()) {
+        Ok((entries, trace)) => BookSyncListDto {
+            ok: true,
+            target_id,
+            target_label,
+            books: entries.into_iter().map(entry_to_dto).collect(),
+            error: String::new(),
+            trace,
+        },
+        Err(e) => BookSyncListDto {
+            ok: false,
+            target_id,
+            target_label,
+            books: Vec::new(),
+            error: e,
+            trace: remote.take_trace(),
+        },
+    }
+}
+
+/// Push a local book to `.books/<book_id>/` on the designated sync host.
+#[frb]
+pub fn book_sync_push(book_id: String, force: bool) -> BookSyncActionDto {
+    let (_, _, cfg) = match resolve_sync_target_cfg() {
+        Ok(v) => v,
+        Err(e) => {
+            return BookSyncActionDto {
+                ok: false,
+                book_id,
+                created_book_id: None,
+                saved_remote_copy_id: None,
+                files_transferred: 0,
+                message: String::new(),
+                errors: vec![e],
+                trace: Vec::new(),
+            };
+        }
+    };
+    let mut remote = build_remote(&cfg, Box::new(LiveTransport));
+    let root = std::path::PathBuf::from(crate::library::library_root());
+    let mut local = gpen_storage::LocalFsStore::new(root);
+    action_to_dto(push_book(&mut local, remote.as_mut(), &book_id, force))
+}
+
+/// Pull a book (primary or selected `copy_id`) from `.books/<book_id>/`.
+/// Pass `pull_as_title: Some(title)` to pull as a brand-new local book copy.
+#[frb]
+pub fn book_sync_pull(
+    book_id: String,
+    copy_id: Option<String>,
+    pull_as_title: Option<String>,
+    force: bool,
+) -> BookSyncActionDto {
+    let (_, _, cfg) = match resolve_sync_target_cfg() {
+        Ok(v) => v,
+        Err(e) => {
+            return BookSyncActionDto {
+                ok: false,
+                book_id,
+                created_book_id: None,
+                saved_remote_copy_id: None,
+                files_transferred: 0,
+                message: String::new(),
+                errors: vec![e],
+                trace: Vec::new(),
+            };
+        }
+    };
+    let mut remote = build_remote(&cfg, Box::new(LiveTransport));
+    let root = std::path::PathBuf::from(crate::library::library_root());
+    let mut local = gpen_storage::LocalFsStore::new(root);
+    action_to_dto(pull_book(
+        &mut local,
+        remote.as_mut(),
+        &book_id,
+        copy_id.as_deref(),
+        pull_as_title.as_deref(),
+        force,
+    ))
+}
+
+/// Offload a local book: push to designated sync host, verify SHA-256, and
+/// remove the local copy.
+#[frb]
+pub fn book_sync_offload(book_id: String) -> BookSyncActionDto {
+    let (_, _, cfg) = match resolve_sync_target_cfg() {
+        Ok(v) => v,
+        Err(e) => {
+            return BookSyncActionDto {
+                ok: false,
+                book_id,
+                created_book_id: None,
+                saved_remote_copy_id: None,
+                files_transferred: 0,
+                message: String::new(),
+                errors: vec![e],
+                trace: Vec::new(),
+            };
+        }
+    };
+    let mut remote = build_remote(&cfg, Box::new(LiveTransport));
+    let root = std::path::PathBuf::from(crate::library::library_root());
+    let mut local = gpen_storage::LocalFsStore::new(root);
+    action_to_dto(offload_book(&mut local, remote.as_mut(), &book_id))
+}
+
+/// List remote copies of `book_id` on the designated sync host (used by the
+/// Delete book dialog to offer selective remote copy deletion).
+#[frb]
+pub fn book_sync_remote_copies(book_id: String) -> RemoteCopiesListDto {
+    let (_, target_label, cfg) = match resolve_sync_target_cfg() {
+        Ok(v) => v,
+        Err(_) => {
+            return RemoteCopiesListDto {
+                has_sync_target: false,
+                target_label: String::new(),
+                copies: Vec::new(),
+                error: String::new(),
+                trace: Vec::new(),
+            };
+        }
+    };
+    let mut remote = build_remote(&cfg, Box::new(LiveTransport));
+    match list_remote_copies(remote.as_mut(), &book_id) {
+        Ok((copies, trace)) => RemoteCopiesListDto {
+            has_sync_target: true,
+            target_label,
+            copies: copies.into_iter().map(copy_to_dto).collect(),
+            error: String::new(),
+            trace,
+        },
+        Err(e) => RemoteCopiesListDto {
+            has_sync_target: true,
+            target_label,
+            copies: Vec::new(),
+            error: e,
+            trace: remote.take_trace(),
+        },
+    }
+}
+
+/// Delete zero or more selected remote copies of `book_id` from `.books/`.
+#[frb]
+pub fn book_sync_delete_remote_copies(
+    book_id: String,
+    copy_ids: Vec<String>,
+) -> BookSyncActionDto {
+    let (_, _, cfg) = match resolve_sync_target_cfg() {
+        Ok(v) => v,
+        Err(e) => {
+            return BookSyncActionDto {
+                ok: false,
+                book_id,
+                created_book_id: None,
+                saved_remote_copy_id: None,
+                files_transferred: 0,
+                message: String::new(),
+                errors: vec![e],
+                trace: Vec::new(),
+            };
+        }
+    };
+    let mut remote = build_remote(&cfg, Box::new(LiveTransport));
+    action_to_dto(delete_remote_copies(remote.as_mut(), &book_id, &copy_ids))
+}
+
 /// Two-way sync of the local library against the chosen endpoint `kind` (either
 /// a specific endpoint `id` or legacy kind key; defaults to the active endpoint).
 #[frb]
@@ -478,7 +898,7 @@ pub fn providers_sync(
     book_prefix: Option<String>,
     kind: Option<String>,
 ) -> SyncReportDto {
-    let (active, configs) = load_configs();
+    let (active, _, configs) = load_configs();
     let target = kind.as_deref().unwrap_or(active.as_str());
     let cfg = if target == "local" {
         ProviderConfig::blank(ProviderKind::Local)
@@ -601,7 +1021,7 @@ mod tests {
             s.write("settings/providers.json", b"{\"active\":\"local\"}")
                 .unwrap();
         });
-        let (active, configs) = load_configs();
+        let (active, _, configs) = load_configs();
         assert_eq!(active, "local");
         assert!(configs.is_empty());
         assert!(
@@ -682,6 +1102,41 @@ mod tests {
             .collect();
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].name, "Home NAS");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn designate_sync_target_persists_and_clears_on_delete() {
+        let (root, _guard) = setup();
+        let ep = serde_json::json!({
+            "kind": "webdav",
+            "name": "Sync NAS",
+            "url": "dav://192.168.1.203:30035/gutterpen",
+            "user": "alice",
+            "pass": "secret",
+            "token": "",
+            "folder": "",
+        })
+        .to_string();
+        assert!(providers_configure(ep).is_ok());
+        assert_eq!(providers_sync_target(), None);
+
+        let ep_id = providers_active();
+        // Offline test: create_books_dir = false verifies config persistence
+        let res = providers_set_sync_target(Some(ep_id.clone()), false);
+        assert!(res.ok, "{res:?}");
+        assert_eq!(providers_sync_target(), Some(ep_id.clone()));
+        let list = providers_list();
+        assert!(
+            list.iter().any(|p| p.id == ep_id && p.is_sync_target),
+            "designated endpoint must advertise is_sync_target"
+        );
+        // Local cannot be designated as sync location
+        assert!(!providers_set_sync_target(Some("local".into()), false).ok);
+
+        // Deleting the designated endpoint clears sync_target
+        assert!(providers_delete(ep_id).is_ok());
+        assert_eq!(providers_sync_target(), None);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

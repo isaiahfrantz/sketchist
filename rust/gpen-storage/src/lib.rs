@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+pub mod book_sync;
 pub mod providers;
 
 /// Page background: blank or a stock/user template id.
@@ -102,6 +103,11 @@ pub trait PageStore {
     /// IMP-03 contract: empty prefix lists everything; a dir prefix lists its
     /// contents (trailing slash tolerated); siblings stay isolated.
     fn list(&self, prefix: &str) -> Vec<String>;
+    /// Optional last-modified timestamp in Unix milliseconds (used by SHA-256
+    /// manifest sync to record per-file modification times).
+    fn modified_ms(&self, _path: &str) -> Option<u64> {
+        None
+    }
 }
 
 /// Filesystem store: atomic writes (sibling temp + rename) so a crash never
@@ -242,6 +248,14 @@ impl PageStore for LocalFsStore {
         }
         out
     }
+
+    fn modified_ms(&self, path: &str) -> Option<u64> {
+        let dest = self.path_for(path).ok()?;
+        let meta = std::fs::metadata(dest).ok()?;
+        let mtime = meta.modified().ok()?;
+        let dur = mtime.duration_since(std::time::UNIX_EPOCH).ok()?;
+        Some(dur.as_millis() as u64)
+    }
 }
 
 /// In-memory store (tests + the web fallback path).
@@ -357,6 +371,18 @@ impl<'a> LibraryStore<'a> {
         }
         self.write_index(&books)?;
         Ok(())
+    }
+
+    /// Update or insert `meta` in `library/index.json` without rewriting
+    /// `books/{id}/book.json` (used by sync pull so the pulled `book.json`
+    /// keeps its exact SHA-256 digest).
+    pub fn upsert_index(&mut self, meta: &BookMeta) -> Result<(), String> {
+        let mut books = self.list_books();
+        match books.iter().position(|b| b.id == meta.id) {
+            Some(i) => books[i] = meta.clone(),
+            None => books.insert(0, meta.clone()),
+        }
+        self.write_index(&books)
     }
 
     pub fn delete_book(&mut self, id: &str) {
@@ -628,6 +654,242 @@ pub mod persistence {
             let _ = grid.take_save_pending();
             n
         }
+    }
+}
+
+/// Persisted per-page undo/redo history stored alongside page tiles at
+/// `docs/{doc_id}/history.json`. Each tile snapshot is PNG-encoded and
+/// base64-wrapped (empty string = unallocated/transparent tile) so history
+/// survives app restarts, syncs cleanly inside `.books/<bookId>/`, and copies
+/// with pages when duplicating pages across books.
+pub mod history {
+    use gpen_format::{decode_tile_png, encode_tile_png};
+    use serde::{Deserialize, Serialize};
+
+    use crate::PageStore;
+
+    /// Bounded history depth per stack (undo / redo) to keep synced bundles lean.
+    pub const MAX_HISTORY_STEPS: usize = 40;
+
+    /// One tile snapshot in a history step: `(tile_key "tx,ty", straight RGBA bytes or empty)`.
+    pub type RawHistoryStep = (Vec<(String, Vec<u8>)>, Vec<(String, Vec<u8>)>);
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct StoredTile {
+        key: String,
+        /// Base64-encoded PNG of `tile_size x tile_size` RGBA, or empty for an
+        /// unallocated transparent tile.
+        png: String,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct StoredStep {
+        before: Vec<StoredTile>,
+        after: Vec<StoredTile>,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct StoredHistory {
+        version: u32,
+        tile_size: u32,
+        undo: Vec<StoredStep>,
+        redo: Vec<StoredStep>,
+    }
+
+    pub fn history_path(doc_id: &str) -> String {
+        format!("docs/{doc_id}/history.json")
+    }
+
+    fn b64_encode(bytes: &[u8]) -> String {
+        const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+        for chunk in bytes.chunks(3) {
+            let b0 = chunk[0] as u32;
+            let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+            let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            out.push(T[((n >> 18) & 63) as usize] as char);
+            out.push(T[((n >> 12) & 63) as usize] as char);
+            out.push(if chunk.len() > 1 {
+                T[((n >> 6) & 63) as usize] as char
+            } else {
+                '='
+            });
+            out.push(if chunk.len() > 2 {
+                T[(n & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+        out
+    }
+
+    fn b64_decode(s: &str) -> Option<Vec<u8>> {
+        fn val(c: u8) -> Option<u8> {
+            match c {
+                b'A'..=b'Z' => Some(c - b'A'),
+                b'a'..=b'z' => Some(c - b'a' + 26),
+                b'0'..=b'9' => Some(c - b'0' + 52),
+                b'+' => Some(62),
+                b'/' => Some(63),
+                _ => None,
+            }
+        }
+        let clean: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+        if clean.is_empty() {
+            return Some(Vec::new());
+        }
+        if !clean.len().is_multiple_of(4) {
+            return None;
+        }
+        let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+        for chunk in clean.chunks(4) {
+            let a = val(chunk[0])? as u32;
+            let b = val(chunk[1])? as u32;
+            let c_pad = chunk[2] == b'=';
+            let d_pad = chunk[3] == b'=';
+            let c = if c_pad { 0 } else { val(chunk[2])? as u32 };
+            let d = if d_pad { 0 } else { val(chunk[3])? as u32 };
+            let n = (a << 18) | (b << 12) | (c << 6) | d;
+            out.push(((n >> 16) & 0xFF) as u8);
+            if !c_pad {
+                out.push(((n >> 8) & 0xFF) as u8);
+            }
+            if !d_pad {
+                out.push((n & 0xFF) as u8);
+            }
+        }
+        Some(out)
+    }
+
+    fn encode_tiles(tiles: &[(String, Vec<u8>)], tile_size: u32) -> Vec<StoredTile> {
+        let mut sorted: Vec<&(String, Vec<u8>)> = tiles.iter().collect();
+        sorted.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut out = Vec::with_capacity(sorted.len());
+        for (k, rgba) in sorted {
+            let png = if rgba.is_empty() {
+                String::new()
+            } else {
+                match encode_tile_png(rgba, tile_size) {
+                    Ok(bytes) => b64_encode(&bytes),
+                    Err(_) => continue,
+                }
+            };
+            out.push(StoredTile {
+                key: k.clone(),
+                png,
+            });
+        }
+        out
+    }
+
+    fn decode_tiles(tiles: &[StoredTile], tile_size: u32) -> Vec<(String, Vec<u8>)> {
+        let mut out = Vec::with_capacity(tiles.len());
+        for t in tiles {
+            if t.png.is_empty() {
+                out.push((t.key.clone(), Vec::new()));
+                continue;
+            }
+            let Some(png) = b64_decode(&t.png) else {
+                continue;
+            };
+            let Ok((rgba, w, h)) = decode_tile_png(&png, tile_size) else {
+                continue;
+            };
+            if (w, h) == (tile_size, tile_size) {
+                out.push((t.key.clone(), rgba));
+            }
+        }
+        out
+    }
+
+    /// Persist a page's undo/redo history into `docs/{doc_id}/history.json`.
+    /// Empty stacks remove any stale file so untouched pages stay minimal.
+    pub fn save_history(
+        store: &mut dyn PageStore,
+        doc_id: &str,
+        tile_size: u32,
+        undo: &[RawHistoryStep],
+        redo: &[RawHistoryStep],
+    ) -> Result<(), String> {
+        if !crate::valid_id(doc_id) {
+            return Err("invalid doc id".into());
+        }
+        let path = history_path(doc_id);
+        if undo.is_empty() && redo.is_empty() {
+            store.remove(&path);
+            return Ok(());
+        }
+        let undo_slice = if undo.len() > MAX_HISTORY_STEPS {
+            &undo[undo.len() - MAX_HISTORY_STEPS..]
+        } else {
+            undo
+        };
+        let redo_slice = if redo.len() > MAX_HISTORY_STEPS {
+            &redo[redo.len() - MAX_HISTORY_STEPS..]
+        } else {
+            redo
+        };
+        let doc = StoredHistory {
+            version: 1,
+            tile_size,
+            undo: undo_slice
+                .iter()
+                .map(|(b, a)| StoredStep {
+                    before: encode_tiles(b, tile_size),
+                    after: encode_tiles(a, tile_size),
+                })
+                .collect(),
+            redo: redo_slice
+                .iter()
+                .map(|(b, a)| StoredStep {
+                    before: encode_tiles(b, tile_size),
+                    after: encode_tiles(a, tile_size),
+                })
+                .collect(),
+        };
+        crate::write_json(store, &path, &doc)
+    }
+
+    /// Restore a page's persisted undo/redo stacks (empty when absent/corrupt).
+    pub fn load_history(
+        store: &dyn PageStore,
+        doc_id: &str,
+        expected_tile_size: u32,
+    ) -> (Vec<RawHistoryStep>, Vec<RawHistoryStep>) {
+        if !crate::valid_id(doc_id) {
+            return (Vec::new(), Vec::new());
+        }
+        let Some(doc) = crate::read_json::<StoredHistory>(store, &history_path(doc_id)) else {
+            return (Vec::new(), Vec::new());
+        };
+        if doc.version != 1 || doc.tile_size != expected_tile_size {
+            return (Vec::new(), Vec::new());
+        }
+        let undo = doc
+            .undo
+            .iter()
+            .map(|s| {
+                (
+                    decode_tiles(&s.before, expected_tile_size),
+                    decode_tiles(&s.after, expected_tile_size),
+                )
+            })
+            .collect();
+        let redo = doc
+            .redo
+            .iter()
+            .map(|s| {
+                (
+                    decode_tiles(&s.before, expected_tile_size),
+                    decode_tiles(&s.after, expected_tile_size),
+                )
+            })
+            .collect();
+        (undo, redo)
     }
 }
 

@@ -515,10 +515,12 @@ pub fn surface_flood_fill(opts: FloodFillDto) -> Vec<DirtyTile> {
                     .or_insert_with(|| StrokeHistory {
                         undo: Vec::new(),
                         redo: Vec::new(),
+                        dirty: false,
                     });
                 h.undo
                     .push((before.into_iter().collect(), after.into_iter().collect()));
                 h.redo.clear();
+                h.dirty = true;
             }
         }
         drain_dirty(grid)
@@ -631,9 +633,14 @@ pub fn stroke_close(session: u32) -> bool {
         let after = crate::surface::with_grid(surface, |grid| grid.snapshot_tiles(&keys))
             .unwrap_or_default();
         let mut hist = stroke_history().write().unwrap();
-        let h = hist.entry(surface).or_insert_with(|| StrokeHistory { undo: Vec::new(), redo: Vec::new() });
+        let h = hist.entry(surface).or_insert_with(|| StrokeHistory {
+            undo: Vec::new(),
+            redo: Vec::new(),
+            dirty: false,
+        });
         h.undo.push((before.into_iter().collect(), after.into_iter().collect()));
         h.redo.clear();
+        h.dirty = true;
     }
     true
 }
@@ -645,6 +652,7 @@ type StrokeStep = (Vec<(String, Vec<u8>)>, Vec<(String, Vec<u8>)>);
 struct StrokeHistory {
     undo: Vec<StrokeStep>,
     redo: Vec<StrokeStep>,
+    dirty: bool,
 }
 
 fn stroke_history() -> &'static RwLock<HashMap<u32, StrokeHistory>> {
@@ -719,6 +727,7 @@ pub fn surface_undo(surface: u32) -> Vec<DirtyTile> {
             return Vec::new();
         };
         h.redo.push((step.1.clone(), step.0.clone()));
+        h.dirty = true;
         step
     };
     apply_step(surface, &step.0)
@@ -736,6 +745,7 @@ pub fn surface_redo(surface: u32) -> Vec<DirtyTile> {
             return Vec::new();
         };
         h.undo.push((step.1.clone(), step.0.clone()));
+        h.dirty = true;
         step
     };
     apply_step(surface, &step.0)
@@ -744,6 +754,45 @@ pub fn surface_redo(surface: u32) -> Vec<DirtyTile> {
 /// Drop a surface's history (called when the surface closes).
 pub(crate) fn forget_history(surface: u32) {
     stroke_history().write().unwrap().remove(&surface);
+}
+
+/// Restore persisted undo/redo stacks for `doc_id` onto `surface`.
+pub(crate) fn load_history_for_surface(surface: u32, doc_id: &str) {
+    let tile_size = crate::surface::with_grid_ro(surface, |g| g.tile_size).unwrap_or(256);
+    let (undo, redo) = crate::library::with_local_store(|store| {
+        gpen_storage::history::load_history(store, doc_id, tile_size)
+    });
+    if undo.is_empty() && redo.is_empty() {
+        return;
+    }
+    let mut hist = stroke_history().write().unwrap();
+    hist.insert(
+        surface,
+        StrokeHistory {
+            undo,
+            redo,
+            dirty: false,
+        },
+    );
+}
+
+/// Persist modified undo/redo stacks for `surface` under `docs/{doc_id}/history.json`.
+pub(crate) fn save_history_for_surface(surface: u32, doc_id: &str) {
+    let tile_size = crate::surface::with_grid_ro(surface, |g| g.tile_size).unwrap_or(256);
+    let snapshot = {
+        let mut hist = stroke_history().write().unwrap();
+        let Some(h) = hist.get_mut(&surface) else {
+            return;
+        };
+        if !h.dirty {
+            return;
+        }
+        h.dirty = false;
+        (h.undo.clone(), h.redo.clone())
+    };
+    let _ = crate::library::with_local_store(|store| {
+        gpen_storage::history::save_history(store, doc_id, tile_size, &snapshot.0, &snapshot.1)
+    });
 }
 
 #[cfg(test)]

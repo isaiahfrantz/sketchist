@@ -40,6 +40,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BookMetaDto dco_decode_book_meta_dto(dynamic raw);
 
   @protected
+  BookSyncActionDto dco_decode_book_sync_action_dto(dynamic raw);
+
+  @protected
+  BookSyncEntryDto dco_decode_book_sync_entry_dto(dynamic raw);
+
+  @protected
+  BookSyncListDto dco_decode_book_sync_list_dto(dynamic raw);
+
+  @protected
   bool dco_decode_bool(dynamic raw);
 
   @protected
@@ -136,6 +145,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<BookMetaDto> dco_decode_list_book_meta_dto(dynamic raw);
 
   @protected
+  List<BookSyncEntryDto> dco_decode_list_book_sync_entry_dto(dynamic raw);
+
+  @protected
   List<CellShapeDto> dco_decode_list_cell_shape_dto(dynamic raw);
 
   @protected
@@ -173,6 +185,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<(String, String)> dco_decode_list_record_string_string(dynamic raw);
+
+  @protected
+  List<RemoteCopyDto> dco_decode_list_remote_copy_dto(dynamic raw);
 
   @protected
   List<SampleDto> dco_decode_list_sample_dto(dynamic raw);
@@ -256,6 +271,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   (String, String) dco_decode_record_string_string(dynamic raw);
 
   @protected
+  RemoteCopiesListDto dco_decode_remote_copies_list_dto(dynamic raw);
+
+  @protected
+  RemoteCopyDto dco_decode_remote_copy_dto(dynamic raw);
+
+  @protected
   RepeatKindDto dco_decode_repeat_kind_dto(dynamic raw);
 
   @protected
@@ -310,6 +331,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BookMetaDto sse_decode_book_meta_dto(SseDeserializer deserializer);
+
+  @protected
+  BookSyncActionDto sse_decode_book_sync_action_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BookSyncEntryDto sse_decode_book_sync_entry_dto(SseDeserializer deserializer);
+
+  @protected
+  BookSyncListDto sse_decode_book_sync_list_dto(SseDeserializer deserializer);
 
   @protected
   bool sse_decode_bool(SseDeserializer deserializer);
@@ -422,6 +454,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<BookMetaDto> sse_decode_list_book_meta_dto(SseDeserializer deserializer);
 
   @protected
+  List<BookSyncEntryDto> sse_decode_list_book_sync_entry_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<CellShapeDto> sse_decode_list_cell_shape_dto(
     SseDeserializer deserializer,
   );
@@ -465,6 +502,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<(String, String)> sse_decode_list_record_string_string(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<RemoteCopyDto> sse_decode_list_remote_copy_dto(
     SseDeserializer deserializer,
   );
 
@@ -564,6 +606,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RemoteCopiesListDto sse_decode_remote_copies_list_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RemoteCopyDto sse_decode_remote_copy_dto(SseDeserializer deserializer);
+
+  @protected
   RepeatKindDto sse_decode_repeat_kind_dto(SseDeserializer deserializer);
 
   @protected
@@ -619,6 +669,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_book_meta_dto(BookMetaDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_book_sync_action_dto(
+    BookSyncActionDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_book_sync_entry_dto(
+    BookSyncEntryDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_book_sync_list_dto(
+    BookSyncListDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_bool(bool self, SseSerializer serializer);
@@ -753,6 +821,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_book_sync_entry_dto(
+    List<BookSyncEntryDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_cell_shape_dto(
     List<CellShapeDto> self,
     SseSerializer serializer,
@@ -818,6 +892,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_record_string_string(
     List<(String, String)> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_remote_copy_dto(
+    List<RemoteCopyDto> self,
     SseSerializer serializer,
   );
 
@@ -943,6 +1023,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     (String, String) self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_remote_copies_list_dto(
+    RemoteCopiesListDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_remote_copy_dto(RemoteCopyDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_repeat_kind_dto(RepeatKindDto self, SseSerializer serializer);

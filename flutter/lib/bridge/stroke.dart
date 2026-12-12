@@ -7,7 +7,7 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_config`, `apply_step`, `build_fill_region`, `contains`, `dirty_from_images`, `dirty_from`, `drain_dirty`, `forget_history`, `lock`, `registry`, `spec_for`, `stabilize_with`, `stroke_history`
+// These functions are ignored because they are not marked as `pub`: `apply_config`, `apply_step`, `build_fill_region`, `contains`, `dirty_from_images`, `dirty_from`, `drain_dirty`, `forget_history`, `load_history_for_surface`, `lock`, `registry`, `save_history_for_surface`, `spec_for`, `stabilize_with`, `stroke_history`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `FillRegion`, `Session`, `StrokeHistory`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 

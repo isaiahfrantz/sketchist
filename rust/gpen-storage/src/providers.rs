@@ -304,6 +304,41 @@ pub trait RemoteStore {
     fn list_for_sync(&mut self, prefix: &str) -> Vec<String> {
         self.list(prefix)
     }
+    /// Ensure a remote directory/collection exists (e.g. `.books`).
+    fn ensure_dir(&mut self, _dir: &str) -> Result<(), String> {
+        if self.available() {
+            Ok(())
+        } else {
+            Err(format!("{} provider unavailable", self.kind().label()))
+        }
+    }
+    /// Immediate children of `dir`: `(child_name, is_dir)`. Default derives
+    /// immediate children from `list(dir)` for flat-key stores (Drive / fakes).
+    fn list_dir(&mut self, dir: &str) -> Vec<(String, bool)> {
+        let pre = dir.trim_matches('/');
+        let mut seen: std::collections::BTreeMap<String, bool> =
+            std::collections::BTreeMap::new();
+        for full in self.list(pre) {
+            let rel = if pre.is_empty() {
+                full.as_str()
+            } else if let Some(rest) = full.strip_prefix(&format!("{pre}/")) {
+                rest
+            } else {
+                continue;
+            };
+            if rel.is_empty() {
+                continue;
+            }
+            if let Some((first, _)) = rel.split_once('/') {
+                seen.insert(first.to_string(), true);
+            } else {
+                seen.entry(rel.to_string()).or_insert(false);
+            }
+        }
+        seen.into_iter().collect()
+    }
+    /// Remove an empty/remote directory collection if the backend uses real dirs.
+    fn remove_dir(&mut self, _dir: &str) {}
     /// Probe reachability and credentials against the remote server.
     fn test_connection(&mut self) -> Result<String, String> {
         if self.available() {
@@ -854,6 +889,69 @@ impl RemoteStore for WebDavStore {
             self.list_scoped(prefix, None)
         }
     }
+    fn ensure_dir(&mut self, dir: &str) -> Result<(), String> {
+        let clean = dir.trim_matches('/');
+        if clean.is_empty() {
+            return Ok(());
+        }
+        self.mkdirs(&format!("{clean}/.gpen-dir"))
+    }
+    fn list_dir(&mut self, dir: &str) -> Vec<(String, bool)> {
+        let clean = dir.trim_matches('/');
+        let url = self.dir_url(clean);
+        let Ok(resp) = self.req_url(
+            "PROPFIND",
+            url,
+            &[
+                ("Depth".to_string(), "1".to_string()),
+                (
+                    "Content-Type".to_string(),
+                    "application/xml; charset=utf-8".to_string(),
+                ),
+            ],
+            PROPFIND_BODY.to_vec(),
+        ) else {
+            return Vec::new();
+        };
+        if !(200..300).contains(&resp.status) {
+            return Vec::new();
+        }
+        let xml = String::from_utf8_lossy(&resp.body);
+        let mut out: std::collections::BTreeMap<String, bool> =
+            std::collections::BTreeMap::new();
+        for (raw_href, is_coll) in propfind_entries(&xml) {
+            let raw = href_decode(&raw_href);
+            let rel = self.strip_base(&raw);
+            let rel_clean = rel.trim_matches('/');
+            if rel_clean.is_empty() || rel_clean == clean {
+                continue;
+            }
+            let child = if clean.is_empty() {
+                rel_clean
+            } else if let Some(rest) = rel_clean.strip_prefix(&format!("{clean}/")) {
+                rest
+            } else {
+                continue;
+            };
+            if child.is_empty() || child.contains('/') {
+                continue;
+            }
+            let is_dir = is_coll || rel.ends_with('/');
+            out.entry(child.to_string())
+                .and_modify(|v| *v |= is_dir)
+                .or_insert(is_dir);
+        }
+        out.into_iter().collect()
+    }
+    fn remove_dir(&mut self, dir: &str) {
+        let clean = dir.trim_matches('/');
+        if clean.is_empty() {
+            return;
+        }
+        let url = self.dir_url(clean);
+        let _ = self.req_url("DELETE", url, &[], Vec::new());
+        self.dirs.remove(clean);
+    }
     fn test_connection(&mut self) -> Result<String, String> {
         if self.base.is_empty() {
             return Err("WebDAV needs a URL".into());
@@ -1354,6 +1452,7 @@ pub fn is_sync_excluded(path: &str) -> bool {
         return true;
     }
     p.starts_with("settings/")
+        || p.starts_with("sync-state/")
         || p.contains(".gpen-tmp-")
         || p.ends_with(".tmp")
         || p.split('/').any(|seg| seg.starts_with('.'))

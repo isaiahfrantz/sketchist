@@ -7,7 +7,7 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `cell`, `config_dir`, `config_path`, `configured_root`, `default_root`, `is_dangerous_root`, `library`, `next_cell_index`, `purge_doc_tree`, `read_settings`, `settings_path`, `to_dto`, `with_local_store`
+// These functions are ignored because they are not marked as `pub`: `cell`, `config_dir`, `config_path`, `configured_root`, `copy_doc_tree`, `default_root`, `is_dangerous_root`, `library`, `next_cell_index`, `purge_doc_tree`, `read_settings`, `settings_path`, `to_dto`, `with_local_store`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `StoreCell`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`
 
@@ -77,6 +77,22 @@ Future<bool> libraryDeletePage({
   pageId: pageId,
 );
 
+/// Copy one or more pages from `source_book_id` into either an existing local
+/// book (`target_book_id`) or a brand-new local book (`new_book_title`).
+/// Copies vector scenes (cells, objects, setup), page raster tiles, cell
+/// canvas rasters, and persisted undo/redo history.
+Future<BookMetaDto> libraryCopyPages({
+  required String sourceBookId,
+  required List<String> pageIds,
+  String? targetBookId,
+  String? newBookTitle,
+}) => RustLib.instance.api.crateLibraryLibraryCopyPages(
+  sourceBookId: sourceBookId,
+  pageIds: pageIds,
+  targetBookId: targetBookId,
+  newBookTitle: newBookTitle,
+);
+
 /// Cells on a page (vector layer) as JSON strings, in placement order;
 /// Dart parses geometry for rendering and ids for the cell list.
 Future<List<String>> libraryCells({
@@ -134,7 +150,7 @@ Future<int> docPageOpen({required String bookId, required String pageId}) =>
       pageId: pageId,
     );
 
-/// Persist a surface's dirty tiles under the page's raster doc.
+/// Persist a surface's dirty tiles (and undo/redo history) under the page's raster doc.
 Future<bool> docPageSave({
   required int surface,
   required String bookId,
