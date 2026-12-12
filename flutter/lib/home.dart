@@ -7647,7 +7647,7 @@ class _StorageDialogState extends State<StorageDialog> {
         ),
       );
     }
-    const order = ['local', 'webdav', 'googleDrive', 'iCloud'];
+    const order = ['local', 'webdav', 'googleDrive', 'iCloud', 'sftp'];
     final out = <({String kind, String label, bool available})>[];
     for (final k in order) {
       final opt = byKind.remove(k);
@@ -8199,17 +8199,18 @@ class _StorageDialogState extends State<StorageDialog> {
                     hintText: 'e.g. Home NAS, Work Drive',
                   ),
                 ),
-              if (_kind == 'webdav') ...[
+              if (_kind == 'webdav' || _kind == 'sftp') ...[
                 TextField(
                   controller: _url,
                   textInputAction: TextInputAction.next,
                   onSubmitted: (_) {
                     if (!_busy) _save();
                   },
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     labelText: 'URL',
-                    hintText:
-                        'https://nas.example/dav or dav://192.168.1.203:30035',
+                    hintText: _kind == 'sftp'
+                        ? 'sftp://host:22/path — bare host[:port] also works'
+                        : 'https://nas.example/dav or dav://192.168.1.203:30035',
                   ),
                 ),
                 TextField(
@@ -8259,7 +8260,7 @@ class _StorageDialogState extends State<StorageDialog> {
                   decoration: const InputDecoration(labelText: 'Folder id'),
                 ),
               ],
-              if (_kind == 'webdav' || _kind == 'googleDrive')
+              if (_kind == 'webdav' || _kind == 'googleDrive' || _kind == 'sftp')
                 CheckboxListTile(
                   key: const Key('storage-use-sync-target-checkbox'),
                   dense: true,

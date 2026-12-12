@@ -120,6 +120,7 @@ fn kind_key(k: ProviderKind) -> &'static str {
         ProviderKind::WebDav => "webdav",
         ProviderKind::GoogleDrive => "googleDrive",
         ProviderKind::ICloud => "iCloud",
+        ProviderKind::Sftp => "sftp",
     }
 }
 
@@ -129,6 +130,7 @@ fn kind_of(key: &str) -> Option<ProviderKind> {
         "webdav" | "webDav" => Some(ProviderKind::WebDav),
         "googleDrive" | "gdrive" => Some(ProviderKind::GoogleDrive),
         "iCloud" | "icloud" => Some(ProviderKind::ICloud),
+        "sftp" | "ssh" => Some(ProviderKind::Sftp),
         _ => None,
     }
 }
@@ -136,7 +138,7 @@ fn kind_of(key: &str) -> Option<ProviderKind> {
 fn platform_available(k: ProviderKind) -> bool {
     match k {
         ProviderKind::Local => false,
-        ProviderKind::WebDav | ProviderKind::GoogleDrive => true,
+        ProviderKind::WebDav | ProviderKind::GoogleDrive | ProviderKind::Sftp => true,
         ProviderKind::ICloud => cfg!(target_os = "ios"),
     }
 }
@@ -287,6 +289,7 @@ pub fn providers_list() -> Vec<ProviderInfoDto> {
         ProviderKind::WebDav,
         ProviderKind::GoogleDrive,
         ProviderKind::ICloud,
+        ProviderKind::Sftp,
     ] {
         let key = kind_key(k);
         if seen_kinds.contains(key) {
@@ -950,7 +953,7 @@ mod tests {
     fn list_offers_all_kinds_and_local_is_never_available() {
         let (root, _guard) = setup();
         let list = providers_list();
-        assert_eq!(list.len(), 4);
+        assert_eq!(list.len(), 5); // local + webdav/gdrive/icloud/sftp placeholders
         assert_eq!(list[0].kind, "local");
         assert!(!list[0].available, "local is not a remote");
         // WebDAV & Google Drive must be available to configure even before setup.

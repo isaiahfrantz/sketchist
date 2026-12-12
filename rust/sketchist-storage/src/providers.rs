@@ -173,6 +173,11 @@ pub enum ProviderKind {
     GoogleDrive,
     #[serde(alias = "icloud")]
     ICloud,
+    /// SFTP endpoint — pure-Rust `russh` transport, password auth. The
+    /// endpoint URL carries `host[:port][/path]`; `user`/`pass` the
+    /// credentials.
+    #[serde(alias = "sftp")]
+    Sftp,
 }
 
 impl ProviderKind {
@@ -182,8 +187,37 @@ impl ProviderKind {
             ProviderKind::WebDav => "WebDAV",
             ProviderKind::GoogleDrive => "Google Drive",
             ProviderKind::ICloud => "iCloud Drive",
+            ProviderKind::Sftp => "SFTP",
         }
     }
+}
+
+/// Parse an SFTP endpoint URL into `(host, port, base_path)`. Accepts
+/// `sftp://host[:port][/path]`, `ssh://…`, or a bare `host[:port][/path]`;
+/// any `user@` in the URL is ignored (the credentials fields win). Default
+/// port 22; the base path defaults to `/` (every sync path stays under it).
+pub fn normalize_sftp_url(raw: &str) -> Option<(String, u16, String)> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let rest = s
+        .strip_prefix("sftp://")
+        .or_else(|| s.strip_prefix("ssh://"))
+        .unwrap_or(s);
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i + 1..]),
+        None => (rest, ""),
+    };
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => (h.to_string(), p.parse::<u16>().ok()?),
+        None => (authority.to_string(), 22),
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some((host, port, format!("/{}", path.trim_matches('/'))))
 }
 
 /// Normalize `dav://` → `http://` and `davs://` → `https://` so standard Linux/
@@ -259,6 +293,14 @@ impl ProviderConfig {
     pub fn validate(&self) -> Result<(), String> {
         match self.kind {
             ProviderKind::Local => Ok(()),
+            ProviderKind::Sftp => {
+                if normalize_sftp_url(&self.url).is_none() {
+                    return Err(
+                        "SFTP needs a host URL (e.g. sftp://nas.example:22/books)".into(),
+                    );
+                }
+                Ok(())
+            }
             ProviderKind::WebDav => {
                 let normalized = normalize_webdav_url(&self.url);
                 if normalized.is_empty() {
@@ -1447,6 +1489,232 @@ impl RemoteStore for NullRemote {
     }
 }
 
+/// SFTP endpoint store — pure-Rust SSH (`russh`) behind a per-operation
+/// blocking bridge: the provider surface is sync (FFI side) and one fresh
+/// session per operation keeps that trivial at comic-library volumes.
+/// Password auth; host keys are accepted unverified (TOFU pinning is a
+/// follow-up — the TS-era Electron SFTP had known-hosts TOFU). The URL's
+/// optional path component scopes every operation under it.
+pub struct SftpStore {
+    url: String,
+    user: String,
+    pass: String,
+}
+
+/// Handler accepting any server key (see [`SftpStore`]).
+struct SftpAcceptKeys;
+
+impl russh::client::Handler for SftpAcceptKeys {
+    type Error = russh::Error;
+
+    async fn check_server_key(
+        &mut self,
+        _server_public_key: &russh::keys::PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        Ok(true)
+    }
+}
+
+impl SftpStore {
+    pub fn new(cfg: &ProviderConfig) -> Self {
+        Self {
+            url: cfg.url.clone(),
+            user: cfg.user.clone(),
+            pass: cfg.pass.clone(),
+        }
+    }
+
+    /// Resolve the endpoint URL against a sync-relative path.
+    fn full_path(&self, path: &str) -> Result<String, String> {
+        let (_host, _port, base) = normalize_sftp_url(&self.url)
+            .ok_or_else(|| "SFTP endpoint has no host URL".to_string())?;
+        let p = path.trim_matches('/');
+        if base == "/" || p.is_empty() {
+            return Ok(base);
+        }
+        Ok(format!("{}/{p}", base.trim_end_matches('/')))
+    }
+
+    /// One blocking SFTP session: connect → authenticate → open the sftp
+    /// subsystem channel → run `f`. russh is async and the provider surface
+    /// is sync, so each op gets a fresh current-thread runtime + session.
+    fn run<O>(
+        &self,
+        f: impl FnOnce(
+            russh_sftp::client::SftpSession,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<O, russh_sftp::client::error::Error>> + Send>>,
+    ) -> Result<O, String> {
+        let (host, port, _base) = normalize_sftp_url(&self.url)
+            .ok_or_else(|| "SFTP endpoint has no host URL".to_string())?;
+        let user = self.user.clone();
+        let pass = self.pass.clone();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| format!("sftp runtime: {e}"))?;
+        rt.block_on(async move {
+            let mut handle = russh::client::connect(
+                std::sync::Arc::new(russh::client::Config::default()),
+                (host.as_str(), port),
+                SftpAcceptKeys,
+            )
+            .await
+            .map_err(|e| format!("sftp connect {host}:{port}: {e}"))?;
+            if !matches!(
+                handle
+                    .authenticate_password(&user, &pass)
+                    .await
+                    .map_err(|e| format!("sftp auth: {e}"))?,
+                russh::client::AuthResult::Success
+            ) {
+                return Err("SFTP authentication failed (check user/password)".to_string());
+            }
+            let channel = handle
+                .channel_open_session()
+                .await
+                .map_err(|e| format!("sftp channel: {e}"))?;
+            channel
+                .request_subsystem(true, "sftp")
+                .await
+                .map_err(|e| format!("sftp subsystem: {e}"))?;
+            let sftp = russh_sftp::client::SftpSession::new(channel.into_stream())
+                .await
+                .map_err(|e| format!("sftp session: {e}"))?;
+            f(sftp).await.map_err(|e| e.to_string())
+        })
+    }
+}
+
+impl RemoteStore for SftpStore {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::Sftp
+    }
+
+    fn available(&self) -> bool {
+        !self.url.trim().is_empty()
+    }
+
+    fn read(&mut self, path: &str) -> Option<Vec<u8>> {
+        use tokio::io::AsyncReadExt;
+        let full = self.full_path(path).ok()?;
+        self.run(move |sftp| {
+            Box::pin(async move {
+                let mut file = sftp
+                    .open_with_flags(&full, russh_sftp::protocol::OpenFlags::READ)
+                    .await?;
+                let mut buf = Vec::new();
+                file.read_to_end(&mut buf).await?;
+                Ok(buf)
+            })
+        })
+        .ok()
+    }
+
+    fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        use tokio::io::AsyncWriteExt;
+        let full = self.full_path(path)?;
+        let data = bytes.to_vec();
+        self.run(move |sftp| {
+            Box::pin(async move {
+                let mut file = sftp
+                    .open_with_flags(
+                        &full,
+                        russh_sftp::protocol::OpenFlags::CREATE
+                            | russh_sftp::protocol::OpenFlags::TRUNCATE
+                            | russh_sftp::protocol::OpenFlags::WRITE,
+                    )
+                    .await?;
+                file.write_all(&data).await?;
+                file.flush().await?;
+                let _ = file.shutdown().await;
+                Ok(())
+            })
+        })
+    }
+
+    fn remove(&mut self, path: &str) {
+        if let Ok(p) = self.full_path(path) {
+            let dir = p.clone();
+            let _ = self.run(move |sftp| {
+                Box::pin(async move { sftp.remove_file(&p).await })
+            });
+            let _ = self.run(move |sftp| {
+                Box::pin(async move { sftp.remove_dir(&dir).await })
+            });
+        }
+    }
+
+    fn list(&mut self, prefix: &str) -> Vec<String> {
+        let Ok(base) = self.full_path("") else {
+            return Vec::new();
+        };
+        let start = self.full_path(prefix).unwrap_or_else(|_| base.clone());
+        self.run(move |sftp| {
+            let base2 = base.clone();
+            Box::pin(async move {
+                let mut out: Vec<String> = Vec::new();
+                let mut stack = vec![start];
+                while let Some(dir) = stack.pop() {
+                    for entry in sftp.read_dir(&dir).await? {
+                        let name = entry.file_name().to_string();
+                        if name.is_empty() || name == "." || name == ".." {
+                            continue;
+                        }
+                        let child = if dir.ends_with('/') {
+                            format!("{dir}{name}")
+                        } else {
+                            format!("{dir}/{name}")
+                        };
+                        let is_dir = sftp
+                            .metadata(&child)
+                            .await
+                            .map(|m| m.is_dir())
+                            .unwrap_or(false);
+                        if is_dir {
+                            stack.push(child);
+                        } else {
+                            let rel = child
+                                .strip_prefix(base2.trim_end_matches('/'))
+                                .unwrap_or(&child);
+                            out.push(rel.trim_start_matches('/').to_string());
+                        }
+                    }
+                }
+                Ok(out)
+            })
+        })
+        .unwrap_or_default()
+    }
+
+    fn ensure_dir(&mut self, dir: &str) -> Result<(), String> {
+        let full = self.full_path(dir)?;
+        self.run(move |sftp| {
+            Box::pin(async move {
+                // create_dir is one level deep — walk the path so nested sync
+                // dirs (`.books/<id>/…`) work; an existing dir is fine,
+                // anything else fails fast (the test probe relies on this).
+                let mut acc = String::new();
+                for part in full.trim_matches('/').split('/') {
+                    acc.push('/');
+                    acc.push_str(part);
+                    if let Err(e) = sftp.create_dir(&acc).await {
+                        let exists = sftp
+                            .metadata(&acc)
+                            .await
+                            .map(|m| m.is_dir())
+                            .unwrap_or(false);
+                        if !exists {
+                            return Err(e);
+                        }
+                    }
+                }
+                Ok(())
+            })
+        })
+        .map(|_| ())
+    }
+}
+
 /// Build the remote store for a config; `Local` yields an unavailable stub
 /// (the local root is the source of truth, never "synced" onto itself).
 pub fn build_remote(
@@ -1461,6 +1729,7 @@ pub fn build_remote(
             Box::new(DriveStore::new(cfg.token.clone(), cfg.folder.clone(), t))
         }
         ProviderKind::ICloud => Box::new(ICloudStore {}),
+        ProviderKind::Sftp => Box::new(SftpStore::new(cfg)),
         ProviderKind::Local => Box::new(NullRemote),
     }
 }
@@ -1852,6 +2121,24 @@ mod tests {
         ));
         std::fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    #[test]
+    fn normalize_sftp_url_parses_host_port_path() {
+        assert_eq!(
+            normalize_sftp_url("sftp://nas.example:2222/books"),
+            Some(("nas.example".into(), 2222, "/books".into()))
+        );
+        assert_eq!(
+            normalize_sftp_url("bare.host"),
+            Some(("bare.host".into(), 22, "/".into()))
+        );
+        assert_eq!(
+            normalize_sftp_url("ssh://user@host/books/"),
+            Some(("host".into(), 22, "/books".into()))
+        );
+        assert_eq!(normalize_sftp_url(""), None);
+        assert_eq!(normalize_sftp_url("sftp://host:notaport"), None);
     }
 
     #[test]

@@ -74,8 +74,17 @@ Capability-probed (iOS only) — ships with M6; not functional on desktop yet.
 
 ### SFTP
 
-**Not ported** to the Flutter app (it was Electron-only in the TS era). Open
-parity gap — HANDOVER Remaining #5.
+Endpoint URL `sftp://host[:port][/path]` (bare `host[:port]` works; port 22
+default; any `user@` in the URL is ignored — the User/Password fields win),
+plus username and password. The optional path scopes every sync under it.
+Transport is pure-Rust SSH (`russh` + `russh-sftp`, password auth) — no C
+toolchain anywhere. **Test connection** authenticates and creates the target
+directory, so a passing test proves credentials and write access.
+
+Known limits (documented in `providers.rs`): server host keys are accepted
+unverified (TOFU pinning is a follow-up — the TS-era Electron SFTP had
+known-hosts TOFU), and each operation opens a fresh session (fine at
+comic-library volumes; a long-lived session is a later optimization).
 
 ## Book sync (`.books/`)
 
