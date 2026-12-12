@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'stroke.dart';
 
-// These functions are ignored because they are not marked as `pub`: `border_of`, `cell_gutter_enabled`, `flat`, `hex_to_rgb`, `kind_of`, `normalize_hex_color`, `parse_cell_shape`, `reflow_page_gutter`, `reform_cells_around`, `repeat_kind_of`, `shape_kind_of`, `shape_of`, `shape_to_json`, `style_of`
+// These functions are ignored because they are not marked as `pub`: `border_of`, `cell_gutter_enabled`, `cell_gutter_width`, `cell_on_top`, `ensure_base_shapes`, `flat`, `hex_to_rgb`, `kind_of`, `normalize_hex_color`, `parse_cell_shape`, `promote_cell_if_in_front`, `recompute_page_cells`, `reflow_page_gutter`, `repeat_kind_of`, `shape_kind_of`, `shape_of`, `shape_to_json`, `style_of`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Flattened closed polygon of a shape ([x0,y0,x1,y1,...]).
@@ -174,10 +174,10 @@ Future<List<String>> cellsPreviewReform({
   gutter: gutter,
 );
 
-/// Update per-cell border width/color overrides, gutter toggle, and overlap
-/// stacking (`on_top` / in-front vs behind). Passing `None` for
-/// `border_width` or `None`/empty for `border_color` clears the override to
-/// inherit the page-wide default. Also updates cell z-order in `page.cells`.
+/// Update per-cell border width/color overrides, gutter toggle, custom gutter
+/// width override, and overlap stacking (`on_top` / in-front vs behind).
+/// Passing `None` for `border_width`, `border_color`, or `gutter_width` clears
+/// that override to inherit the page-wide default. Also updates cell z-order.
 Future<bool> cellsSetStyle({
   required String bookId,
   required String pageId,
@@ -185,6 +185,7 @@ Future<bool> cellsSetStyle({
   double? borderWidth,
   String? borderColor,
   required bool gutterEnabled,
+  double? gutterWidth,
   required bool onTop,
 }) => RustLib.instance.api.crateCellsCellsSetStyle(
   bookId: bookId,
@@ -193,6 +194,7 @@ Future<bool> cellsSetStyle({
   borderWidth: borderWidth,
   borderColor: borderColor,
   gutterEnabled: gutterEnabled,
+  gutterWidth: gutterWidth,
   onTop: onTop,
 );
 

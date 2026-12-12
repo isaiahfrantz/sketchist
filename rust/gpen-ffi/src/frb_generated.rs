@@ -705,6 +705,7 @@ fn wire__crate__cells__cells_set_style_impl(
             let api_border_width = <Option<f64>>::sse_decode(&mut deserializer);
             let api_border_color = <Option<String>>::sse_decode(&mut deserializer);
             let api_gutter_enabled = <bool>::sse_decode(&mut deserializer);
+            let api_gutter_width = <Option<f64>>::sse_decode(&mut deserializer);
             let api_on_top = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
@@ -716,6 +717,7 @@ fn wire__crate__cells__cells_set_style_impl(
                         api_border_width,
                         api_border_color,
                         api_gutter_enabled,
+                        api_gutter_width,
                         api_on_top,
                     ))?;
                     std::result::Result::Ok(output_ok)

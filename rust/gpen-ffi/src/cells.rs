@@ -425,6 +425,14 @@ fn cell_on_top(cell: &serde_json::Value) -> bool {
     cell.get("onTop").and_then(|v| v.as_bool()).unwrap_or(true)
 }
 
+fn cell_gutter_width(cell: &serde_json::Value, page_gutter: f64) -> f64 {
+    cell.get("gutterWidth")
+        .and_then(|v| v.as_f64())
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(0.0, 200.0))
+        .unwrap_or(page_gutter)
+}
+
 fn ensure_base_shapes(cells: &mut [serde_json::Value]) {
     for cell in cells.iter_mut() {
         if cell.get("baseShape").is_none() {
@@ -485,9 +493,10 @@ pub(crate) fn recompute_page_cells(cells: &mut [serde_json::Value], gutter: f64)
             .map(|s| cg::shape_polygon(&s))
             .filter(|p| p.len() >= 3);
         let obs = if g_on {
+            let cell_g = cell_gutter_width(cell, gutter);
             poly.as_ref().map(|p| {
-                if gutter > 0.0 {
-                    cg::inflate_polygon_miter(p, gutter)
+                if cell_g > 0.0 {
+                    cg::inflate_polygon_miter(p, cell_g)
                 } else {
                     p.clone()
                 }
@@ -855,10 +864,11 @@ pub fn cells_preview_reform(
     cells.iter().map(|c| c.to_string()).collect()
 }
 
-/// Update per-cell border width/color overrides, gutter toggle, and overlap
-/// stacking (`on_top` / in-front vs behind). Passing `None` for
-/// `border_width` or `None`/empty for `border_color` clears the override to
-/// inherit the page-wide default. Also updates cell z-order in `page.cells`.
+/// Update per-cell border width/color overrides, gutter toggle, custom gutter
+/// width override, and overlap stacking (`on_top` / in-front vs behind).
+/// Passing `None` for `border_width`, `border_color`, or `gutter_width` clears
+/// that override to inherit the page-wide default. Also updates cell z-order.
+#[allow(clippy::too_many_arguments)]
 #[frb]
 pub fn cells_set_style(
     book_id: String,
@@ -867,6 +877,7 @@ pub fn cells_set_style(
     border_width: Option<f64>,
     border_color: Option<String>,
     gutter_enabled: bool,
+    gutter_width: Option<f64>,
     on_top: bool,
 ) -> bool {
     if !gpen_storage::valid_id(&book_id)
@@ -911,6 +922,17 @@ pub fn cells_set_style(
             }
         }
         obj.insert("gutterEnabled".to_string(), serde_json::json!(gutter_enabled));
+        match gutter_width {
+            Some(gw) if gw.is_finite() => {
+                obj.insert(
+                    "gutterWidth".to_string(),
+                    serde_json::json!(gw.clamp(0.0, 200.0)),
+                );
+            }
+            _ => {
+                obj.remove("gutterWidth");
+            }
+        }
         obj.insert("onTop".to_string(), serde_json::json!(on_top));
         // Keep z-order aligned with In front (end of list) / Behind (start).
         let item = page.cells.remove(pos);
@@ -1255,9 +1277,10 @@ mod tests {
             Some(8.0),
             Some("#D32F2F".into()),
             false,
+            None,
             false
         ));
-        let cells = crate::library::library_cells(book, page);
+        let cells = crate::library::library_cells(book.clone(), page.clone());
         // Setting on_top=false moves the cell behind (index 0).
         let v_corner: serde_json::Value = serde_json::from_str(&cells[0]).unwrap();
         assert_eq!(v_corner["id"], corner);
@@ -1265,6 +1288,31 @@ mod tests {
         assert_eq!(v_corner["borderColor"], "#D32F2F");
         assert_eq!(v_corner["gutterEnabled"], false);
         assert_eq!(v_corner["onTop"], false);
+
+        // Re-enable gutter with a custom 60px gutterWidth -> big cell wraps 60px away.
+        assert!(cells_set_style(
+            book.clone(),
+            page.clone(),
+            corner.clone(),
+            Some(8.0),
+            Some("#D32F2F".into()),
+            true,
+            Some(60.0),
+            true
+        ));
+        let cells_wide = crate::library::library_cells(book, page);
+        let parsed_wide: Vec<serde_json::Value> = cells_wide
+            .iter()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        let v_corner_w = parsed_wide.iter().find(|v| v["id"] == corner).unwrap();
+        assert_eq!(v_corner_w["gutterWidth"], 60.0);
+        let v_big_w = parsed_wide.iter().find(|v| v["id"] == big).unwrap();
+        let p_big_w = cg::shape_polygon(&parse_cell_shape(&v_big_w["shape"]).unwrap());
+        // Corner ends at x=400; with 60px custom gutter, x=445 must be outside big,
+        // while x=475 stays inside big.
+        assert!(!cg::point_in_polygon(Pt { x: 445.0, y: 200.0 }, &p_big_w));
+        assert!(cg::point_in_polygon(Pt { x: 475.0, y: 200.0 }, &p_big_w));
     }
 
     #[test]

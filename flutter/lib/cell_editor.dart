@@ -320,6 +320,7 @@ class ParsedCell {
     this.borderWidth,
     this.borderColorHex,
     this.gutterEnabled = true,
+    this.gutterWidth,
     this.onTop = true,
   });
 
@@ -334,6 +335,7 @@ class ParsedCell {
   final double? borderWidth;
   final String? borderColorHex;
   final bool gutterEnabled;
+  final double? gutterWidth;
   final bool onTop;
 
   int get layer => gutterEnabled ? 1 : (onTop ? 2 : 0);
@@ -438,6 +440,9 @@ ParsedCell? parseCellJson(String raw) {
       borderColorHex: map['borderColor'] as String?,
       gutterEnabled:
           map['gutterEnabled'] is bool ? map['gutterEnabled'] as bool : true,
+      gutterWidth: map['gutterWidth'] is num
+          ? (map['gutterWidth'] as num).toDouble()
+          : null,
       onTop: map['onTop'] is bool ? map['onTop'] as bool : true,
     );
   } catch (_) {

@@ -179,6 +179,7 @@ abstract class RustLibApi extends BaseApi {
     double? borderWidth,
     String? borderColor,
     required bool gutterEnabled,
+    double? gutterWidth,
     required bool onTop,
   });
 
@@ -1063,6 +1064,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     double? borderWidth,
     String? borderColor,
     required bool gutterEnabled,
+    double? gutterWidth,
     required bool onTop,
   }) {
     return handler.executeNormal(
@@ -1075,6 +1077,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_opt_box_autoadd_f_64(borderWidth, serializer);
           sse_encode_opt_String(borderColor, serializer);
           sse_encode_bool(gutterEnabled, serializer);
+          sse_encode_opt_box_autoadd_f_64(gutterWidth, serializer);
           sse_encode_bool(onTop, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
@@ -1095,6 +1098,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           borderWidth,
           borderColor,
           gutterEnabled,
+          gutterWidth,
           onTop,
         ],
         apiImpl: this,
@@ -1111,6 +1115,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       "borderWidth",
       "borderColor",
       "gutterEnabled",
+      "gutterWidth",
       "onTop",
     ],
   );

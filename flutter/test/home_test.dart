@@ -130,6 +130,7 @@ class FakeLibraryBackend implements LibraryBackend {
         double? borderWidth,
         String? borderColor,
         bool gutterEnabled,
+        double? gutterWidth,
         bool onTop,
       })> cellStyleCalls = [];
   int nextSurface = 100;
@@ -364,6 +365,7 @@ class FakeLibraryBackend implements LibraryBackend {
     double? borderWidth,
     String? borderColor,
     required bool gutterEnabled,
+    double? gutterWidth,
     required bool onTop,
   }) async {
     cellStyleCalls.add((
@@ -373,6 +375,7 @@ class FakeLibraryBackend implements LibraryBackend {
       borderWidth: borderWidth,
       borderColor: borderColor,
       gutterEnabled: gutterEnabled,
+      gutterWidth: gutterWidth,
       onTop: onTop,
     ));
     final list = cellsByPage['$bookId/$pageId'];
@@ -391,6 +394,11 @@ class FakeLibraryBackend implements LibraryBackend {
             map.remove('borderColor');
           }
           map['gutterEnabled'] = gutterEnabled;
+          if (gutterWidth != null) {
+            map['gutterWidth'] = gutterWidth;
+          } else {
+            map.remove('gutterWidth');
+          }
           map['onTop'] = onTop;
           list[i] = jsonEncode(map);
           break;
@@ -1921,7 +1929,28 @@ void main() {
     expect(st.borderWidth, greaterThan(2.0));
     expect(st.borderColor, '#1976D2');
     expect(st.gutterEnabled, isFalse);
+    expect(st.gutterWidth, isNull);
     expect(st.onTop, isFalse);
+
+    // Re-open Cell style, turn Gutter back ON, enable Custom gutter width,
+    // slide it up, and apply.
+    await tester.tap(find.byTooltip('Cell style'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('cell-gutter-switch')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('cell-custom-gutter-switch')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('cell-custom-gutter-switch')));
+    await tester.pumpAndSettle();
+    await tester.drag(
+      find.byKey(const Key('cell-gutter-width-slider')),
+      const Offset(80, 0),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Apply'));
+    await tester.pumpAndSettle();
+    expect(lib.cellStyleCalls, hasLength(2));
+    expect(lib.cellStyleCalls.last.gutterEnabled, isTrue);
+    expect(lib.cellStyleCalls.last.gutterWidth, greaterThan(20.0));
   });
 
   testWidgets(
@@ -2197,6 +2226,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(lib.cellStyleCalls.last.onTop, isFalse);
     expect(find.text('Behind'), findsOneWidget);
+
+    // Inline gutter width slider sets custom gutter width for this cell.
+    await tester.drag(
+      find.byKey(const Key('inline-cell-gutter-slider')),
+      const Offset(30, 0),
+    );
+    await tester.pumpAndSettle();
+    expect(lib.cellStyleCalls.last.gutterWidth, greaterThan(20.0));
   });
 
   testWidgets('storage dialog configures a provider and syncs',

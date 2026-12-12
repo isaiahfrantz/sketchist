@@ -756,6 +756,7 @@ class PageEditorState extends State<PageEditor> {
   bool _previewInFlight = false;
   (String, List<double>)? _previewQueuedShape;
   double? _liveBorderWidth;
+  double? _liveGutterWidth;
 
   bool _drawing = false;
   List<ToolDto> _tools = const [];
@@ -1768,6 +1769,7 @@ class PageEditorState extends State<PageEditor> {
     double? bw;
     Color? bc;
     var gutterEnabled = true;
+    double? gw;
     var onTop = true;
     for (final raw in _cellJson) {
       if (_cellId(raw) != cellId) continue;
@@ -1783,6 +1785,9 @@ class PageEditorState extends State<PageEditor> {
         if (map['gutterEnabled'] is bool) {
           gutterEnabled = map['gutterEnabled'] as bool;
         }
+        if (map['gutterWidth'] is num) {
+          gw = (map['gutterWidth'] as num).toDouble();
+        }
         if (map['onTop'] is bool) {
           onTop = map['onTop'] as bool;
         }
@@ -1795,9 +1800,11 @@ class PageEditorState extends State<PageEditor> {
         cellId: cellId,
         pageBorderWidth: _borderWidth,
         pageBorderColor: _borderColor,
+        pageGutter: _setupGutter,
         borderWidth: bw,
         borderColor: bc,
         gutterEnabled: gutterEnabled,
+        gutterWidth: gw,
         onTop: onTop,
       ),
     );
@@ -1809,6 +1816,7 @@ class PageEditorState extends State<PageEditor> {
       borderWidth: res.borderWidth,
       borderColor: res.borderColor == null ? null : colorToHex(res.borderColor!),
       gutterEnabled: res.gutterEnabled,
+      gutterWidth: res.gutterWidth,
       onTop: res.onTop,
     );
     await _refreshCells();
@@ -2320,6 +2328,8 @@ class PageEditorState extends State<PageEditor> {
     String? borderColorHex,
     bool keepBorderColor = true,
     bool? gutterEnabled,
+    double? gutterWidth,
+    bool keepGutterWidth = true,
     bool? onTop,
   }) async {
     final pid = _pageId;
@@ -2331,6 +2341,7 @@ class PageEditorState extends State<PageEditor> {
       borderWidth: keepBorderWidth ? cell.borderWidth : borderWidth,
       borderColor: keepBorderColor ? cell.borderColorHex : borderColorHex,
       gutterEnabled: gutterEnabled ?? cell.gutterEnabled,
+      gutterWidth: keepGutterWidth ? cell.gutterWidth : gutterWidth,
       onTop: onTop ?? cell.onTop,
     );
     await _refreshCells();
@@ -4038,6 +4049,36 @@ class PageEditorState extends State<PageEditor> {
                       ),
                     ),
                   ),
+                  if (cell.gutterEnabled)
+                    Tooltip(
+                      message:
+                          'Gutter width: ${(_liveGutterWidth ?? cell.gutterWidth ?? _setupGutter).round()} px',
+                      child: SizedBox(
+                        width: 88,
+                        child: Slider(
+                          key: const Key('inline-cell-gutter-slider'),
+                          min: 0,
+                          max: 80,
+                          divisions: 80,
+                          value: (_liveGutterWidth ??
+                                  cell.gutterWidth ??
+                                  _setupGutter)
+                              .clamp(0.0, 80.0),
+                          label:
+                              '${(_liveGutterWidth ?? cell.gutterWidth ?? _setupGutter).round()}',
+                          onChanged: (v) =>
+                              setState(() => _liveGutterWidth = v),
+                          onChangeEnd: (v) async {
+                            setState(() => _liveGutterWidth = null);
+                            await _applyInlineCellStyle(
+                              cell,
+                              keepGutterWidth: false,
+                              gutterWidth: v,
+                            );
+                          },
+                        ),
+                      ),
+                    ),
                   if (cell.allowsVertexEdit)
                     _selBtn(
                       _vertexEdit ? 'Done editing vertices' : 'Edit vertices',
@@ -4577,34 +4618,40 @@ class _CellStyleResult {
     required this.borderWidth,
     required this.borderColor,
     required this.gutterEnabled,
+    required this.gutterWidth,
     required this.onTop,
   });
 
   final double? borderWidth;
   final Color? borderColor;
   final bool gutterEnabled;
+  final double? gutterWidth;
   final bool onTop;
 }
 
 /// Per-cell style & overlap dialog: border thickness/color overrides, gutter
-/// on/off (allow overlap), and on-top / on-bottom stacking when gutter is off.
+/// on/off + custom gutter width, and on-top / on-bottom stacking.
 class _CellStyleDialog extends StatefulWidget {
   const _CellStyleDialog({
     required this.cellId,
     required this.pageBorderWidth,
     required this.pageBorderColor,
+    required this.pageGutter,
     required this.borderWidth,
     required this.borderColor,
     required this.gutterEnabled,
+    required this.gutterWidth,
     required this.onTop,
   });
 
   final String cellId;
   final double pageBorderWidth;
   final Color pageBorderColor;
+  final double pageGutter;
   final double? borderWidth;
   final Color? borderColor;
   final bool gutterEnabled;
+  final double? gutterWidth;
   final bool onTop;
 
   @override
@@ -4618,6 +4665,9 @@ class _CellStyleDialogState extends State<_CellStyleDialog> {
   late bool _customColor = widget.borderColor != null;
   late Color _color = widget.borderColor ?? widget.pageBorderColor;
   late bool _gutterEnabled = widget.gutterEnabled;
+  late bool _customGutterWidth = widget.gutterWidth != null;
+  late double _gutterWidth =
+      (widget.gutterWidth ?? widget.pageGutter).clamp(0, 80);
   late bool _onTop = widget.onTop;
 
   @override
@@ -4703,11 +4753,33 @@ class _CellStyleDialogState extends State<_CellStyleDialog> {
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Gutter'),
                 subtitle: Text(_gutterEnabled
-                    ? 'Other cells reform around this cell with page gutter'
+                    ? 'Other cells reform around this cell'
                     : 'Gutter off — other cells can overlap this cell'),
                 value: _gutterEnabled,
                 onChanged: (v) => setState(() => _gutterEnabled = v),
               ),
+              if (_gutterEnabled) ...[
+                SwitchListTile(
+                  key: const Key('cell-custom-gutter-switch'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Custom gutter width'),
+                  subtitle: Text(_customGutterWidth
+                      ? '${_gutterWidth.round()} px'
+                      : 'Using page default (${widget.pageGutter.round()} px)'),
+                  value: _customGutterWidth,
+                  onChanged: (v) => setState(() => _customGutterWidth = v),
+                ),
+                if (_customGutterWidth)
+                  Slider(
+                    key: const Key('cell-gutter-width-slider'),
+                    min: 0,
+                    max: 80,
+                    divisions: 80,
+                    value: _gutterWidth,
+                    label: '${_gutterWidth.round()}',
+                    onChanged: (v) => setState(() => _gutterWidth = v),
+                  ),
+              ],
               if (!_gutterEnabled) ...[
                 const SizedBox(height: 8),
                 const Text('Overlap stacking'),
@@ -4747,6 +4819,9 @@ class _CellStyleDialogState extends State<_CellStyleDialog> {
               borderWidth: _customWidth ? _width : null,
               borderColor: _customColor ? _color : null,
               gutterEnabled: _gutterEnabled,
+              gutterWidth: (_gutterEnabled && _customGutterWidth)
+                  ? _gutterWidth
+                  : null,
               onTop: _onTop,
             ),
           ),

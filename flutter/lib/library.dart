@@ -79,6 +79,7 @@ abstract class LibraryBackend {
     double? borderWidth,
     String? borderColor,
     required bool gutterEnabled,
+    double? gutterWidth,
     required bool onTop,
   });
 
@@ -240,6 +241,7 @@ class FfiLibraryBackend implements LibraryBackend {
     double? borderWidth,
     String? borderColor,
     required bool gutterEnabled,
+    double? gutterWidth,
     required bool onTop,
   }) =>
       cellsSetStyle(
@@ -249,6 +251,7 @@ class FfiLibraryBackend implements LibraryBackend {
         borderWidth: borderWidth,
         borderColor: borderColor,
         gutterEnabled: gutterEnabled,
+        gutterWidth: gutterWidth,
         onTop: onTop,
       );
 
