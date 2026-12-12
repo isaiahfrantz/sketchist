@@ -4452,4 +4452,105 @@ void main() {
         RegExp('"w":([-0-9.]+)').firstMatch(updated.last)!.group(1)!);
     expect(nw, greaterThan(num('w')), reason: 'width grew after corner drag');
   });
+
+  testWidgets('ctrl+delete removes selected balloon; undo/redo restores',
+      (tester) async {
+    final lettering = FakeLetteringBackend();
+    final lib = FakeLibraryBackend(isConfigured: true);
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          lettering: lettering,
+          selectionBackend: FakeSelectionBackend(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    int objCount() =>
+        lettering.byPage.values.expand((v) => v).length;
+
+    Future<void> chord(List<LogicalKeyboardKey> keys) async {
+      for (final k in keys) {
+        await tester.sendKeyDownEvent(k);
+      }
+      await tester.pump();
+      for (final k in keys.reversed) {
+        await tester.sendKeyUpEvent(k);
+      }
+    }
+
+    // Place + select a balloon.
+    await tester.tap(find.byKey(const Key('balloon-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Speech bubble'));
+    await tester.pumpAndSettle();
+    final canvas = tester.getRect(find.byType(RasterPane));
+    final at = canvas.center;
+    var g = await tester.startGesture(at, kind: PointerDeviceKind.mouse);
+    await g.up();
+    await tester.pumpAndSettle();
+    g = await tester.startGesture(at, kind: PointerDeviceKind.mouse);
+    await g.up();
+    await tester.pumpAndSettle();
+    expect(objCount(), 1);
+
+    // Ctrl+Delete removes the selected balloon (undoable).
+    await chord([LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.delete]);
+    await tester.pumpAndSettle();
+    expect(objCount(), 0, reason: 'ctrl+delete removes the selection');
+
+    // Ctrl+Z restores it exactly; Ctrl+Shift+Z re-deletes.
+    await chord([LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyZ]);
+    await tester.pumpAndSettle();
+    expect(objCount(), 1, reason: 'undo restores the deleted balloon');
+    await chord([
+      LogicalKeyboardKey.controlLeft,
+      LogicalKeyboardKey.shiftLeft,
+      LogicalKeyboardKey.keyZ,
+    ]);
+    await tester.pumpAndSettle();
+    expect(objCount(), 0, reason: 'redo re-deletes it');
+  });
+
+  testWidgets('ctrl+delete with nothing selected asks before deleting page',
+      (tester) async {
+    final lib = FakeLibraryBackend(isConfigured: true);
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          selectionBackend: FakeSelectionBackend(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.delete);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.delete);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(find.text('Delete page?'), findsOneWidget,
+        reason: 'page-level delete asks first');
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Delete page?'), findsNothing);
+  });
 }

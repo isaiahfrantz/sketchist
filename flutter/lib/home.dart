@@ -873,6 +873,13 @@ class PageEditorState extends State<PageEditor> {
   // Undo/redo stack depths (slice F).
   int _histUndo = 0;
   int _histRedo = 0;
+  // Undo/redo for vector deletions (cells + top objects). One payload holds
+  // the page's object list AND cell list so a single snapshot restores the
+  // vector layer; objects diff-restore exactly, cells re-create via
+  // addShape + setCellStyle (new id, top of stack). Raster stroke history
+  // stays in the Rust surface and is consulted when these are empty.
+  final List<String> _objUndo = [];
+  final List<String> _objRedo = [];
 
   // Slice H: configurable keyboard shortcuts + the focus that receives keys.
   final FocusNode _keyFocus = FocusNode(debugLabel: 'editor');
@@ -1568,6 +1575,134 @@ class PageEditorState extends State<PageEditor> {
     return IconButton(tooltip: label, icon: glyph, onPressed: onPressed);
   }
 
+  // -- undo / redo for vector deletions ------------------------------------
+
+  /// Snapshot of the page's vector layer (top objects + cells) as one JSON
+  /// payload; null when the backends are unavailable.
+  Future<String?> _captureDeleteOp(String pageId) async {
+    try {
+      final objs = await widget.lettering.objects(widget.book.id, pageId);
+      final cells = await widget.library.cells(widget.book.id, pageId);
+      return jsonEncode({'objects': objs, 'cells': cells});
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _pushDeleteUndo(String pageId) async {
+    final payload = await _captureDeleteOp(pageId);
+    if (payload != null) {
+      _objUndo.add(payload);
+      _objRedo.clear();
+    }
+  }
+
+  /// Restores a captured vector-layer payload: objects diff-restore exactly
+  /// (z-order included); cells missing from the page are re-created via
+  /// addShape + setCellStyle (new id, appended on top).
+  Future<void> _applyDeleteOp(String payload) async {
+    final pid = _pageId;
+    if (pid == null) return;
+    List<dynamic> objs = const [];
+    List<dynamic> cells = const [];
+    try {
+      final m = jsonDecode(payload) as Map<String, dynamic>;
+      objs = (m['objects'] as List?) ?? const [];
+      cells = (m['cells'] as List?) ?? const [];
+    } catch (_) {
+      return;
+    }
+    String idOf(Object? e) {
+      try {
+        return (jsonDecode(e as String) as Map)['id'] as String? ?? '';
+      } catch (_) {
+        return '';
+      }
+    }
+    try {
+      final current = await widget.lettering.objects(widget.book.id, pid);
+      final targetIds = {for (final o in objs) idOf(o)};
+      for (final c in current) {
+        if (!targetIds.contains(idOf(c))) {
+          await widget.lettering.deleteObject(widget.book.id, pid, idOf(c));
+        }
+      }
+      final haveIds = {for (final c in current) idOf(c)};
+      for (final o in objs) {
+        if (!haveIds.contains(idOf(o))) {
+          await widget.lettering.addObject(widget.book.id, pid, o as String);
+        }
+      }
+      for (var i = 0; i < objs.length; i++) {
+        await widget.lettering.moveObject(
+            widget.book.id, pid, idOf(objs[i]), i);
+      }
+      final curCells = await widget.library.cells(widget.book.id, pid);
+      final haveCellIds = {for (final c in curCells) idOf(c)};
+      for (final c in cells) {
+        final s = c as String;
+        Map<String, dynamic> m;
+        try {
+          m = jsonDecode(s) as Map<String, dynamic>;
+        } catch (_) {
+          continue;
+        }
+        if (haveCellIds.contains(idOf(m))) continue;
+        final shape = m['shape'] as Map<String, dynamic>? ?? const {};
+        final kind = shape['kind'] as String? ?? 'rect';
+        final pts = <double>[
+          for (final p in (shape['points'] as List? ?? const []))
+            (p as num).toDouble(),
+        ];
+        final newId =
+            await widget.library.addShape(widget.book.id, pid, kind, pts);
+        if (newId == null) continue;
+        await widget.library.setCellStyle(
+          widget.book.id,
+          pid,
+          newId,
+          borderWidth: (m['borderWidth'] as num?)?.toDouble(),
+          borderColor: m['borderColor'] as String?,
+          gutterEnabled: m['gutterEnabled'] as bool? ?? true,
+          gutterWidth: (m['gutterWidth'] as num?)?.toDouble(),
+          onTop: m['onTop'] as bool? ?? true,
+        );
+      }
+    } catch (_) {}
+    if (!mounted) return;
+    await _refreshCells();
+    await _refreshBalloons();
+  }
+
+  /// Ctrl+Delete: delete the selected object (cell > balloon > text); with
+  /// nothing selected the object in scope is the page itself, which asks
+  /// first (page ink is purged on delete and cannot be undone).
+  Future<void> _deleteSelected() async {
+    final cid = _selectedCellId;
+    if (cid != null) {
+      await _deleteCell(cid);
+      return;
+    }
+    final bid = _selectedBalloonId;
+    if (bid != null) {
+      await _deleteTopObject('balloon', bid);
+      return;
+    }
+    final tid = _selectedTextId;
+    if (tid != null) {
+      await _deleteTopObject('text', tid);
+      return;
+    }
+    final pid = _pageId;
+    if (pid == null) return;
+    final ok = await _confirmDelete(
+      'Delete page?',
+      'The current page and its ink will be deleted permanently. Page '
+      'deletions cannot be undone.',
+    );
+    if (ok) await _removePage(pid);
+  }
+
   // -- slice F: undo / redo ------------------------------------------------
 
   Future<void> _refreshHistory() async {
@@ -1582,6 +1717,17 @@ class PageEditorState extends State<PageEditor> {
   }
 
   Future<void> _undo() async {
+    if (_objUndo.isNotEmpty) {
+      final payload = _objUndo.removeLast();
+      final pid = _pageId;
+      if (pid != null) {
+        final cur = await _captureDeleteOp(pid);
+        if (cur != null) _objRedo.add(cur);
+        await _applyDeleteOp(payload);
+      }
+      if (mounted) setState(() {});
+      return;
+    }
     final s = _surface;
     if (s == null) return;
     final dirty = await widget.backend.undo(s);
@@ -1605,6 +1751,17 @@ class PageEditorState extends State<PageEditor> {
   }
 
   Future<void> _redo() async {
+    if (_objRedo.isNotEmpty) {
+      final payload = _objRedo.removeLast();
+      final pid = _pageId;
+      if (pid != null) {
+        final cur = await _captureDeleteOp(pid);
+        if (cur != null) _objUndo.add(cur);
+        await _applyDeleteOp(payload);
+      }
+      if (mounted) setState(() {});
+      return;
+    }
     final s = _surface;
     if (s == null) return;
     final dirty = await widget.backend.redo(s);
@@ -1654,6 +1811,11 @@ class PageEditorState extends State<PageEditor> {
     final key = event.logicalKey;
     if (key == LogicalKeyboardKey.enter && _floatingPaste != null) {
       _commitFloatingPaste();
+      return;
+    }
+    // Desktop: Ctrl+Delete removes the selected object (page asks first).
+    if (ctrl && key == LogicalKeyboardKey.delete) {
+      _deleteSelected();
       return;
     }
     // Handle common keyboard aliases for Ctrl++ / numpad zoom chords even when
@@ -3233,6 +3395,7 @@ class PageEditorState extends State<PageEditor> {
   Future<void> _deleteTopObject(String kind, String id) async {
     final pid = _pageId;
     if (pid == null) return;
+    await _pushDeleteUndo(pid);
     try {
       await widget.lettering.deleteObject(widget.book.id, pid, id);
     } catch (_) {}
@@ -3783,6 +3946,7 @@ class PageEditorState extends State<PageEditor> {
   Future<void> _deleteCell(String id) async {
     final pid = _pageId;
     if (pid == null) return;
+    await _pushDeleteUndo(pid);
     await widget.library.deleteCell(widget.book.id, pid, id);
     await _refreshCells();
   }
@@ -4943,12 +5107,14 @@ class PageEditorState extends State<PageEditor> {
             const ScreenRotateButton(),
             IconButton(
               tooltip: 'Undo',
-              onPressed: _histUndo > 0 ? _undo : null,
+              onPressed:
+                  (_histUndo > 0 || _objUndo.isNotEmpty) ? _undo : null,
               icon: const Icon(Icons.undo),
             ),
             IconButton(
               tooltip: 'Redo',
-              onPressed: _histRedo > 0 ? _redo : null,
+              onPressed:
+                  (_histRedo > 0 || _objRedo.isNotEmpty) ? _redo : null,
               icon: const Icon(Icons.redo),
             ),
             IconButton(
