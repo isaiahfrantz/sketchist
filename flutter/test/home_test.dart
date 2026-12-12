@@ -1994,13 +1994,14 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Cell style — cell-1'), findsOneWidget);
-    // Enable custom thickness & custom color.
+    // Enable custom thickness (+0.5 per click) & custom color.
     await tester.tap(find.byKey(const Key('cell-custom-width-switch')));
     await tester.pumpAndSettle();
-    await tester.drag(
-      find.byKey(const Key('cell-border-width-slider')),
-      const Offset(80, 0),
-    );
+    await tester.tap(find.byKey(const Key('cell-border-width-inc')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('cell-border-width-inc')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('cell-border-width-dec')));
     await tester.pumpAndSettle();
 
     await tester.tap(find.byKey(const Key('cell-custom-color-switch')));
@@ -2022,14 +2023,14 @@ void main() {
     expect(lib.cellStyleCalls, hasLength(1));
     final st = lib.cellStyleCalls.single;
     expect(st.cellId, 'cell-1');
-    expect(st.borderWidth, greaterThan(2.0));
+    expect(st.borderWidth, 2.5);
     expect(st.borderColor, '#1976D2');
     expect(st.gutterEnabled, isFalse);
     expect(st.gutterWidth, isNull);
     expect(st.onTop, isFalse);
 
     // Re-open Cell style, turn Gutter back ON, enable Custom gutter width,
-    // slide it up, and apply.
+    // step +1 / +1 / -1 px, and apply.
     await tester.tap(find.byTooltip('Cell style'));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('cell-gutter-switch')));
@@ -2037,16 +2038,17 @@ void main() {
     expect(find.byKey(const Key('cell-custom-gutter-switch')), findsOneWidget);
     await tester.tap(find.byKey(const Key('cell-custom-gutter-switch')));
     await tester.pumpAndSettle();
-    await tester.drag(
-      find.byKey(const Key('cell-gutter-width-slider')),
-      const Offset(80, 0),
-    );
+    await tester.tap(find.byKey(const Key('cell-gutter-width-inc')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('cell-gutter-width-inc')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('cell-gutter-width-dec')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Apply'));
     await tester.pumpAndSettle();
     expect(lib.cellStyleCalls, hasLength(2));
     expect(lib.cellStyleCalls.last.gutterEnabled, isTrue);
-    expect(lib.cellStyleCalls.last.gutterWidth, greaterThan(20.0));
+    expect(lib.cellStyleCalls.last.gutterWidth, 21.0);
   });
 
   testWidgets(
@@ -2300,16 +2302,19 @@ void main() {
     expect(lib.updateShapeCalls, hasLength(1));
     expect(lib.updateShapeCalls.single.$3, 'cell-1');
 
-    // Inline cell bar: slider changes border thickness, color picker changes
-    // color, and In front / Behind button toggles stacking.
+    // Inline cell bar: -/+ steppers change border thickness by 0.5 px and
+    // gutter by 1 px, color picker changes color, and stacking toggles.
     expect(find.byKey(const Key('selected-cell-bar')), findsOneWidget);
-    await tester.drag(
-      find.byKey(const Key('inline-cell-border-slider')),
-      const Offset(40, 0),
-    );
+    await tester.tap(find.byKey(const Key('inline-cell-border-inc')));
     await tester.pumpAndSettle();
     expect(lib.cellStyleCalls, isNotEmpty);
-    expect(lib.cellStyleCalls.last.borderWidth, greaterThan(2.0));
+    expect(lib.cellStyleCalls.last.borderWidth, 2.5);
+    await tester.tap(find.byKey(const Key('inline-cell-border-dec')));
+    await tester.pumpAndSettle();
+    expect(lib.cellStyleCalls.last.borderWidth, 2.0);
+    await tester.tap(find.byKey(const Key('inline-cell-border-inc')));
+    await tester.pumpAndSettle();
+    expect(lib.cellStyleCalls.last.borderWidth, 2.5);
 
     await tester.tap(find.byKey(const Key('inline-cell-border-color')));
     await tester.pumpAndSettle();
@@ -2323,13 +2328,16 @@ void main() {
     expect(lib.cellStyleCalls.last.onTop, isFalse);
     expect(find.text('Behind'), findsOneWidget);
 
-    // Inline gutter width slider sets custom gutter width for this cell.
-    await tester.drag(
-      find.byKey(const Key('inline-cell-gutter-slider')),
-      const Offset(30, 0),
-    );
+    // Inline gutter -/+ stepper adjusts custom gutter width by 1 px per click.
+    await tester.tap(find.byKey(const Key('inline-cell-gutter-inc')));
     await tester.pumpAndSettle();
-    expect(lib.cellStyleCalls.last.gutterWidth, greaterThan(20.0));
+    expect(lib.cellStyleCalls.last.gutterWidth, 21.0);
+    await tester.tap(find.byKey(const Key('inline-cell-gutter-dec')));
+    await tester.pumpAndSettle();
+    expect(lib.cellStyleCalls.last.gutterWidth, 20.0);
+    await tester.tap(find.byKey(const Key('inline-cell-gutter-dec')));
+    await tester.pumpAndSettle();
+    expect(lib.cellStyleCalls.last.gutterWidth, 19.0);
   });
 
   testWidgets(

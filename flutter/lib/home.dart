@@ -3995,10 +3995,55 @@ class PageEditorState extends State<PageEditor> {
     );
   }
 
+  Future<void> _stepInlineBorderWidth(ParsedCell cell, double delta) async {
+    final cur = _liveBorderWidth ?? cell.borderWidth ?? _borderWidth;
+    final next = (((cur + delta).clamp(0.0, 24.0)) * 2).round() / 2.0;
+    setState(() {
+      _liveBorderWidth = next;
+      _cellRenders = [
+        for (final r in _cellRenders)
+          r.id == cell.id
+              ? _StyledCellBorder(
+                  id: r.id,
+                  polygons: r.polygons,
+                  borderWidth: next,
+                  borderColor: r.borderColor,
+                  gutterEnabled: r.gutterEnabled,
+                  onTop: r.onTop,
+                )
+              : r,
+      ];
+    });
+    await _applyInlineCellStyle(
+      cell,
+      keepBorderWidth: false,
+      borderWidth: next,
+    );
+    if (mounted && _liveBorderWidth == next) {
+      setState(() => _liveBorderWidth = null);
+    }
+  }
+
+  Future<void> _stepInlineGutterWidth(ParsedCell cell, double delta) async {
+    final cur = _liveGutterWidth ?? cell.gutterWidth ?? _setupGutter;
+    final next = (cur + delta).clamp(0.0, 200.0).roundToDouble();
+    setState(() => _liveGutterWidth = next);
+    await _applyInlineCellStyle(
+      cell,
+      keepGutterWidth: false,
+      gutterWidth: next,
+    );
+    if (mounted && _liveGutterWidth == next) {
+      setState(() => _liveGutterWidth = null);
+    }
+  }
+
   Widget _selectedCellBar(BuildContext context, ParsedCell cell) {
     final cs = Theme.of(context).colorScheme;
     final effWidth =
-        (_liveBorderWidth ?? cell.borderWidth ?? _borderWidth).clamp(0.0, 12.0);
+        (_liveBorderWidth ?? cell.borderWidth ?? _borderWidth).clamp(0.0, 24.0);
+    final effGutter =
+        (_liveGutterWidth ?? cell.gutterWidth ?? _setupGutter).clamp(0.0, 200.0);
     final effColor = cell.borderColorHex != null
         ? parseHexColor(cell.borderColorHex, fallback: _borderColor)
         : _borderColor;
@@ -4013,7 +4058,7 @@ class PageEditorState extends State<PageEditor> {
           borderRadius: BorderRadius.circular(10),
           color: cs.surfaceContainer,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(
@@ -4024,52 +4069,21 @@ class PageEditorState extends State<PageEditor> {
                     style: Theme.of(context).textTheme.labelMedium,
                   ),
                   const SizedBox(width: 8),
-                  Tooltip(
-                    message: 'Border thickness: ${effWidth.toStringAsFixed(1)}',
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.line_weight, size: 16),
-                        SizedBox(
-                          width: 96,
-                          child: Slider(
-                            key: const Key('inline-cell-border-slider'),
-                            min: 0,
-                            max: 12,
-                            divisions: 24,
-                            value: effWidth,
-                            label: effWidth.toStringAsFixed(1),
-                            onChanged: (v) {
-                              setState(() {
-                                _liveBorderWidth = v;
-                                _cellRenders = [
-                                  for (final r in _cellRenders)
-                                    r.id == cell.id
-                                        ? _StyledCellBorder(
-                                            id: r.id,
-                                            polygons: r.polygons,
-                                            borderWidth: v,
-                                            borderColor: r.borderColor,
-                                            gutterEnabled: r.gutterEnabled,
-                                            onTop: r.onTop,
-                                          )
-                                        : r,
-                                ];
-                              });
-                            },
-                            onChangeEnd: (v) async {
-                              setState(() => _liveBorderWidth = null);
-                              await _applyInlineCellStyle(
-                                cell,
-                                keepBorderWidth: false,
-                                borderWidth: v,
-                              );
-                            },
-                          ),
-                        ),
-                      ],
-                    ),
+                  _CompactStepper(
+                    leadingIcon: Icons.line_weight,
+                    valueText: effWidth.toStringAsFixed(1),
+                    decKey: const Key('inline-cell-border-dec'),
+                    incKey: const Key('inline-cell-border-inc'),
+                    decTooltip: 'Decrease border thickness (-0.5 px)',
+                    incTooltip: 'Increase border thickness (+0.5 px)',
+                    onDec: effWidth > 0
+                        ? () => _stepInlineBorderWidth(cell, -0.5)
+                        : null,
+                    onInc: effWidth < 24
+                        ? () => _stepInlineBorderWidth(cell, 0.5)
+                        : null,
                   ),
+                  const SizedBox(width: 4),
                   Tooltip(
                     message: 'Cell border color: ${colorName(effColor)}',
                     child: InkWell(
@@ -4144,33 +4158,20 @@ class PageEditorState extends State<PageEditor> {
                     ),
                   ),
                   if (cell.gutterEnabled)
-                    Tooltip(
-                      message:
-                          'Gutter width: ${(_liveGutterWidth ?? cell.gutterWidth ?? _setupGutter).round()} px',
-                      child: SizedBox(
-                        width: 88,
-                        child: Slider(
-                          key: const Key('inline-cell-gutter-slider'),
-                          min: 0,
-                          max: 80,
-                          divisions: 80,
-                          value: (_liveGutterWidth ??
-                                  cell.gutterWidth ??
-                                  _setupGutter)
-                              .clamp(0.0, 80.0),
-                          label:
-                              '${(_liveGutterWidth ?? cell.gutterWidth ?? _setupGutter).round()}',
-                          onChanged: (v) =>
-                              setState(() => _liveGutterWidth = v),
-                          onChangeEnd: (v) async {
-                            setState(() => _liveGutterWidth = null);
-                            await _applyInlineCellStyle(
-                              cell,
-                              keepGutterWidth: false,
-                              gutterWidth: v,
-                            );
-                          },
-                        ),
+                    Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: _CompactStepper(
+                        valueText: '${effGutter.round()}px',
+                        decKey: const Key('inline-cell-gutter-dec'),
+                        incKey: const Key('inline-cell-gutter-inc'),
+                        decTooltip: 'Decrease gutter (-1 px)',
+                        incTooltip: 'Increase gutter (+1 px)',
+                        onDec: effGutter > 0
+                            ? () => _stepInlineGutterWidth(cell, -1.0)
+                            : null,
+                        onInc: effGutter < 200
+                            ? () => _stepInlineGutterWidth(cell, 1.0)
+                            : null,
                       ),
                     ),
                   if (cell.allowsVertexEdit)
@@ -4765,17 +4766,123 @@ class _CellStyleDialog extends StatefulWidget {
   State<_CellStyleDialog> createState() => _CellStyleDialogState();
 }
 
+/// Compact `-` / `+` stepper with a tight 2px gap between the buttons and a
+/// numeric readout beside them.
+class _CompactStepper extends StatelessWidget {
+  const _CompactStepper({
+    required this.valueText,
+    required this.decKey,
+    required this.incKey,
+    required this.decTooltip,
+    required this.incTooltip,
+    required this.onDec,
+    required this.onInc,
+    this.leadingIcon,
+  });
+
+  final String valueText;
+  final Key decKey;
+  final Key incKey;
+  final String decTooltip;
+  final String incTooltip;
+  final VoidCallback? onDec;
+  final VoidCallback? onInc;
+  final IconData? leadingIcon;
+
+  Widget _btn(
+    BuildContext context, {
+    required Key key,
+    required String tooltip,
+    required IconData icon,
+    required VoidCallback? onPressed,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        key: key,
+        borderRadius: BorderRadius.circular(5),
+        onTap: onPressed,
+        child: Container(
+          width: 24,
+          height: 24,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: onPressed != null
+                ? cs.surfaceContainerHighest
+                : cs.surfaceContainerHighest.withValues(alpha: 0.4),
+            borderRadius: BorderRadius.circular(5),
+            border: Border.all(color: cs.outlineVariant),
+          ),
+          child: Icon(
+            icon,
+            size: 14,
+            color: onPressed != null
+                ? cs.onSurface
+                : cs.onSurface.withValues(alpha: 0.35),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (leadingIcon != null) ...[
+          Icon(leadingIcon, size: 15),
+          const SizedBox(width: 4),
+        ],
+        _btn(
+          context,
+          key: decKey,
+          tooltip: decTooltip,
+          icon: Icons.remove,
+          onPressed: onDec,
+        ),
+        const SizedBox(width: 2),
+        _btn(
+          context,
+          key: incKey,
+          tooltip: incTooltip,
+          icon: Icons.add,
+          onPressed: onInc,
+        ),
+        const SizedBox(width: 5),
+        Text(
+          valueText,
+          style: Theme.of(context).textTheme.labelSmall,
+        ),
+      ],
+    );
+  }
+}
+
 class _CellStyleDialogState extends State<_CellStyleDialog> {
   late bool _customWidth = widget.borderWidth != null;
   late double _width =
-      (widget.borderWidth ?? widget.pageBorderWidth).clamp(0, 12);
+      (widget.borderWidth ?? widget.pageBorderWidth).clamp(0, 24);
   late bool _customColor = widget.borderColor != null;
   late Color _color = widget.borderColor ?? widget.pageBorderColor;
   late bool _gutterEnabled = widget.gutterEnabled;
   late bool _customGutterWidth = widget.gutterWidth != null;
   late double _gutterWidth =
-      (widget.gutterWidth ?? widget.pageGutter).clamp(0, 80);
+      (widget.gutterWidth ?? widget.pageGutter).clamp(0, 200);
   late bool _onTop = widget.onTop;
+
+  void _stepWidth(double delta) {
+    setState(() {
+      _width = (((_width + delta).clamp(0.0, 24.0)) * 2).round() / 2.0;
+    });
+  }
+
+  void _stepGutter(double delta) {
+    setState(() {
+      _gutterWidth = (_gutterWidth + delta).clamp(0.0, 200.0).roundToDouble();
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -4800,14 +4907,18 @@ class _CellStyleDialogState extends State<_CellStyleDialog> {
                 onChanged: (v) => setState(() => _customWidth = v),
               ),
               if (_customWidth)
-                Slider(
-                  key: const Key('cell-border-width-slider'),
-                  min: 0,
-                  max: 12,
-                  divisions: 24,
-                  value: _width,
-                  label: _width.toStringAsFixed(1),
-                  onChanged: (v) => setState(() => _width = v),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: _CompactStepper(
+                    leadingIcon: Icons.line_weight,
+                    valueText: '${_width.toStringAsFixed(1)} px',
+                    decKey: const Key('cell-border-width-dec'),
+                    incKey: const Key('cell-border-width-inc'),
+                    decTooltip: 'Decrease border thickness (-0.5 px)',
+                    incTooltip: 'Increase border thickness (+0.5 px)',
+                    onDec: _width > 0 ? () => _stepWidth(-0.5) : null,
+                    onInc: _width < 24 ? () => _stepWidth(0.5) : null,
+                  ),
                 ),
               const Divider(height: 16),
               SwitchListTile(
@@ -4877,14 +4988,17 @@ class _CellStyleDialogState extends State<_CellStyleDialog> {
                   onChanged: (v) => setState(() => _customGutterWidth = v),
                 ),
                 if (_customGutterWidth)
-                  Slider(
-                    key: const Key('cell-gutter-width-slider'),
-                    min: 0,
-                    max: 80,
-                    divisions: 80,
-                    value: _gutterWidth,
-                    label: '${_gutterWidth.round()}',
-                    onChanged: (v) => setState(() => _gutterWidth = v),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: _CompactStepper(
+                      valueText: '${_gutterWidth.round()} px',
+                      decKey: const Key('cell-gutter-width-dec'),
+                      incKey: const Key('cell-gutter-width-inc'),
+                      decTooltip: 'Decrease gutter (-1 px)',
+                      incTooltip: 'Increase gutter (+1 px)',
+                      onDec: _gutterWidth > 0 ? () => _stepGutter(-1.0) : null,
+                      onInc: _gutterWidth < 200 ? () => _stepGutter(1.0) : null,
+                    ),
                   ),
               ],
               if (!_gutterEnabled) ...[
