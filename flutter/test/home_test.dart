@@ -12,7 +12,8 @@ import 'package:flutter/gestures.dart'
         PointerScaleEvent,
         kMiddleMouseButton;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter/services.dart'
+    show DeviceOrientation, LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gutterpen/bridge/cells.dart';
 import 'package:gutterpen/bridge/library.dart';
@@ -20,6 +21,8 @@ import 'package:gutterpen/bridge/selection.dart';
 import 'package:gutterpen/export.dart';
 import 'package:gutterpen/home.dart';
 import 'package:gutterpen/library.dart';
+import 'package:gutterpen/main.dart' show GutterPenApp;
+import 'package:gutterpen/orientation.dart';
 import 'package:gutterpen/providers.dart';
 import 'package:gutterpen/raster_pane.dart';
 import 'package:gutterpen/bridge/stroke.dart';
@@ -3218,6 +3221,95 @@ void main() {
     expect(call.rotateDeg, 90);
     expect(call.tintRgb, 0xD32F2F);
     expect(call.opacity, closeTo(0.9, 0.001));
+  });
+
+  testWidgets(
+      'screen rotate button manually toggles portrait/landscape on desktop and locks/unlocks sensor on mobile (home & editor)',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    // 1. Desktop mode: toggles landscape (0) <-> portrait (1) across Home & Editor.
+    final desktopCtrl = AppOrientationController(isMobileOverride: false);
+    final lib = FakeLibraryBackend(isConfigured: true);
+    lib.books.add(
+      const BookMetaDto(id: 'b1', title: 'Book 1', rtl: false, updatedAt: 'n'),
+    );
+    lib.pagesByBook['b1'] = [const PageRefDto(id: 'p1', docId: 'b1--p1')];
+
+    await tester.pumpWidget(
+      GutterPenApp(
+        orientation: desktopCtrl,
+        home: HomeGate(
+          library: lib,
+          backend: FakeRasterBackend(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('screen-rotate-btn')), findsOneWidget);
+    expect(
+      tester.widget<RotatedBox>(find.byKey(const Key('app-orientation-box'))).quarterTurns,
+      0,
+    );
+
+    // Toggle to portrait on Home shelf.
+    await tester.tap(find.byKey(const Key('screen-rotate-btn')));
+    await tester.pumpAndSettle();
+    expect(desktopCtrl.isDesktopPortrait, isTrue);
+    expect(
+      tester.widget<RotatedBox>(find.byKey(const Key('app-orientation-box'))).quarterTurns,
+      1,
+    );
+
+    // Open book -> rotation persists on drawing page, and its rotate button toggles back.
+    await tester.tap(find.text('Book 1'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('screen-rotate-btn')), findsOneWidget);
+    expect(desktopCtrl.quarterTurns, 1);
+
+    await tester.tap(find.byKey(const Key('screen-rotate-btn')));
+    await tester.pumpAndSettle();
+    expect(desktopCtrl.isDesktopPortrait, isFalse);
+    expect(desktopCtrl.quarterTurns, 0);
+
+    // 2. Tablet / Phone mode: locks/unlocks device orientation sensor via SystemChrome.
+    final appliedPrefs = <List<DeviceOrientation>>[];
+    final mobileCtrl = AppOrientationController(
+      isMobileOverride: true,
+      setPreferredOrientations: (prefs) async => appliedPrefs.add(prefs),
+    );
+    await tester.pumpWidget(
+      GutterPenApp(
+        orientation: mobileCtrl,
+        home: HomeGate(
+          library: lib,
+          backend: FakeRasterBackend(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Viewport is 1280x800 (landscape): locking locks to landscape orientations.
+    await tester.tap(find.byKey(const Key('screen-rotate-btn')));
+    await tester.pumpAndSettle();
+    expect(mobileCtrl.isMobileLocked, isTrue);
+    expect(mobileCtrl.quarterTurns, 0,
+        reason: 'mobile uses OS sensor lock instead of RotatedBox');
+    expect(appliedPrefs.last, const [
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
+    ]);
+    expect(find.byIcon(Icons.screen_lock_rotation), findsOneWidget);
+
+    // Tapping again unlocks sensor rotation (empty preferred orientations list).
+    await tester.tap(find.byKey(const Key('screen-rotate-btn')));
+    await tester.pumpAndSettle();
+    expect(mobileCtrl.isMobileLocked, isFalse);
+    expect(appliedPrefs.last, isEmpty);
+    expect(find.byIcon(Icons.screen_rotation), findsOneWidget);
   });
 
   test('formatUpdatedAt renders human dates', () {

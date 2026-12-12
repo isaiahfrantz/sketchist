@@ -20,6 +20,7 @@ import 'bridge/stroke.dart';
 import 'cell_editor.dart';
 import 'editor_widgets.dart';
 import 'library.dart';
+import 'orientation.dart';
 import 'providers.dart';
 import 'export.dart';
 import 'raster.dart';
@@ -374,6 +375,7 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
       appBar: AppBar(
         title: const Text('Your books'),
         actions: [
+          const ScreenRotateButton(),
           IconButton(
             key: const Key('shelf-import-btn'),
             icon: const Icon(Icons.cloud_download_outlined),
@@ -656,6 +658,9 @@ class _EditorShellState extends State<EditorShell> {
               ),
             ),
           ),
+          actions: const [
+            ScreenRotateButton(),
+          ],
         ),
         body: PageEditor(
           key: _editorKey,

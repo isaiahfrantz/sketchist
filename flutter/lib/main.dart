@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'bridge/frb_generated.dart';
 import 'home.dart';
 import 'lab.dart';
+import 'orientation.dart';
 import 'viewport.dart';
 
 /// Sheet geometry (SPEC §2.1): 1600x2200 page space, 256px tiles.
@@ -25,6 +26,7 @@ class GutterPenApp extends StatelessWidget {
     super.key,
     this.stats = const FfiStatsBackend(),
     this.home,
+    this.orientation,
   });
 
   /// Injectable so widget tests run without the native library (M1c).
@@ -34,11 +36,19 @@ class GutterPenApp extends StatelessWidget {
   /// launch flow: welcome → shelf → editor.
   final Widget? home;
 
+  /// Injectable orientation controller (defaults to the shared singleton).
+  final AppOrientationController? orientation;
+
   @override
   Widget build(BuildContext context) {
+    final ctrl = orientation ?? AppOrientationController.instance;
     return MaterialApp(
       title: 'GutterPen',
       theme: ThemeData(brightness: Brightness.dark, useMaterial3: true),
+      builder: (context, child) => AppOrientationHost(
+        controller: ctrl,
+        child: child ?? const SizedBox.shrink(),
+      ),
       home: home ?? Scaffold(body: CanvasPane(stats: stats)),
     );
   }
