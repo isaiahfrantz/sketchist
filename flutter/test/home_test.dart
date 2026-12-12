@@ -568,11 +568,22 @@ class FakeExportBackend implements ExportBackend {
 }
 
 class FakeShareBackend implements ShareBackend {
+  FakeShareBackend({this.isSupported = true});
+
+  @override
+  final bool isSupported;
   final List<String> shared = [];
+  final List<Uri> opened = [];
 
   @override
   Future<void> share(String path, String mime, String subject) async =>
       shared.add(path);
+
+  @override
+  Future<bool> openLocation(Uri uri) async {
+    opened.add(uri);
+    return true;
+  }
 }
 
 void main() {
@@ -2377,6 +2388,140 @@ void main() {
     expect(prov.syncCalls, 1);
     expect(prov.syncKinds, ['webdav'], reason: 'sync must target _dest');
     expect(find.textContaining('Synced webdav'), findsOneWidget);
+  });
+
+  testWidgets(
+      'export dialog disables email on unsupported platform with tooltip and message, and activates folder icon after export',
+      (tester) async {
+    final lib = FakeLibraryBackend(isConfigured: true);
+    final exp = FakeExportBackend();
+    final share = FakeShareBackend(isSupported: false);
+    final prov = FakeProvidersBackend();
+    prov.rows[1] = const ProviderRow(
+      kind: 'webdav',
+      label: 'WebDAV',
+      configured: true,
+      available: true,
+      url: 'https://cloud.example/dav/gutterpen',
+    );
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          exportBackend: exp,
+          shareBackend: share,
+          providers: prov,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Export'));
+    await tester.pumpAndSettle();
+
+    // Email button is disabled/greyed out, wrapped with tooltip, and tapping it
+    // shows the manual local-export guidance at the bottom without calling share.
+    final emailBtn = tester.widget<OutlinedButton>(
+      find.widgetWithText(OutlinedButton, 'Email'),
+    );
+    expect(emailBtn.onPressed, isNull,
+        reason: 'Email button must be disabled on unsupported platforms');
+    expect(find.byTooltip(kEmailUnsupportedMessage), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('export-email-disabled-tap')));
+    await tester.pumpAndSettle();
+    expect(find.text(kEmailUnsupportedMessage), findsOneWidget);
+    expect(share.shared, isEmpty);
+
+    // Folder icon starts disabled before any export.
+    final folderBefore = tester.widget<IconButton>(
+      find.byKey(const Key('export-open-location-btn')),
+    );
+    expect(folderBefore.onPressed, isNull);
+
+    // Save locally -> folder icon activates and opens the enclosing exports/ dir.
+    await tester.tap(find.text('Save export'));
+    await tester.pumpAndSettle();
+    final folderAfterLocal = tester.widget<IconButton>(
+      find.byKey(const Key('export-open-location-btn')),
+    );
+    expect(folderAfterLocal.onPressed, isNotNull);
+    await tester.tap(find.byKey(const Key('export-open-location-btn')));
+    await tester.pumpAndSettle();
+    expect(share.opened, [Uri.directory('/fake/root/exports')]);
+
+    // Switch to WebDAV and export -> folder icon opens the remote WebDAV URL.
+    await tester.tap(find.byType(DropdownButtonFormField<String>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('WebDAV').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save export'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('export-open-location-btn')));
+    await tester.pumpAndSettle();
+    expect(
+      share.opened.last,
+      Uri.parse('https://cloud.example/dav/gutterpen/exports/'),
+    );
+  });
+
+  test('exportDestinationUri resolves local, WebDAV, Google Drive, and iCloud URIs',
+      () {
+    const rows = [
+      ProviderRow(
+        kind: 'webdav',
+        label: 'WebDAV',
+        configured: true,
+        available: true,
+        url: 'https://dav.example/files/',
+      ),
+      ProviderRow(
+        kind: 'gdrive',
+        label: 'Google Drive',
+        configured: true,
+        available: true,
+        folder: 'folder_123',
+      ),
+    ];
+    expect(
+      exportDestinationUri(
+        dest: 'local',
+        libraryRoot: '/home/user/GutterPen',
+        rows: rows,
+      ),
+      Uri.directory('/home/user/GutterPen/exports'),
+    );
+    expect(
+      exportDestinationUri(
+        dest: 'webdav',
+        libraryRoot: '/home/user/GutterPen',
+        rows: rows,
+      ),
+      Uri.parse('https://dav.example/files/exports/'),
+    );
+    expect(
+      exportDestinationUri(
+        dest: 'gdrive',
+        libraryRoot: '/home/user/GutterPen',
+        rows: rows,
+      ),
+      Uri.parse('https://drive.google.com/drive/folders/folder_123'),
+    );
+    expect(
+      exportDestinationUri(
+        dest: 'icloud',
+        libraryRoot: '/home/user/GutterPen',
+        rows: rows,
+      ),
+      Uri.parse('https://www.icloud.com/iclouddrive'),
+    );
   });
 
   test('formatUpdatedAt renders human dates', () {

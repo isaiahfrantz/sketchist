@@ -3809,6 +3809,7 @@ class PageEditorState extends State<PageEditor> {
                         builder: (_) => _ExportDialog(
                           book: widget.book,
                           pageId: pid!,
+                          library: widget.library,
                           exportBackend: widget.exportBackend,
                           shareBackend: widget.shareBackend,
                           providers: widget.providers,
@@ -5295,6 +5296,7 @@ class _ExportDialog extends StatefulWidget {
   const _ExportDialog({
     required this.book,
     required this.pageId,
+    required this.library,
     required this.exportBackend,
     required this.shareBackend,
     required this.providers,
@@ -5302,6 +5304,7 @@ class _ExportDialog extends StatefulWidget {
 
   final BookMetaDto book;
   final String pageId;
+  final LibraryBackend library;
   final ExportBackend exportBackend;
   final ShareBackend shareBackend;
   final ProvidersBackend providers;
@@ -5318,6 +5321,7 @@ class _ExportDialogState extends State<_ExportDialog> {
   String _dest = 'local';
   List<ProviderRow> _rows = const [];
   String _report = '';
+  Uri? _exportedUri;
   bool _busy = false;
 
   @override
@@ -5331,7 +5335,10 @@ class _ExportDialogState extends State<_ExportDialog> {
   String get _ext => _format;
 
   Future<void> _save() async {
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _exportedUri = null;
+    });
     try {
       // UX-R3-02/BUG-R3-05: exports land in the user's library (exports/),
       // reachable from a file manager on every platform; remote destinations
@@ -5340,15 +5347,33 @@ class _ExportDialogState extends State<_ExportDialog> {
       await widget.exportBackend.save(
           widget.book.id, widget.pageId, _format, _quality.round(), rel,
           paper: _paper, bleed: _bleed);
+      final root = await widget.library.root();
       if (_dest == 'local') {
+        final uri = exportDestinationUri(
+          dest: 'local',
+          libraryRoot: root,
+          rows: _rows,
+        );
         if (!mounted) return;
-        setState(() => _report = 'Saved to library: $rel');
+        setState(() {
+          _exportedUri = uri;
+          _report = 'Saved to library: $rel';
+        });
       } else {
         final r = await widget.providers.sync(kind: _dest);
         if (!mounted) return;
-        setState(() => _report = r.errors.isEmpty
-            ? 'Synced $_dest: pushed ${r.pushed}, pulled ${r.pulled}'
-            : 'Sync errors: ${r.errors.join(", ")}');
+        final uri = r.errors.isEmpty
+            ? (exportDestinationUri(
+                    dest: _dest, libraryRoot: root, rows: _rows) ??
+                exportDestinationUri(
+                    dest: 'local', libraryRoot: root, rows: _rows))
+            : null;
+        setState(() {
+          _exportedUri = uri;
+          _report = r.errors.isEmpty
+              ? 'Synced $_dest: pushed ${r.pushed}, pulled ${r.pulled}'
+              : 'Sync errors: ${r.errors.join(", ")}';
+        });
       }
     } catch (e) {
       if (!mounted) return;
@@ -5357,7 +5382,19 @@ class _ExportDialogState extends State<_ExportDialog> {
     if (mounted) setState(() => _busy = false);
   }
 
+  Future<void> _openExportedLocation() async {
+    final uri = _exportedUri;
+    if (uri == null) return;
+    final ok = await widget.shareBackend.openLocation(uri);
+    if (!mounted || ok) return;
+    setState(() => _report = 'Could not open location: $uri');
+  }
+
   Future<void> _email() async {
+    if (!widget.shareBackend.isSupported) {
+      setState(() => _report = kEmailUnsupportedMessage);
+      return;
+    }
     setState(() => _busy = true);
     try {
       final f = await widget.exportBackend.export(
@@ -5369,6 +5406,9 @@ class _ExportDialogState extends State<_ExportDialog> {
       await cleanupTempExport(path);
       if (!mounted) return;
       setState(() => _report = 'Handed to share sheet: $path');
+    } on UnimplementedError {
+      if (!mounted) return;
+      setState(() => _report = kEmailUnsupportedMessage);
     } catch (e) {
       if (!mounted) return;
       setState(() => _report = 'Email failed: $e');
@@ -5466,14 +5506,44 @@ class _ExportDialogState extends State<_ExportDialog> {
         ),
       ),
       actions: [
+        IconButton(
+          key: const Key('export-open-location-btn'),
+          icon: Icon(
+            Icons.folder_open,
+            color: _exportedUri != null
+                ? Theme.of(context).colorScheme.primary
+                : null,
+          ),
+          tooltip: _exportedUri == null
+              ? 'Open export location (export first)'
+              : 'Open ${_exportedUri!.scheme == 'file' ? _exportedUri!.toFilePath() : _exportedUri.toString()}',
+          onPressed:
+              (_busy || _exportedUri == null) ? null : _openExportedLocation,
+        ),
         TextButton(
           onPressed: _busy ? null : () => Navigator.of(context).pop(),
           child: const Text('Close'),
         ),
-        OutlinedButton(
-          onPressed: _busy ? null : _email,
-          child: const Text('Email'),
-        ),
+        if (widget.shareBackend.isSupported)
+          OutlinedButton(
+            onPressed: _busy ? null : _email,
+            child: const Text('Email'),
+          )
+        else
+          Tooltip(
+            message: kEmailUnsupportedMessage,
+            child: GestureDetector(
+              key: const Key('export-email-disabled-tap'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () => setState(() => _report = kEmailUnsupportedMessage),
+              child: const IgnorePointer(
+                child: OutlinedButton(
+                  onPressed: null,
+                  child: Text('Email'),
+                ),
+              ),
+            ),
+          ),
         FilledButton(
           onPressed: _busy ? null : _save,
           child: const Text('Save export'),

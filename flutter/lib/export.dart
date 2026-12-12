@@ -1,8 +1,10 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:share_plus/share_plus.dart';
 
 import 'bridge/export.dart' as ffi;
+import 'providers.dart';
 
 /// One encoded export artifact.
 class ExportFile {
@@ -73,18 +75,124 @@ class FfiExportBackend implements ExportBackend {
       );
 }
 
-/// OS share sheet (mail apps among the targets).
+/// Message shown when OS file sharing / email is unavailable (e.g. Linux).
+const String kEmailUnsupportedMessage =
+    'Email sharing is not supported on this platform. '
+    'Export to a local file and email it manually.';
+
+/// OS share sheet (mail apps among the targets) + opening an exported folder or
+/// remote destination URL.
 abstract class ShareBackend {
+  /// False on platforms where native file sharing is unimplemented (e.g. Linux).
+  bool get isSupported => true;
+
   Future<void> share(String path, String mime, String subject);
+
+  /// Open a `file://` directory URI or `http(s)://` remote destination URL in
+  /// the OS file manager or browser. Returns false if unsupported.
+  Future<bool> openLocation(Uri uri);
 }
 
 class PlatformShareBackend implements ShareBackend {
   const PlatformShareBackend();
 
   @override
+  bool get isSupported =>
+      !kIsWeb &&
+      (Platform.isAndroid ||
+          Platform.isIOS ||
+          Platform.isMacOS ||
+          Platform.isWindows);
+
+  @override
   Future<void> share(String path, String mime, String subject) =>
       SharePlus.instance
           .share(ShareParams(files: [XFile(path)], subject: subject));
+
+  @override
+  Future<bool> openLocation(Uri uri) => openExportUri(uri);
+}
+
+/// Resolve the URI/URL to open after exporting to [dest] (`'local'`, `'webdav'`,
+/// `'gdrive'`, `'icloud'`). For local exports, returns the enclosing `exports/`
+/// directory `file://` URI.
+Uri? exportDestinationUri({
+  required String dest,
+  required String libraryRoot,
+  required List<ProviderRow> rows,
+}) {
+  if (dest == 'local') {
+    final trimmed = libraryRoot.trim();
+    if (trimmed.isEmpty) return null;
+    final sep = trimmed.endsWith('/') || trimmed.endsWith('\\') ? '' : '/';
+    return Uri.directory('$trimmed${sep}exports');
+  }
+  ProviderRow? row;
+  for (final r in rows) {
+    if (r.kind == dest) {
+      row = r;
+      break;
+    }
+  }
+  switch (dest) {
+    case 'webdav':
+      final raw = row?.url.trim() ?? '';
+      if (raw.isEmpty) return null;
+      final base = raw.replaceFirst(RegExp(r'/+$'), '');
+      final parsed = Uri.tryParse('$base/exports/');
+      if (parsed != null &&
+          (parsed.scheme == 'http' || parsed.scheme == 'https')) {
+        return parsed;
+      }
+      return null;
+    case 'gdrive':
+      final folder = row?.folder.trim() ?? '';
+      return folder.isEmpty
+          ? Uri.parse('https://drive.google.com/drive/my-drive')
+          : Uri.parse(
+              'https://drive.google.com/drive/folders/${Uri.encodeComponent(folder)}',
+            );
+    case 'icloud':
+      return Uri.parse('https://www.icloud.com/iclouddrive');
+    default:
+      return null;
+  }
+}
+
+/// Safely launch a local `file://` folder or `http(s)://` URL in the OS file
+/// manager / browser without invoking a shell.
+Future<bool> openExportUri(Uri uri) async {
+  if (kIsWeb) return false;
+  if (uri.scheme != 'file' && uri.scheme != 'http' && uri.scheme != 'https') {
+    return false;
+  }
+  final target = uri.scheme == 'file' ? uri.toFilePath() : uri.toString();
+  try {
+    if (Platform.isLinux) {
+      await Process.start('xdg-open', [target], mode: ProcessStartMode.detached);
+      return true;
+    }
+    if (Platform.isMacOS) {
+      await Process.start('open', [target], mode: ProcessStartMode.detached);
+      return true;
+    }
+    if (Platform.isWindows) {
+      if (uri.scheme == 'file') {
+        await Process.start(
+            'explorer', [target], mode: ProcessStartMode.detached);
+      } else {
+        await Process.start(
+          'rundll32',
+          ['url.dll,FileProtocolHandler', target],
+          mode: ProcessStartMode.detached,
+        );
+      }
+      return true;
+    }
+  } catch (_) {
+    return false;
+  }
+  return false;
 }
 
 /// Write export bytes to a temp file; returns its path for the share sheet.
