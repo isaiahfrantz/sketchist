@@ -35,18 +35,25 @@ pub const MAX_DIM: u32 = 4096;
 /// Hard ceiling for encoded input length (SEC-NEW-03.1).
 pub const MAX_INPUT_BYTES: usize = 16 * 1024 * 1024;
 
-/// Straight-alpha RGBA tile → PNG bytes. Fallible: mismatched buffers or
-/// zero size are errors, not panics (review BUG-STORAGE-01.5).
-pub fn encode_tile_png(rgba: &[u8], size: u32) -> FormatResult<Vec<u8>> {
-    if size == 0 || size > MAX_DIM {
-        return Err(FormatError::DimTooLarge { dim: size });
+/// Straight-alpha RGBA buffer (`width × height`) → PNG bytes.
+pub fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> FormatResult<Vec<u8>> {
+    if width == 0 || height == 0 || width > MAX_DIM || height > MAX_DIM {
+        return Err(FormatError::DimTooLarge {
+            dim: width.max(height),
+        });
     }
-    if rgba.len() != (size as usize) * (size as usize) * 4 {
+    let want = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or(FormatError::DimTooLarge {
+            dim: width.max(height),
+        })?;
+    if rgba.len() != want {
         return Err(FormatError::SizeMismatch);
     }
     let mut out = Vec::new();
     {
-        let mut enc = png::Encoder::new(&mut out, size, size);
+        let mut enc = png::Encoder::new(&mut out, width, height);
         enc.set_color(png::ColorType::Rgba);
         enc.set_compression(png::Compression::Fast);
         let mut w = enc
@@ -58,6 +65,12 @@ pub fn encode_tile_png(rgba: &[u8], size: u32) -> FormatResult<Vec<u8>> {
             .map_err(|e| FormatError::BadPng(e.to_string()))?;
     }
     Ok(out)
+}
+
+/// Straight-alpha RGBA tile → PNG bytes. Fallible: mismatched buffers or
+/// zero size are errors, not panics (review BUG-STORAGE-01.5).
+pub fn encode_tile_png(rgba: &[u8], size: u32) -> FormatResult<Vec<u8>> {
+    encode_rgba_png(rgba, size, size)
 }
 
 /// PNG bytes → straight-alpha RGBA tile + dimensions. NEW-01/BUG-18 bounds:

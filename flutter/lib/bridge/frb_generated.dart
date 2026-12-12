@@ -19,6 +19,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'providers.dart';
 import 'selection.dart';
+import 'stamps.dart';
 import 'stroke.dart';
 import 'surface.dart';
 
@@ -75,7 +76,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -1479773785;
+  int get rustContentHash => 945889023;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -418,6 +419,36 @@ abstract class RustLibApi extends BaseApi {
     required double amount,
   });
 
+  Future<List<DirtyTile>> crateStampsStampsClearSurface({required int surface});
+
+  Future<bool> crateStampsStampsDelete({required String id});
+
+  Future<List<StampDto>> crateStampsStampsList();
+
+  Future<List<DirtyTile>> crateStampsStampsLoadRgbaSurface({
+    required int surface,
+    required List<int> rgba,
+    required int width,
+    required int height,
+  });
+
+  Future<List<DirtyTile>> crateStampsStampsLoadSurface({
+    required int surface,
+    required List<int> png,
+  });
+
+  Future<StampDto> crateStampsStampsSave({
+    String? id,
+    required String name,
+    required List<int> png,
+  });
+
+  Future<StampDto> crateStampsStampsSaveSurface({
+    required int surface,
+    String? id,
+    required String name,
+  });
+
   Future<bool> crateStrokeStrokeClose({required int session});
 
   Future<int> crateStrokeStrokeOpen({
@@ -434,6 +465,16 @@ abstract class RustLibApi extends BaseApi {
   Future<bool> crateStrokeStrokeSetStampMask({
     required int session,
     required List<int> png,
+  });
+
+  Future<bool> crateStrokeStrokeSetStampMaskEx({
+    required int session,
+    required List<int> png,
+    required bool flipH,
+    required bool flipV,
+    required int rotateDeg,
+    int? tintRgb,
+    required double opacity,
   });
 
   Future<Uint8List> crateStrokeStrokeTile({
@@ -2890,6 +2931,241 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<List<DirtyTile>> crateStampsStampsClearSurface({
+    required int surface,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_32(surface, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 72,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_dirty_tile,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateStampsStampsClearSurfaceConstMeta,
+        argValues: [surface],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateStampsStampsClearSurfaceConstMeta =>
+      const TaskConstMeta(
+        debugName: "stamps_clear_surface",
+        argNames: ["surface"],
+      );
+
+  @override
+  Future<bool> crateStampsStampsDelete({required String id}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(id, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 73,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateStampsStampsDeleteConstMeta,
+        argValues: [id],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateStampsStampsDeleteConstMeta =>
+      const TaskConstMeta(debugName: "stamps_delete", argNames: ["id"]);
+
+  @override
+  Future<List<StampDto>> crateStampsStampsList() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 74,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_stamp_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateStampsStampsListConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateStampsStampsListConstMeta =>
+      const TaskConstMeta(debugName: "stamps_list", argNames: []);
+
+  @override
+  Future<List<DirtyTile>> crateStampsStampsLoadRgbaSurface({
+    required int surface,
+    required List<int> rgba,
+    required int width,
+    required int height,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_32(surface, serializer);
+          sse_encode_list_prim_u_8_loose(rgba, serializer);
+          sse_encode_u_32(width, serializer);
+          sse_encode_u_32(height, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 75,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_dirty_tile,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateStampsStampsLoadRgbaSurfaceConstMeta,
+        argValues: [surface, rgba, width, height],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateStampsStampsLoadRgbaSurfaceConstMeta =>
+      const TaskConstMeta(
+        debugName: "stamps_load_rgba_surface",
+        argNames: ["surface", "rgba", "width", "height"],
+      );
+
+  @override
+  Future<List<DirtyTile>> crateStampsStampsLoadSurface({
+    required int surface,
+    required List<int> png,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_32(surface, serializer);
+          sse_encode_list_prim_u_8_loose(png, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 76,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_dirty_tile,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateStampsStampsLoadSurfaceConstMeta,
+        argValues: [surface, png],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateStampsStampsLoadSurfaceConstMeta =>
+      const TaskConstMeta(
+        debugName: "stamps_load_surface",
+        argNames: ["surface", "png"],
+      );
+
+  @override
+  Future<StampDto> crateStampsStampsSave({
+    String? id,
+    required String name,
+    required List<int> png,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_opt_String(id, serializer);
+          sse_encode_String(name, serializer);
+          sse_encode_list_prim_u_8_loose(png, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 77,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_stamp_dto,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateStampsStampsSaveConstMeta,
+        argValues: [id, name, png],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateStampsStampsSaveConstMeta => const TaskConstMeta(
+    debugName: "stamps_save",
+    argNames: ["id", "name", "png"],
+  );
+
+  @override
+  Future<StampDto> crateStampsStampsSaveSurface({
+    required int surface,
+    String? id,
+    required String name,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_32(surface, serializer);
+          sse_encode_opt_String(id, serializer);
+          sse_encode_String(name, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 78,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_stamp_dto,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateStampsStampsSaveSurfaceConstMeta,
+        argValues: [surface, id, name],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateStampsStampsSaveSurfaceConstMeta =>
+      const TaskConstMeta(
+        debugName: "stamps_save_surface",
+        argNames: ["surface", "id", "name"],
+      );
+
+  @override
   Future<bool> crateStrokeStrokeClose({required int session}) {
     return handler.executeNormal(
       NormalTask(
@@ -2899,7 +3175,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 72,
+            funcId: 79,
             port: port_,
           );
         },
@@ -2933,7 +3209,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 73,
+            funcId: 80,
             port: port_,
           );
         },
@@ -2967,7 +3243,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 74,
+            funcId: 81,
             port: port_,
           );
         },
@@ -3001,7 +3277,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 75,
+            funcId: 82,
             port: port_,
           );
         },
@@ -3023,6 +3299,59 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<bool> crateStrokeStrokeSetStampMaskEx({
+    required int session,
+    required List<int> png,
+    required bool flipH,
+    required bool flipV,
+    required int rotateDeg,
+    int? tintRgb,
+    required double opacity,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_32(session, serializer);
+          sse_encode_list_prim_u_8_loose(png, serializer);
+          sse_encode_bool(flipH, serializer);
+          sse_encode_bool(flipV, serializer);
+          sse_encode_i_32(rotateDeg, serializer);
+          sse_encode_opt_box_autoadd_u_32(tintRgb, serializer);
+          sse_encode_f_64(opacity, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 83,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateStrokeStrokeSetStampMaskExConstMeta,
+        argValues: [session, png, flipH, flipV, rotateDeg, tintRgb, opacity],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateStrokeStrokeSetStampMaskExConstMeta =>
+      const TaskConstMeta(
+        debugName: "stroke_set_stamp_mask_ex",
+        argNames: [
+          "session",
+          "png",
+          "flipH",
+          "flipV",
+          "rotateDeg",
+          "tintRgb",
+          "opacity",
+        ],
+      );
+
+  @override
   Future<Uint8List> crateStrokeStrokeTile({
     required int surface,
     required int tx,
@@ -3038,7 +3367,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 76,
+            funcId: 84,
             port: port_,
           );
         },
@@ -3074,7 +3403,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 77,
+            funcId: 85,
             port: port_,
           );
         },
@@ -3104,7 +3433,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 78,
+            funcId: 86,
             port: port_,
           );
         },
@@ -3134,7 +3463,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 79,
+            funcId: 87,
             port: port_,
           );
         },
@@ -3162,7 +3491,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 80,
+            funcId: 88,
             port: port_,
           );
         },
@@ -3194,7 +3523,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 81,
+            funcId: 89,
             port: port_,
           );
         },
@@ -3224,7 +3553,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 82,
+            funcId: 90,
             port: port_,
           );
         },
@@ -3252,7 +3581,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 83,
+            funcId: 91,
             port: port_,
           );
         },
@@ -3280,7 +3609,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 84,
+            funcId: 92,
             port: port_,
           );
         },
@@ -3307,7 +3636,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 85,
+            funcId: 93,
             port: port_,
           );
         },
@@ -3709,6 +4038,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<StampDto> dco_decode_list_stamp_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_stamp_dto).toList();
+  }
+
+  @protected
   List<TemplateDto> dco_decode_list_template_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_template_dto).toList();
@@ -3968,6 +4303,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       h: dco_decode_u_32(arr[3]),
       data: dco_decode_list_prim_u_8_strict(arr[4]),
       edge: dco_decode_list_prim_u_32_strict(arr[5]),
+    );
+  }
+
+  @protected
+  StampDto dco_decode_stamp_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    return StampDto(
+      id: dco_decode_String(arr[0]),
+      name: dco_decode_String(arr[1]),
+      width: dco_decode_u_32(arr[2]),
+      height: dco_decode_u_32(arr[3]),
+      png: dco_decode_list_prim_u_8_strict(arr[4]),
+      createdAt: dco_decode_String(arr[5]),
     );
   }
 
@@ -4535,6 +4886,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<StampDto> sse_decode_list_stamp_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <StampDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_stamp_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   List<TemplateDto> sse_decode_list_template_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -4900,6 +5263,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       h: var_h,
       data: var_data,
       edge: var_edge,
+    );
+  }
+
+  @protected
+  StampDto sse_decode_stamp_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_id = sse_decode_String(deserializer);
+    var var_name = sse_decode_String(deserializer);
+    var var_width = sse_decode_u_32(deserializer);
+    var var_height = sse_decode_u_32(deserializer);
+    var var_png = sse_decode_list_prim_u_8_strict(deserializer);
+    var var_createdAt = sse_decode_String(deserializer);
+    return StampDto(
+      id: var_id,
+      name: var_name,
+      width: var_width,
+      height: var_height,
+      png: var_png,
+      createdAt: var_createdAt,
     );
   }
 
@@ -5452,6 +5834,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_stamp_dto(
+    List<StampDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_stamp_dto(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_template_dto(
     List<TemplateDto> self,
     SseSerializer serializer,
@@ -5779,6 +6173,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_32(self.h, serializer);
     sse_encode_list_prim_u_8_strict(self.data, serializer);
     sse_encode_list_prim_u_32_strict(self.edge, serializer);
+  }
+
+  @protected
+  void sse_encode_stamp_dto(StampDto self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.id, serializer);
+    sse_encode_String(self.name, serializer);
+    sse_encode_u_32(self.width, serializer);
+    sse_encode_u_32(self.height, serializer);
+    sse_encode_list_prim_u_8_strict(self.png, serializer);
+    sse_encode_String(self.createdAt, serializer);
   }
 
   @protected

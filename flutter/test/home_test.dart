@@ -25,9 +25,10 @@ import 'package:gutterpen/raster_pane.dart';
 import 'package:gutterpen/bridge/stroke.dart';
 import 'package:gutterpen/cell_editor.dart';
 import 'package:gutterpen/selection.dart';
+import 'package:gutterpen/stamps.dart';
 import 'package:gutterpen/viewport.dart';
 
-import 'raster_test.dart' show FakeRasterBackend;
+import 'raster_test.dart' show FakeRasterBackend, kPngB64;
 
 class FakeProvidersBackend implements ProvidersBackend {
   FakeProvidersBackend();
@@ -701,6 +702,67 @@ class FakeShareBackend implements ShareBackend {
   @override
   Future<bool> openLocation(Uri uri) async {
     opened.add(uri);
+    return true;
+  }
+}
+
+class FakeStampBackend implements StampBackend {
+  final List<StampItem> stamps = [];
+  final List<(int, int, int)> loadedRgba = [];
+  final List<String> deletedIds = [];
+  int _seq = 1;
+  final Uint8List _samplePng = base64Decode(kPngB64);
+
+  @override
+  Future<List<StampItem>> list() async => List.of(stamps);
+
+  @override
+  Future<StampItem> saveSurface(
+    int surface, {
+    String? id,
+    required String name,
+  }) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) throw StateError('Stamp needs a name');
+    final finalId = (id != null && id.isNotEmpty) ? id : 'stamp-${_seq++}';
+    final item = StampItem(
+      id: finalId,
+      name: trimmed,
+      width: 32,
+      height: 32,
+      png: _samplePng,
+    );
+    final idx = stamps.indexWhere((s) => s.id == finalId);
+    if (idx >= 0) {
+      stamps[idx] = item;
+    } else {
+      stamps.insert(0, item);
+    }
+    return item;
+  }
+
+  @override
+  Future<List<DirtyTile>> loadSurface(int surface, Uint8List png) async =>
+      const [];
+
+  @override
+  Future<List<DirtyTile>> loadRgbaSurface(
+    int surface,
+    Uint8List rgba,
+    int width,
+    int height,
+  ) async {
+    loadedRgba.add((surface, width, height));
+    return const [];
+  }
+
+  @override
+  Future<List<DirtyTile>> clearSurface(int surface) async => const [];
+
+  @override
+  Future<bool> delete(String id) async {
+    deletedIds.add(id);
+    stamps.removeWhere((s) => s.id == id);
     return true;
   }
 }
@@ -2539,9 +2601,15 @@ void main() {
     expect(exp.lastBleed, isTrue, reason: 'bleed toggle reaches the backend');
     await tester.runAsync(() async {
       await tester.tap(find.text('Email'));
-      // condition-based wait: the share chain includes real temp-file IO, and
-      // a fixed delay races it under full-suite parallel load
-      for (var i = 0; i < 40 && share.shared.isEmpty; i++) {
+      // condition-based wait: the share chain includes real temp-file IO +
+      // cleanupTempExport; wait until both share and cleanup finish so the
+      // busy LinearProgressIndicator is gone before pumpAndSettle.
+      for (var i = 0; i < 80; i++) {
+        await tester.pump();
+        if (share.shared.isNotEmpty &&
+            find.byKey(const Key('remote-activity-indicator')).evaluate().isEmpty) {
+          break;
+        }
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
     });
@@ -2960,6 +3028,196 @@ void main() {
       ),
       Uri.parse('https://www.icloud.com/iclouddrive'),
     );
+  });
+
+  testWidgets(
+      'custom stamps: long-hold manager with fullscreen edit, selection to stamp, single-click thumbnail dropdown, and bottom stamp bar transforms',
+      (tester) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final lib = FakeLibraryBackend(isConfigured: true);
+    final raster = FakeRasterBackend();
+    final sel = FakeSelectionBackend();
+    final stamps = FakeStampBackend();
+    const tools = [
+      ToolDto(
+        id: 'core.pen',
+        name: 'Pen',
+        baseSize: 6.0,
+        colorR: 16,
+        colorG: 16,
+        colorB: 20,
+      ),
+      ToolDto(
+        id: 'core.eraser',
+        name: 'Eraser',
+        baseSize: 18.0,
+        colorR: 255,
+        colorG: 255,
+        colorB: 255,
+      ),
+      ToolDto(
+        id: 'core.stamp',
+        name: 'Stamp',
+        baseSize: 14.0,
+        colorR: 30,
+        colorG: 30,
+        colorB: 34,
+      ),
+    ];
+    const book = BookMetaDto(id: 'b1', title: 'T', rtl: false, updatedAt: 'n');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: raster,
+          library: lib,
+          selectionBackend: sel,
+          stampBackend: stamps,
+          toolLoader: () async => tools,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Long-hold on Stamp tool opens the Custom stamps dialog.
+    final stampToolBtn = find.byTooltip(
+        'Stamp — click to pick, long-press to create/edit');
+    expect(stampToolBtn, findsOneWidget);
+    await tester.longPress(stampToolBtn);
+    await tester.pumpAndSettle();
+    expect(find.text('Custom stamps'), findsOneWidget);
+
+    // Saving without a name is rejected.
+    await tester.tap(find.byKey(const Key('stamp-save-btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('Please enter a name for this stamp.'), findsOneWidget);
+
+    // Enter a name, toggle full screen to edit with normal drawing tools, draw,
+    // exit full screen, and save.
+    await tester.enterText(
+      find.byKey(const Key('stamp-name-field')),
+      'Bolt',
+    );
+    await tester.tap(find.byKey(const Key('stamp-fullscreen-btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('stamp-fullscreen-view')), findsOneWidget);
+    expect(find.byKey(const Key('stamp-tool-core.pen')), findsOneWidget);
+    expect(find.byKey(const Key('stamp-tool-fill')), findsOneWidget);
+
+    final fsCanvas =
+        tester.getRect(find.byKey(const Key('stamp-editor-canvas')));
+    final g = await tester.startGesture(
+      fsCanvas.center,
+      kind: PointerDeviceKind.mouse,
+    );
+    await g.moveBy(const Offset(24, 16));
+    await g.up();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('stamp-save-btn')));
+    await tester.pumpAndSettle();
+    expect(stamps.stamps, hasLength(1));
+    expect(stamps.stamps.single.name, 'Bolt');
+
+    // Exit full screen and verify Bolt appears in the saved list with delete.
+    await tester.tap(find.byKey(const Key('stamp-fullscreen-btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('stamp-list-item-stamp-1')), findsOneWidget);
+
+    // Delete works and removes it from the list, then recreate Bolt for later.
+    await tester.tap(find.byKey(const Key('stamp-delete-stamp-1')));
+    await tester.pumpAndSettle();
+    expect(stamps.deletedIds, ['stamp-1']);
+    expect(stamps.stamps, isEmpty);
+
+    await tester.enterText(
+      find.byKey(const Key('stamp-name-field')),
+      'Bolt',
+    );
+    await tester.tap(find.byKey(const Key('stamp-save-btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+
+    // 2. Select something on the page and click "Turn into stamp" on the
+    // selection context bar -> opens StampManagerDialog with the clip loaded.
+    sel.nextMask = SelMaskDto(
+      ox: 40,
+      oy: 40,
+      w: 36,
+      h: 24,
+      data: Uint8List(36 * 24),
+      edge: Uint32List.fromList([0]),
+    );
+    final canvas = tester.getRect(find.byType(RasterPane));
+    final selDrag = await tester.startGesture(
+      Offset(canvas.left + 80, canvas.top + 80),
+      kind: PointerDeviceKind.mouse,
+    );
+    await selDrag.moveTo(Offset(canvas.left + 160, canvas.top + 140));
+    await selDrag.up();
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.byTooltip('Turn into stamp'), findsOneWidget);
+    await tester.tap(find.byTooltip('Turn into stamp'));
+    await tester.pumpAndSettle();
+    expect(find.text('Custom stamps'), findsOneWidget);
+    expect(stamps.loadedRgba, hasLength(1));
+    expect(stamps.loadedRgba.single.$2, 36);
+    expect(stamps.loadedRgba.single.$3, 24);
+
+    // Name the selection stamp and click Use stamp -> immediately activates
+    // Stamp tool, clears selection, and shows the bottom Stamp Context Bar.
+    await tester.enterText(
+      find.byKey(const Key('stamp-name-field')),
+      'Starburst',
+    );
+    await tester.tap(find.byKey(const Key('stamp-use-btn')));
+    await tester.pumpAndSettle();
+    expect(stamps.stamps.map((s) => s.name), containsAll(['Starburst', 'Bolt']));
+    expect(find.byKey(const Key('stamp-context-bar')), findsOneWidget);
+
+    // 3. Single click on Stamp tool opens connected dropdown with thumbnails.
+    await tester.tap(stampToolBtn);
+    await tester.pumpAndSettle();
+    expect(find.text('Starburst'), findsWidgets);
+    expect(find.text('Bolt'), findsOneWidget);
+    expect(find.byType(StampThumbnail), findsWidgets);
+    await tester.tap(find.text('Bolt').last);
+    await tester.pumpAndSettle();
+
+    // 4. Bottom Stamp Context Bar: size, color tint, flip H/V, rotate 90, opacity.
+    expect(find.byKey(const Key('stamp-context-bar')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('stamp-size-inc')));
+    await tester.tap(find.byKey(const Key('stamp-flip-h')));
+    await tester.tap(find.byKey(const Key('stamp-flip-v')));
+    await tester.tap(find.byKey(const Key('stamp-rotate-90')));
+    await tester.tap(find.byKey(const Key('stamp-opacity-dec')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('stamp-color-btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Swatch: red'));
+    await tester.pumpAndSettle();
+
+    // Stamp onto the canvas -> verifies transformed mask options reach backend.
+    final stampTap = await tester.startGesture(
+      canvas.center,
+      kind: PointerDeviceKind.mouse,
+    );
+    await stampTap.up();
+    await tester.pumpAndSettle();
+    expect(raster.stampMaskCalls, isNotEmpty);
+    final call = raster.stampMaskCalls.last;
+    expect(call.flipH, isTrue);
+    expect(call.flipV, isTrue);
+    expect(call.rotateDeg, 90);
+    expect(call.tintRgb, 0xD32F2F);
+    expect(call.opacity, closeTo(0.9, 0.001));
   });
 
   test('formatUpdatedAt renders human dates', () {

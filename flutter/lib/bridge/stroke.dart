@@ -42,6 +42,27 @@ Future<bool> strokeSetStampMask({
   png: png,
 );
 
+/// Attach a transformed custom stamp mask (flip H/V, 90° clockwise rotation
+/// steps, optional `0xRRGGBB` color tint, and opacity `0.05..=1.0`) to an open
+/// stroke session.
+Future<bool> strokeSetStampMaskEx({
+  required int session,
+  required List<int> png,
+  required bool flipH,
+  required bool flipV,
+  required int rotateDeg,
+  int? tintRgb,
+  required double opacity,
+}) => RustLib.instance.api.crateStrokeStrokeSetStampMaskEx(
+  session: session,
+  png: png,
+  flipH: flipH,
+  flipV: flipV,
+  rotateDeg: rotateDeg,
+  tintRgb: tintRgb,
+  opacity: opacity,
+);
+
 Future<List<DirtyTile>> surfaceFloodFill({required FloodFillDto opts}) =>
     RustLib.instance.api.crateStrokeSurfaceFloodFill(opts: opts);
 

@@ -9,6 +9,7 @@ pub mod cells;
 pub mod export;
 pub mod library;
 pub mod providers;
+pub mod stamps;
 pub mod surface;
 pub mod selection;
 pub mod stroke;

@@ -256,17 +256,99 @@ pub fn stroke_push(session: u32, samples: Vec<SampleDto>) -> Vec<DirtyTile> {
 /// (CORR-NEW-07.3: `core.stamp` could not render custom masks over FFI).
 #[frb]
 pub fn stroke_set_stamp_mask(session: u32, png: Vec<u8>) -> bool {
+    stroke_set_stamp_mask_ex(session, png, false, false, 0, None, 1.0)
+}
+
+/// Attach a transformed custom stamp mask (flip H/V, 90° clockwise rotation
+/// steps, optional `0xRRGGBB` color tint, and opacity `0.05..=1.0`) to an open
+/// stroke session.
+#[frb]
+pub fn stroke_set_stamp_mask_ex(
+    session: u32,
+    png: Vec<u8>,
+    flip_h: bool,
+    flip_v: bool,
+    rotate_deg: i32,
+    tint_rgb: Option<u32>,
+    opacity: f64,
+) -> bool {
     let Ok((rgba, w, h)) = gpen_format::decode_tile_png(&png, 1024) else {
         return false;
     };
+    let (mut out_w, mut out_h, mut data) = (w as usize, h as usize, rgba);
+
+    // Flip H / V
+    if flip_h || flip_v {
+        let mut flipped = vec![0u8; data.len()];
+        for y in 0..out_h {
+            let dy = if flip_v { out_h - 1 - y } else { y };
+            for x in 0..out_w {
+                let dx = if flip_h { out_w - 1 - x } else { x };
+                let si = (y * out_w + x) * 4;
+                let di = (dy * out_w + dx) * 4;
+                flipped[di..di + 4].copy_from_slice(&data[si..si + 4]);
+            }
+        }
+        data = flipped;
+    }
+
+    // Clockwise 90-degree rotation
+    let turns = rotate_deg.rem_euclid(360) / 90;
+    for _ in 0..turns {
+        let nw = out_h;
+        let nh = out_w;
+        let mut rot = vec![0u8; data.len()];
+        for y in 0..out_h {
+            for x in 0..out_w {
+                let dx = out_h - 1 - y;
+                let dy = x;
+                let si = (y * out_w + x) * 4;
+                let di = (dy * nw + dx) * 4;
+                rot[di..di + 4].copy_from_slice(&data[si..si + 4]);
+            }
+        }
+        out_w = nw;
+        out_h = nh;
+        data = rot;
+    }
+
+    // Optional color tint + opacity scaling
+    let op = if opacity.is_finite() {
+        opacity.clamp(0.05, 1.0)
+    } else {
+        1.0
+    };
+    if tint_rgb.is_some() || (op - 1.0).abs() > 1e-4 {
+        let tint = tint_rgb.map(|rgb| {
+            (
+                ((rgb >> 16) & 0xFF) as u8,
+                ((rgb >> 8) & 0xFF) as u8,
+                (rgb & 0xFF) as u8,
+            )
+        });
+        for px in data.as_chunks_mut::<4>().0 {
+            if px[3] == 0 {
+                continue;
+            }
+            if let Some((tr, tg, tb)) = tint {
+                px[0] = tr;
+                px[1] = tg;
+                px[2] = tb;
+            }
+            if (op - 1.0).abs() > 1e-4 {
+                px[3] = ((px[3] as f64) * op).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+
     let mut reg = lock();
     let Some(s) = reg.sessions.get_mut(&session) else {
         return false;
     };
     s.stamp_mask = Some(gpen_core::raster::dab::StampMask {
-        width: w as usize,
-        height: h as usize,
-        data: rgba,
+        width: out_w,
+        height: out_h,
+        data,
     });
     true
 }

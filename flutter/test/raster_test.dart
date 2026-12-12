@@ -36,6 +36,15 @@ class FakeRasterBackend implements RasterBackend {
   final closedSessions = <int>[];
   final pushes = <int>[];
   final begunTools = <String>[];
+  final stampMaskCalls = <({
+    int session,
+    int bytes,
+    bool flipH,
+    bool flipV,
+    int rotateDeg,
+    int? tintRgb,
+    double opacity,
+  })>[];
 
   @override
   Future<int> openSurface(int width, int height) async => next++;
@@ -54,6 +63,28 @@ class FakeRasterBackend implements RasterBackend {
     final s = next++;
     sessions.add(s);
     return s;
+  }
+
+  @override
+  Future<bool> setStampMask(
+    int session,
+    Uint8List png, {
+    bool flipH = false,
+    bool flipV = false,
+    int rotateDeg = 0,
+    int? tintRgb,
+    double opacity = 1.0,
+  }) async {
+    stampMaskCalls.add((
+      session: session,
+      bytes: png.length,
+      flipH: flipH,
+      flipV: flipV,
+      rotateDeg: rotateDeg,
+      tintRgb: tintRgb,
+      opacity: opacity,
+    ));
+    return true;
   }
 
   @override

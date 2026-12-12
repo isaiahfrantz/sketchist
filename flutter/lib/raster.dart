@@ -12,6 +12,25 @@ import 'bridge/surface.dart' as surface_ffi;
 /// Stable integer tile key (PERF-NEW-03.4: no "tx,ty" String round-trips).
 int tileKey(int tx, int ty) => (ty << 16) | tx;
 
+/// Transform & tint options attached to a `core.stamp` stroke session.
+class StampStrokeOptions {
+  const StampStrokeOptions({
+    required this.png,
+    this.flipH = false,
+    this.flipV = false,
+    this.rotateDeg = 0,
+    this.tintRgb,
+    this.opacity = 1.0,
+  });
+
+  final Uint8List png;
+  final bool flipH;
+  final bool flipV;
+  final int rotateDeg;
+  final int? tintRgb;
+  final double opacity;
+}
+
 /// Page-side raster pipeline (M2b): stroke sessions live in Rust (`gpen-ffi`);
 /// Dart notifies the view about changed tiles. The backend is injectable so
 /// all controller logic is testable without the native library.
@@ -24,6 +43,15 @@ abstract class RasterBackend {
   /// own grids, so stroke N sees stroke N-1's pixels). Returns 0 when the
   /// tool is not stroke-paintable or the surface is dead (CORR-NEW-05.2).
   Future<int> beginStroke(int surface, String toolId, {ToolConfigDto? config});
+  Future<bool> setStampMask(
+    int session,
+    Uint8List png, {
+    bool flipH = false,
+    bool flipV = false,
+    int rotateDeg = 0,
+    int? tintRgb,
+    double opacity = 1.0,
+  });
   Future<List<DirtyTile>> push(int session, List<SampleDto> samples);
   Future<bool> endStroke(int session);
 
@@ -57,6 +85,26 @@ class FfiRasterBackend implements RasterBackend {
   @override
   Future<int> beginStroke(int surface, String toolId, {ToolConfigDto? config}) =>
       strokeOpen(surface: surface, toolId: toolId, config: config);
+
+  @override
+  Future<bool> setStampMask(
+    int session,
+    Uint8List png, {
+    bool flipH = false,
+    bool flipV = false,
+    int rotateDeg = 0,
+    int? tintRgb,
+    double opacity = 1.0,
+  }) =>
+      strokeSetStampMaskEx(
+        session: session,
+        png: png,
+        flipH: flipH,
+        flipV: flipV,
+        rotateDeg: rotateDeg,
+        tintRgb: tintRgb,
+        opacity: opacity,
+      );
 
   @override
   Future<List<DirtyTile>> push(int session, List<SampleDto> samples) =>
@@ -233,12 +281,24 @@ class StrokeController {
     String toolId, {
     int tileSize = 256,
     ToolConfigDto? config,
+    StampStrokeOptions? stamp,
   }) async {
     await end();
     final id = await backend.beginStroke(surface, toolId, config: config);
     // CORR-NEW-05.2: 0 is the error sentinel (non-painting tool / dead
     // surface), never a live session handle.
     _session = id == 0 ? null : id;
+    if (_session != null && stamp != null) {
+      await backend.setStampMask(
+        _session!,
+        stamp.png,
+        flipH: stamp.flipH,
+        flipV: stamp.flipV,
+        rotateDeg: stamp.rotateDeg,
+        tintRgb: stamp.tintRgb,
+        opacity: stamp.opacity,
+      );
+    }
     cache = TileCache(tileSize);
     images?.bind(surface);
   }

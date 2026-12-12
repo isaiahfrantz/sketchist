@@ -20,6 +20,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_web.dart';
 
 import 'providers.dart';
 import 'selection.dart';
+import 'stamps.dart';
 import 'stroke.dart';
 import 'surface.dart';
 
@@ -179,6 +180,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<SampleDto> dco_decode_list_sample_dto(dynamic raw);
 
   @protected
+  List<StampDto> dco_decode_list_stamp_dto(dynamic raw);
+
+  @protected
   List<TemplateDto> dco_decode_list_template_dto(dynamic raw);
 
   @protected
@@ -245,6 +249,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ProviderInfoDto dco_decode_provider_info_dto(dynamic raw);
 
   @protected
+  ProviderTestDto dco_decode_provider_test_dto(dynamic raw);
+
+  @protected
   PtDto dco_decode_pt_dto(dynamic raw);
 
   @protected
@@ -264,6 +271,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SelMaskDto dco_decode_sel_mask_dto(dynamic raw);
+
+  @protected
+  StampDto dco_decode_stamp_dto(dynamic raw);
 
   @protected
   SyncReportDto dco_decode_sync_report_dto(dynamic raw);
@@ -464,6 +474,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<SampleDto> sse_decode_list_sample_dto(SseDeserializer deserializer);
 
   @protected
+  List<StampDto> sse_decode_list_stamp_dto(SseDeserializer deserializer);
+
+  @protected
   List<TemplateDto> sse_decode_list_template_dto(SseDeserializer deserializer);
 
   @protected
@@ -542,6 +555,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ProviderInfoDto sse_decode_provider_info_dto(SseDeserializer deserializer);
 
   @protected
+  ProviderTestDto sse_decode_provider_test_dto(SseDeserializer deserializer);
+
+  @protected
   PtDto sse_decode_pt_dto(SseDeserializer deserializer);
 
   @protected
@@ -563,6 +579,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SelMaskDto sse_decode_sel_mask_dto(SseDeserializer deserializer);
+
+  @protected
+  StampDto sse_decode_stamp_dto(SseDeserializer deserializer);
 
   @protected
   SyncReportDto sse_decode_sync_report_dto(SseDeserializer deserializer);
@@ -811,6 +830,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_stamp_dto(List<StampDto> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_template_dto(
     List<TemplateDto> self,
     SseSerializer serializer,
@@ -910,6 +932,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_provider_test_dto(
+    ProviderTestDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_pt_dto(PtDto self, SseSerializer serializer);
 
   @protected
@@ -932,6 +960,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_sel_mask_dto(SelMaskDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_stamp_dto(StampDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_sync_report_dto(SyncReportDto self, SseSerializer serializer);

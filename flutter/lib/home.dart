@@ -26,6 +26,7 @@ import 'raster.dart';
 import 'raster_pane.dart';
 import 'selection.dart';
 import 'shortcuts.dart';
+import 'stamps.dart';
 import 'viewport.dart';
 
 /// App entry flow: first run asks to configure storage, then the shelf
@@ -538,6 +539,7 @@ class EditorShell extends StatefulWidget {
     this.cellShapeLoader = loadStockTemplateShapes,
     this.toolLoader = loadStockTools,
     this.selectionBackend = const FfiSelectionBackend(),
+    this.stampBackend = const FfiStampBackend(),
     this.viewport,
   });
 
@@ -553,6 +555,8 @@ class EditorShell extends StatefulWidget {
   final Future<List<ToolDto>> Function() toolLoader;
   /// Selection engine (masks + pixel ops); injectable for widget tests.
   final SelectionBackend selectionBackend;
+  /// Custom stamp library backend; injectable for widget tests.
+  final StampBackend stampBackend;
   final LibraryBackend library;
   final ExportBackend exportBackend;
   final ShareBackend shareBackend;
@@ -666,6 +670,7 @@ class _EditorShellState extends State<EditorShell> {
           cellShapeLoader: widget.cellShapeLoader,
           toolLoader: widget.toolLoader,
           selectionBackend: widget.selectionBackend,
+          stampBackend: widget.stampBackend,
           viewport: widget.viewport,
         ),
       ),
@@ -691,6 +696,7 @@ class PageEditor extends StatefulWidget {
     this.cellShapeLoader = loadStockTemplateShapes,
     this.toolLoader = loadStockTools,
     this.selectionBackend = const FfiSelectionBackend(),
+    this.stampBackend = const FfiStampBackend(),
     this.viewport,
   });
 
@@ -706,6 +712,8 @@ class PageEditor extends StatefulWidget {
   final Future<List<ToolDto>> Function() toolLoader;
   /// Selection engine (masks + pixel ops); injectable for widget tests.
   final SelectionBackend selectionBackend;
+  /// Custom stamp library backend; injectable for widget tests.
+  final StampBackend stampBackend;
   final LibraryBackend library;
   final ExportBackend exportBackend;
   final ShareBackend shareBackend;
@@ -795,9 +803,19 @@ class PageEditorState extends State<PageEditor> {
   int _antsPhase = 0;
   Timer? _antsTimer;
   final GlobalKey _selectKey = GlobalKey();
+  final GlobalKey _stampBtnKey = GlobalKey();
   final GlobalKey _pageBtnKey = GlobalKey();
   final GlobalKey _cellsBtnKey = GlobalKey();
   final GlobalKey _zoomBtnKey = GlobalKey();
+
+  // Custom stamp active selection + transform/tint state.
+  StampItem? _activeStamp;
+  double _stampSize = 96.0;
+  bool _stampFlipH = false;
+  bool _stampFlipV = false;
+  int _stampRotateDeg = 0;
+  Color? _stampTintColor;
+  double _stampOpacity = 1.0;
 
   // Undo/redo stack depths (slice F).
   int _histUndo = 0;
@@ -840,6 +858,141 @@ class PageEditorState extends State<PageEditor> {
     _boot();
     _loadTools();
     _loadShortcuts();
+    _loadStamps();
+  }
+
+  Future<void> _loadStamps() async {
+    final list = await widget.stampBackend.list();
+    if (!mounted) return;
+    setState(() {
+      if (_activeStamp != null) {
+        _activeStamp =
+            list.where((s) => s.id == _activeStamp!.id).firstOrNull ??
+                (list.isNotEmpty ? list.first : null);
+      } else if (list.isNotEmpty) {
+        _activeStamp = list.first;
+      }
+    });
+  }
+
+  Future<void> _openStampManager({ClipDto? initialClip}) async {
+    final res = await showDialog<StampManagerResult>(
+      context: context,
+      builder: (_) => StampManagerDialog(
+        stampBackend: widget.stampBackend,
+        rasterBackend: widget.backend,
+        tools: _tools,
+        initialColor: _color,
+        initialSelectedId: initialClip == null ? _activeStamp?.id : null,
+        initialClip: initialClip,
+        pickColor: (ctx, cur) => showDialog<Color>(
+          context: ctx,
+          builder: (_) => _InkPaletteDialog(initial: cur),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (res != null) {
+      setState(() {
+        if (res.selectedStamp != null) {
+          _activeStamp = res.selectedStamp;
+          _toolId = 'core.stamp';
+          _mode = 'draw';
+          _selMask = null;
+          _antsTimer?.cancel();
+          _antsTimer = null;
+        } else if (_activeStamp != null) {
+          _activeStamp = res.stamps
+              .where((s) => s.id == _activeStamp!.id)
+              .firstOrNull;
+        }
+      });
+    } else {
+      await _loadStamps();
+    }
+  }
+
+  Future<void> _showStampPickerMenu() async {
+    final list = await widget.stampBackend.list();
+    if (!mounted) return;
+    final choice = await showMenu<String>(
+      context: context,
+      position: _menuBelow(_stampBtnKey, width: 240),
+      items: [
+        if (list.isEmpty)
+          const PopupMenuItem<String>(
+            enabled: false,
+            value: '__empty__',
+            child: Text('No custom stamps yet'),
+          ),
+        for (final s in list)
+          PopupMenuItem<String>(
+            key: Key('stamp-menu-item-${s.id}'),
+            value: s.id,
+            child: Row(
+              children: [
+                StampThumbnail(png: s.png, size: 28),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    s.name,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                if (_activeStamp?.id == s.id)
+                  Icon(
+                    Icons.check,
+                    size: 16,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+              ],
+            ),
+          ),
+        const PopupMenuDivider(),
+        const PopupMenuItem<String>(
+          key: Key('stamp-menu-manage'),
+          value: '__manage__',
+          child: Row(
+            children: [
+              Icon(Icons.edit_note, size: 18),
+              SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  'Create / edit stamps…',
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+    if (!mounted || choice == null) return;
+    if (choice == '__manage__') {
+      await _openStampManager();
+      return;
+    }
+    final picked = list.where((s) => s.id == choice).firstOrNull;
+    if (picked != null) {
+      setState(() {
+        _activeStamp = picked;
+        _toolId = 'core.stamp';
+        _mode = 'draw';
+      });
+    }
+  }
+
+  /// Selection context action: extract the current selection (or floating
+  /// paste) and open the stamp create/edit/delete dialog pre-loaded with it.
+  Future<void> _selectionToStamp() async {
+    ClipDto? clip;
+    if (_floatingPaste != null) {
+      clip = resampleFloatingPaste(_floatingPaste!);
+    } else if (_surface != null && _selMask != null) {
+      clip = await widget.selectionBackend.extract(_surface!, _selMask!);
+    }
+    if (clip == null || !mounted) return;
+    await _openStampManager(initialClip: clip);
   }
 
   /// Paintable tool palette from `CORE_PACK` (fill/magic-wand excluded in
@@ -2700,12 +2853,32 @@ class PageEditorState extends State<PageEditor> {
       k == PointerDeviceKind.mouse ||
       k == PointerDeviceKind.invertedStylus;
 
-  ToolConfigDto _config() => ToolConfigDto(
+  ToolConfigDto _config({String? toolId}) => ToolConfigDto(
         colorR: (_color.r * 255).round(),
         colorG: (_color.g * 255).round(),
         colorB: (_color.b * 255).round(),
-        size: _size,
+        size: (toolId ?? _toolId) == 'core.stamp' ? _stampSize : _size,
       );
+
+  StampStrokeOptions? _activeStampOptions(String tool) {
+    if (tool != 'core.stamp') return null;
+    final st = _activeStamp;
+    if (st == null || st.png.isEmpty) return null;
+    final tint = _stampTintColor;
+    final int? tintRgb = tint == null
+        ? null
+        : (((tint.r * 255).round() & 0xFF) << 16) |
+            (((tint.g * 255).round() & 0xFF) << 8) |
+            ((tint.b * 255).round() & 0xFF);
+    return StampStrokeOptions(
+      png: st.png,
+      flipH: _stampFlipH,
+      flipV: _stampFlipV,
+      rotateDeg: _stampRotateDeg,
+      tintRgb: tintRgb,
+      opacity: _stampOpacity,
+    );
+  }
 
   Widget _workspaceRow(BuildContext context) {
     return Row(
@@ -2978,8 +3151,15 @@ class PageEditorState extends State<PageEditor> {
                               // BUG-R3-04: queue begin + the down sample so
                               // fast strokes never feed a null session and
                               // taps place a dot.
+                              final stampOpts = _activeStampOptions(tool);
+                              final cfg = _config(toolId: tool);
                               _feedQ = _feedQ.then(
-                                  (_) => c.begin(tool, config: _config()));
+                                (_) => c.begin(
+                                  tool,
+                                  config: cfg,
+                                  stamp: stampOpts,
+                                ),
+                              );
                               _feedSample(e);
                             }
                           }
@@ -3425,6 +3605,8 @@ class PageEditorState extends State<PageEditor> {
                                     ),
                                     _selBtn('Rotate 90',
                                         Icons.rotate_90_degrees_cw, _selRotate),
+                                    _selBtn('Turn into stamp', Icons.approval,
+                                        _selectionToStamp),
                                     _selBtn('Discard paste', Icons.close,
                                         _discardFloatingPaste),
                                   ],
@@ -3474,6 +3656,8 @@ class PageEditorState extends State<PageEditor> {
                                         _selInvert),
                                     _selBtn('Recolor with ink', Icons.colorize,
                                         _selRecolor),
+                                    _selBtn('Turn into stamp', Icons.approval,
+                                        _selectionToStamp),
                                     _selBtn(
                                         'Deselect', Icons.close, _selClear),
                                   ],
@@ -3485,7 +3669,9 @@ class PageEditorState extends State<PageEditor> {
                       else if (_selectedCellId != null &&
                           _parsedCellById(_selectedCellId) != null)
                         _selectedCellBar(
-                            context, _parsedCellById(_selectedCellId)!),
+                            context, _parsedCellById(_selectedCellId)!)
+                      else if (_mode == 'draw' && _toolId == 'core.stamp')
+                        _stampContextBar(context),
                       // Tool hover cursor: active tool icon with its top point
                       // aligned directly to the hovered pointer position.
                       ValueListenableBuilder<Offset?>(
@@ -3686,23 +3872,37 @@ class PageEditorState extends State<PageEditor> {
             ),
             // Tool palette (GIMP-aligned icons): paintable CORE_PACK tools;
             // selecting one commits any floating paste and enters draw mode.
+            // Stamp tool: single click opens connected dropdown of saved
+            // stamps with thumbnails; long-press/right-click opens manager.
             for (final t in _tools)
               Semantics(
                 button: true,
                 selected: _mode == 'draw' && _toolId == t.id,
                 label: 'Tool: ${t.name}',
                 child: Tooltip(
-                  message: t.name,
+                  message: t.id == 'core.stamp'
+                      ? 'Stamp — click to pick, long-press to create/edit'
+                      : t.name,
                   // UX-R3-02: >= 44dp hit box per DESIGN §6.26
                   child: InkWell(
+                    key: t.id == 'core.stamp' ? _stampBtnKey : null,
                     onTap: () {
                       _commitFloatingPaste();
                       setState(() {
                         _toolId = t.id;
-                        _size = t.baseSize;
+                        if (t.id != 'core.stamp') {
+                          _size = t.baseSize;
+                        }
                         _mode = 'draw';
                       });
+                      if (t.id == 'core.stamp') {
+                        _showStampPickerMenu();
+                      }
                     },
+                    onLongPress:
+                        t.id == 'core.stamp' ? _openStampManager : null,
+                    onSecondaryTap:
+                        t.id == 'core.stamp' ? _openStampManager : null,
                     child: SizedBox(
                       width: 44,
                       height: 44,
@@ -4198,6 +4398,193 @@ class PageEditorState extends State<PageEditor> {
                       _vertexEdit = false;
                       _liveBorderWidth = null;
                     }),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Floating bottom context bar when using the Stamp tool: pick/edit stamp,
+  /// adjust size, color tint (or original colors), flip H/V, rotate 90°, and
+  /// opacity.
+  Widget _stampContextBar(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final st = _activeStamp;
+    return Positioned(
+      left: 0,
+      right: 0,
+      bottom: 8,
+      child: Center(
+        child: Material(
+          key: const Key('stamp-context-bar'),
+          elevation: 4,
+          borderRadius: BorderRadius.circular(10),
+          color: cs.surfaceContainer,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  InkWell(
+                    key: const Key('stamp-bar-picker'),
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: _showStampPickerMenu,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 4, vertical: 2),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (st != null)
+                            StampThumbnail(png: st.png, size: 24)
+                          else
+                            const Icon(Icons.approval, size: 18),
+                          const SizedBox(width: 6),
+                          Text(
+                            st?.name ?? 'Default dot',
+                            style: Theme.of(context).textTheme.labelMedium,
+                          ),
+                          const Icon(Icons.arrow_drop_down, size: 16),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  _CompactStepper(
+                    leadingIcon: Icons.photo_size_select_large,
+                    valueText: '${_stampSize.round()}px',
+                    decKey: const Key('stamp-size-dec'),
+                    incKey: const Key('stamp-size-inc'),
+                    decTooltip: 'Decrease stamp size (-8 px)',
+                    incTooltip: 'Increase stamp size (+8 px)',
+                    onDec: _stampSize > 16
+                        ? () => setState(
+                            () => _stampSize = (_stampSize - 8).clamp(16, 512))
+                        : null,
+                    onInc: _stampSize < 512
+                        ? () => setState(
+                            () => _stampSize = (_stampSize + 8).clamp(16, 512))
+                        : null,
+                  ),
+                  const SizedBox(width: 8),
+                  Tooltip(
+                    message: _stampTintColor == null
+                        ? 'Stamp color: original (click to tint)'
+                        : 'Stamp tint: ${colorName(_stampTintColor!)} (click to change)',
+                    child: InkWell(
+                      key: const Key('stamp-color-btn'),
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: () async {
+                        final picked = await showDialog<Color>(
+                          context: context,
+                          builder: (_) => _InkPaletteDialog(
+                            initial: _stampTintColor ?? _color,
+                          ),
+                        );
+                        if (picked != null && mounted) {
+                          setState(() => _stampTintColor = picked);
+                        }
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.all(5),
+                        child: Container(
+                          width: 22,
+                          height: 22,
+                          decoration: BoxDecoration(
+                            color: _stampTintColor ?? Colors.transparent,
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: _stampTintColor != null
+                                  ? cs.primary
+                                  : cs.outline,
+                              width: _stampTintColor != null ? 2 : 1.5,
+                            ),
+                          ),
+                          child: _stampTintColor == null
+                              ? const Icon(Icons.palette_outlined, size: 13)
+                              : null,
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (_stampTintColor != null)
+                    IconButton(
+                      key: const Key('stamp-color-reset'),
+                      icon: const Icon(Icons.format_color_reset, size: 18),
+                      tooltip: 'Reset to original stamp colors',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => setState(() => _stampTintColor = null),
+                    ),
+                  IconButton(
+                    key: const Key('stamp-flip-h'),
+                    tooltip: 'Flip stamp horizontal',
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(
+                      Icons.flip,
+                      size: 18,
+                      color: _stampFlipH ? cs.primary : null,
+                    ),
+                    onPressed: () =>
+                        setState(() => _stampFlipH = !_stampFlipH),
+                  ),
+                  IconButton(
+                    key: const Key('stamp-flip-v'),
+                    tooltip: 'Flip stamp vertical',
+                    visualDensity: VisualDensity.compact,
+                    icon: RotatedBox(
+                      quarterTurns: 1,
+                      child: Icon(
+                        Icons.flip,
+                        size: 18,
+                        color: _stampFlipV ? cs.primary : null,
+                      ),
+                    ),
+                    onPressed: () =>
+                        setState(() => _stampFlipV = !_stampFlipV),
+                  ),
+                  IconButton(
+                    key: const Key('stamp-rotate-90'),
+                    tooltip: 'Rotate stamp 90° (currently $_stampRotateDeg°)',
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(
+                      Icons.rotate_90_degrees_cw,
+                      size: 18,
+                      color: _stampRotateDeg != 0 ? cs.primary : null,
+                    ),
+                    onPressed: () => setState(
+                      () => _stampRotateDeg = (_stampRotateDeg + 90) % 360,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  _CompactStepper(
+                    leadingIcon: Icons.opacity,
+                    valueText: '${(_stampOpacity * 100).round()}%',
+                    decKey: const Key('stamp-opacity-dec'),
+                    incKey: const Key('stamp-opacity-inc'),
+                    decTooltip: 'Decrease opacity (-10%)',
+                    incTooltip: 'Increase opacity (+10%)',
+                    onDec: _stampOpacity > 0.11
+                        ? () => setState(() => _stampOpacity =
+                            ((_stampOpacity - 0.1) * 10).round() / 10.0)
+                        : null,
+                    onInc: _stampOpacity < 0.99
+                        ? () => setState(() => _stampOpacity =
+                            ((_stampOpacity + 0.1) * 10).round() / 10.0)
+                        : null,
+                  ),
+                  const SizedBox(width: 4),
+                  IconButton(
+                    key: const Key('stamp-manage-btn'),
+                    icon: const Icon(Icons.edit_note, size: 18),
+                    tooltip: 'Create / edit / delete stamps',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: _openStampManager,
                   ),
                 ],
               ),

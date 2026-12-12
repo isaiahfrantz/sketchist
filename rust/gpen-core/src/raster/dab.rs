@@ -199,7 +199,8 @@ pub fn ribbon_dab(
     }
 }
 
-/// Stamp brush: nearest-neighbour blit of a mask scaled to the dab.
+/// Stamp brush: nearest-neighbour blit of a mask scaled to fit `radius * 2`
+/// while preserving the stamp's aspect ratio (centered at `(x, y)`).
 pub fn stamp_image_dab(
     grid: &mut TileGrid,
     x: f64,
@@ -213,15 +214,18 @@ pub fn stamp_image_dab(
         return;
     }
     let size = radius * 2.0;
-    let x0 = (x - radius).floor() as i32;
-    let y0 = (y - radius).floor() as i32;
-    let w = size.ceil() as usize;
-    let h = size.ceil() as usize;
+    let max_dim = mask.width.max(mask.height) as f64;
+    let draw_w = (size * (mask.width as f64 / max_dim)).max(1.0);
+    let draw_h = (size * (mask.height as f64 / max_dim)).max(1.0);
+    let x0 = (x - draw_w * 0.5).floor() as i32;
+    let y0 = (y - draw_h * 0.5).floor() as i32;
+    let w = draw_w.ceil() as usize;
+    let h = draw_h.ceil() as usize;
     for py in 0..h {
         for px in 0..w {
-            let mx = (((px as f64 / size) * mask.width as f64).floor() as usize)
+            let mx = (((px as f64 / draw_w) * mask.width as f64).floor() as usize)
                 .min(mask.width - 1);
-            let my = (((py as f64 / size) * mask.height as f64).floor() as usize)
+            let my = (((py as f64 / draw_h) * mask.height as f64).floor() as usize)
                 .min(mask.height - 1);
             let mi = (my * mask.width + mx) * 4;
             let ma = (mask.data[mi + 3] as f64 / 255.0) * opacity;
