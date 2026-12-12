@@ -114,12 +114,24 @@ impl Transport for LiveTransport {
         }
         resp.copy_to(&mut Capped { buf: &mut body })
             .map_err(|e| format!("body: {e}"))?;
-        eprintln!(
-            "[gpen-remote] {} {} -> HTTP {status} ({ms}ms, {}B)",
-            req.method,
-            req.url,
-            body.len()
-        );
+        if (200..300).contains(&status) {
+            eprintln!(
+                "[gpen-remote] {} {} -> HTTP {status} ({ms}ms, {}B)",
+                req.method,
+                req.url,
+                body.len()
+            );
+        } else {
+            let snip = body_snippet(&body);
+            eprintln!(
+                "[gpen-remote] {} {} -> HTTP {status} ({ms}ms, {}B){}{}",
+                req.method,
+                req.url,
+                body.len(),
+                if snip.is_empty() { "" } else { " | " },
+                snip
+            );
+        }
         Ok(HttpResponse { status, body })
     }
 }
@@ -300,6 +312,10 @@ pub trait RemoteStore {
             Err(format!("{} provider unavailable", self.kind().label()))
         }
     }
+    /// Full setup test (reachability + credentials + write permission).
+    fn test_write_access(&mut self) -> Result<String, String> {
+        self.test_connection()
+    }
     /// Drain recent HTTP debug trace lines (never includes credentials).
     fn take_trace(&mut self) -> Vec<String> {
         Vec::new()
@@ -452,6 +468,46 @@ fn propfind_entries(xml: &str) -> Vec<(String, bool)> {
     out
 }
 
+/// Strip HTML/XML tags and collapse whitespace to extract a short readable
+/// error snippet from a non-2xx HTTP body (never logs request credentials).
+fn body_snippet(body: &[u8]) -> String {
+    if body.is_empty() {
+        return String::new();
+    }
+    let text = String::from_utf8_lossy(body);
+    let mut plain = String::with_capacity(text.len().min(200));
+    let mut in_tag = false;
+    let mut prev_space = true;
+    for ch in text.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                if !prev_space {
+                    plain.push(' ');
+                    prev_space = true;
+                }
+            }
+            c if !in_tag => {
+                if c.is_whitespace() {
+                    if !prev_space {
+                        plain.push(' ');
+                        prev_space = true;
+                    }
+                } else {
+                    plain.push(c);
+                    prev_space = false;
+                    if plain.len() >= 140 {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    plain.trim().to_string()
+}
+
 /// WebDAV: PROPFIND/GET/PUT/DELETE/MKCOL against a base URL.
 pub struct WebDavStore {
     base: String,
@@ -570,11 +626,23 @@ impl WebDavStore {
         });
         let ms = started.elapsed().as_millis();
         match &res {
-            Ok(r) => self.push_trace(format!(
-                "{method} {url} -> HTTP {} ({ms}ms, {}B)",
-                r.status,
-                r.body.len()
-            )),
+            Ok(r) => {
+                let extra_msg = if !(200..300).contains(&r.status) {
+                    let snip = body_snippet(&r.body);
+                    if snip.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" | {snip}")
+                    }
+                } else {
+                    String::new()
+                };
+                self.push_trace(format!(
+                    "{method} {url} -> HTTP {} ({ms}ms, {}B){extra_msg}",
+                    r.status,
+                    r.body.len()
+                ));
+            }
             Err(e) => self.push_trace(format!("{method} {url} -> ERROR ({ms}ms): {e}")),
         }
         res
@@ -591,7 +659,30 @@ impl WebDavStore {
         self.req_url(method, url, extra, body)
     }
 
-    /// MKCOL every missing parent dir (405/409 = already there, ignore).
+    /// Check whether a remote collection already exists via `PROPFIND Depth: 0`.
+    fn dir_exists(&mut self, dir: &str) -> bool {
+        let url = self.dir_url(dir);
+        matches!(
+            self.req_url(
+                "PROPFIND",
+                url,
+                &[
+                    ("Depth".to_string(), "0".to_string()),
+                    (
+                        "Content-Type".to_string(),
+                        "application/xml; charset=utf-8".to_string(),
+                    ),
+                ],
+                PROPFIND_BODY.to_vec(),
+            ),
+            Ok(r) if (200..300).contains(&r.status)
+        )
+    }
+
+    /// MKCOL every missing parent dir. Uses RFC 4918 canonical URL (no trailing
+    /// slash), tolerates 405 (already exists), checks `PROPFIND` when a server
+    /// answers 403 for an existing dir, and fails fast with a clear error when
+    /// the path is read-only instead of proceeding to a confusing `PUT -> 409`.
     fn mkdirs(&mut self, path: &str) -> Result<(), String> {
         let parts: Vec<&str> = path.split('/').collect();
         let mut cur = String::new();
@@ -605,9 +696,39 @@ impl WebDavStore {
             if self.dirs.contains(&cur) {
                 continue;
             }
-            self.dirs.insert(cur.clone());
-            let url = self.dir_url(&cur);
-            let _ = self.req_url("MKCOL", url, &[], Vec::new())?;
+            // RFC 4918 §9.3: canonical MKCOL target has no trailing slash.
+            let url = self.url(&cur);
+            let resp = self.req_url("MKCOL", url, &[], Vec::new())?;
+            match resp.status {
+                200..=299 | 405 => {
+                    self.dirs.insert(cur.clone());
+                }
+                401 => {
+                    return Err(format!(
+                        "Authentication failed (HTTP 401) creating folder '{cur}/'"
+                    ));
+                }
+                403 => {
+                    // Some servers return 403 instead of 405 when the folder
+                    // already exists; verify before declaring read-only.
+                    if self.dir_exists(&cur) {
+                        self.dirs.insert(cur.clone());
+                    } else {
+                        return Err(format!(
+                            "Cannot create folder '{cur}/' (HTTP 403) — this WebDAV URL is read-only or lacks write permission. Try appending a writable subfolder/share to the endpoint URL."
+                        ));
+                    }
+                }
+                s => {
+                    if self.dir_exists(&cur) {
+                        self.dirs.insert(cur.clone());
+                    } else {
+                        return Err(format!(
+                            "WebDAV MKCOL '{cur}/' failed (HTTP {s})"
+                        ));
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -761,6 +882,91 @@ impl RemoteStore for WebDavStore {
             }
             s => Err(format!("WebDAV server returned HTTP {s}")),
         }
+    }
+    fn test_write_access(&mut self) -> Result<String, String> {
+        if self.base.is_empty() {
+            return Err("WebDAV needs a URL".into());
+        }
+        // Depth:1 probe checks connectivity + auth AND discovers top-level
+        // subfolders/shares so we can guide the user if `/` is read-only.
+        let url = self.dir_url("");
+        let resp = self.req_url(
+            "PROPFIND",
+            url.clone(),
+            &[
+                ("Depth".to_string(), "1".to_string()),
+                (
+                    "Content-Type".to_string(),
+                    "application/xml; charset=utf-8".to_string(),
+                ),
+            ],
+            PROPFIND_BODY.to_vec(),
+        )?;
+        match resp.status {
+            200..=299 => {}
+            401 | 403 => {
+                return Err(format!(
+                    "Authentication failed (HTTP {}) — check username and password",
+                    resp.status
+                ));
+            }
+            404 => {
+                return Err(format!(
+                    "Endpoint path not found (HTTP 404) at {url} — check URL"
+                ));
+            }
+            405 => {
+                let opt = self.req_url("OPTIONS", url, &[], Vec::new())?;
+                if !(200..300).contains(&opt.status) {
+                    return Err(format!(
+                        "WebDAV PROPFIND/OPTIONS rejected (HTTP {})",
+                        opt.status
+                    ));
+                }
+            }
+            s => return Err(format!("WebDAV server returned HTTP {s}")),
+        }
+
+        // Collect immediate child folders at this URL for actionable guidance.
+        let xml = String::from_utf8_lossy(&resp.body);
+        let mut folders: Vec<String> = Vec::new();
+        for (raw_href, is_coll) in propfind_entries(&xml) {
+            if !is_coll {
+                continue;
+            }
+            let raw = href_decode(&raw_href);
+            let rel = self.strip_base(&raw);
+            let clean = rel.trim_matches('/').to_string();
+            if !clean.is_empty() && !clean.contains('/') && !folders.contains(&clean) {
+                folders.push(clean);
+            }
+        }
+        folders.sort();
+
+        // Probe actual write permission with a tiny temp file + immediate cleanup.
+        const PROBE: &str = ".gpen-write-test";
+        let put = self.req("PUT", PROBE, &[], b"ok".to_vec())?;
+        if (200..300).contains(&put.status) {
+            let _ = self.req("DELETE", PROBE, &[], Vec::new());
+            return Ok(format!("Connected & writable (HTTP {})", resp.status));
+        }
+        if put.status == 401 {
+            return Err("Authentication failed on write (HTTP 401)".into());
+        }
+        if !folders.is_empty() {
+            let shown: Vec<&str> = folders.iter().take(6).map(|s| s.as_str()).collect();
+            return Err(format!(
+                "Connected, but this URL is read-only (HTTP {}). Subfolders found: {} — append a writable folder to your URL (e.g. {}/{})",
+                put.status,
+                shown.join(", "),
+                self.base,
+                shown[0]
+            ));
+        }
+        Err(format!(
+            "Connected, but this URL is not writable (HTTP {}) — check WebDAV folder permissions or append a writable subfolder to the URL",
+            put.status
+        ))
     }
     fn take_trace(&mut self) -> Vec<String> {
         std::mem::take(&mut self.trace)
@@ -1951,5 +2157,54 @@ mod tests {
             Some(&b"remote-book"[..])
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn webdav_readonly_root_suggests_subfolders_and_surfaces_mkcol_403() {
+        // Simulates a TrueNAS-style read-only WebDAV root `/` listing shares
+        // (`/comics`, `/backups`) where MKCOL/PUT at `/` returns 403.
+        struct ReadOnlyRootDav;
+        impl Transport for ReadOnlyRootDav {
+            fn send(&self, req: &HttpRequest) -> Result<HttpResponse, String> {
+                match req.method.as_str() {
+                    "PROPFIND" if req.url == "http://192.168.1.203:30035/" => {
+                        let xml = "<D:multistatus xmlns:D=\"DAV:\">\
+                            <D:response><D:href>/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>\
+                            <D:response><D:href>/comics/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>\
+                            <D:response><D:href>/backups/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>\
+                            </D:multistatus>";
+                        Ok(HttpResponse { status: 207, body: xml.into() })
+                    }
+                    "PROPFIND" => Ok(HttpResponse { status: 404, body: Vec::new() }),
+                    "MKCOL" | "PUT" => Ok(HttpResponse {
+                        status: 403,
+                        body: b"<html><body>403 Forbidden: read-only root</body></html>".to_vec(),
+                    }),
+                    _ => Ok(HttpResponse { status: 405, body: Vec::new() }),
+                }
+            }
+        }
+
+        let mut store = WebDavStore::new(
+            "dav://192.168.1.203:30035".into(),
+            "u".into(),
+            "p".into(),
+            Box::new(ReadOnlyRootDav),
+        );
+        let err = store.test_write_access().unwrap_err();
+        assert!(err.contains("403"), "expected 403: {err}");
+        assert!(err.contains("comics"), "must list discovered subfolders: {err}");
+        assert!(err.contains("backups"), "must list discovered subfolders: {err}");
+        let trace = store.take_trace();
+        assert!(
+            trace.iter().any(|l| l.contains("read-only root")),
+            "trace must include sanitized error body snippet: {trace:?}"
+        );
+
+        let write_err = store.write("exports/p1.pdf", b"%PDF").unwrap_err();
+        assert!(
+            write_err.contains("403") && write_err.contains("exports/"),
+            "MKCOL 403 must fail fast instead of falling through to PUT 409: {write_err}"
+        );
     }
 }

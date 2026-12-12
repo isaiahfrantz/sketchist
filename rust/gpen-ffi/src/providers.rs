@@ -398,7 +398,7 @@ pub fn providers_test(config_json: String) -> ProviderTestDto {
         };
     }
     let mut remote = build_remote(&cfg, Box::new(LiveTransport));
-    let res = remote.test_connection();
+    let res = remote.test_write_access();
     let trace = remote.take_trace();
     match res {
         Ok(msg) => ProviderTestDto {
