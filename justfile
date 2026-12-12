@@ -45,3 +45,9 @@ container-build:
 
 container-run:
 	sh scripts/build-linux-container.sh run
+
+# Canonical Flutter gates (analyze + test) inside the build container — use
+# this instead of the host SDK for Flutter/Dart work (host apt mirror trails
+# the system; see Containerfile).
+container-test:
+	sh scripts/build-linux-container.sh test

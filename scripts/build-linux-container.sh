@@ -3,7 +3,11 @@
 #
 #   scripts/build-linux-container.sh         # release bundle -> build/linux/
 #   scripts/build-linux-container.sh run     # build + launch on the host X
+#   scripts/build-linux-container.sh test    # flutter analyze + test (gates)
 #   scripts/build-linux-container.sh shell   # interactive build environment
+#
+# The container is the canonical Flutter/Dart path: the host apt mirror cannot
+# install the GTK dev libs (see Containerfile) and host SDK versions drift.
 #
 # The repo is copied into the container MINUS rust/target, flutter/build,
 # flutter/.dart_tool and .git, so host tooling caches never see container-SDK
@@ -63,6 +67,35 @@ stage_native_lib() {
   echo "relocatable bundle ready at: $BUNDLE_DIR/bundle/"
 }
 
+# Canonical Flutter gates: analyze + test inside the build image. Same
+# copy-into-/work exclusion rules as build_in_container (host tooling caches
+# never see container-SDK paths). The generated FRB bridge loads
+# rust/target/release/libsketchist_ffi.so relative to flutter/, and the real-FFI
+# round-trip test needs it, so the HOST cargo build (incremental) is staged
+# into the copy at that exact path.
+test_in_container() {
+  ensure_image
+  echo "==> native lib (host cargo, incremental; real-FFI tests load it)"
+  (cd rust && cargo build -p sketchist-ffi --release)
+  podman run --rm \
+    -v "$PWD:/src:ro" \
+    -v "$PWD/rust/target/release/libsketchist_ffi.so:/ffi-libsketchist_ffi.so:ro" \
+    -v sketchist-pub-cache:/root/.pub-cache \
+    -e TAR_OPTIONS=--no-same-owner \
+    "$IMG" bash -c 'set -e
+      cd /src && tar cf - \
+        --exclude=./rust/target --exclude=./flutter/build \
+        --exclude=./flutter/.dart_tool --exclude=./.git \
+        . | tar xf - -C /work
+      mkdir -p /work/rust/target/release
+      cp /ffi-libsketchist_ffi.so /work/rust/target/release/libsketchist_ffi.so
+      cd /work/flutter
+      flutter config --no-enable-android >/dev/null 2>&1 || true
+      flutter pub get
+      flutter analyze
+      flutter test "$@"' -- "$@"
+}
+
 run_in_host() {
   local bin="$BUNDLE_DIR/bundle/sketchist"
   [ -x "$bin" ] || { echo "bundle missing at $bin — run build first" >&2; exit 1; }
@@ -80,6 +113,9 @@ case "$MODE" in
     stage_native_lib
     run_in_host "$@"
     ;;
+  test)
+    test_in_container "$@"
+    ;;
   shell)
     ensure_image
     podman run --rm -it \
@@ -89,7 +125,7 @@ case "$MODE" in
       "$IMG" bash
     ;;
   *)
-    echo "usage: $0 [build|run|shell]" >&2
+    echo "usage: $0 [build|run|test|shell]" >&2
     exit 2
     ;;
 esac
