@@ -40,6 +40,12 @@ class ToolGlyph extends StatelessWidget {
         painter: _EraserGlyphPainter(c),
       );
     }
+    if (toolKey == 'core.pen') {
+      return CustomPaint(
+        size: Size.square(size),
+        painter: _ClickPenGlyphPainter(c),
+      );
+    }
     return Icon(gimpToolIcon(toolKey), size: size, color: c);
   }
 }
@@ -158,6 +164,139 @@ class _EraserGlyphPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_EraserGlyphPainter old) => old.color != color;
+}
+
+/// Retractable click-pen glyph: click plunger button at top-right, pocket clip
+/// along the upper barrel, mid grip ring, and tapered ballpoint tip pointing
+/// bottom-left.
+class _ClickPenGlyphPainter extends CustomPainter {
+  const _ClickPenGlyphPainter(this.color);
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final s = size.width < size.height ? size.width : size.height;
+    final fill = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill;
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = (s * 0.08).clamp(1.2, 2.2)
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    // Rotate 45° clockwise around center so we can draw the click pen upright
+    // along the vertical axis: clicker at top, writing tip at bottom.
+    canvas.save();
+    canvas.translate(size.width / 2, size.height / 2);
+    canvas.rotate(math.pi / 4);
+
+    // 1. Click plunger button + narrow stem at top
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(center: Offset(0, -s * 0.44), width: s * 0.14, height: s * 0.10),
+        Radius.circular(s * 0.03),
+      ),
+      fill,
+    );
+    canvas.drawRect(
+      Rect.fromCenter(center: Offset(0, -s * 0.36), width: s * 0.08, height: s * 0.07),
+      fill,
+    );
+
+    // 2. Main cylindrical barrel
+    final barrel = RRect.fromRectAndRadius(
+      Rect.fromLTRB(-s * 0.12, -s * 0.33, s * 0.12, s * 0.24),
+      Radius.circular(s * 0.04),
+    );
+    canvas.drawRRect(barrel, stroke);
+
+    // Grip band / barrel seam near lower third
+    canvas.drawLine(
+      Offset(-s * 0.12, s * 0.08),
+      Offset(s * 0.12, s * 0.08),
+      stroke,
+    );
+
+    // 3. Pocket clip on the right side of the upper barrel
+    final clip = Path()
+      ..moveTo(s * 0.12, -s * 0.27)
+      ..lineTo(s * 0.22, -s * 0.23)
+      ..lineTo(s * 0.22, s * 0.02)
+      ..lineTo(s * 0.16, s * 0.04);
+    canvas.drawPath(clip, stroke);
+
+    // 4. Tapered ballpoint cone + fine tip at bottom
+    final cone = Path()
+      ..moveTo(-s * 0.12, s * 0.24)
+      ..lineTo(s * 0.12, s * 0.24)
+      ..lineTo(0, s * 0.48)
+      ..close();
+    canvas.drawPath(cone, fill);
+
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_ClickPenGlyphPainter old) => old.color != color;
+}
+
+/// Renders a book title that scales its font size smoothly down from
+/// [maxFontSize] to [minFontSize] when the name is long, then truncates with
+/// an ellipsis once it hits [minFontSize].
+class AdaptiveBookTitle extends StatelessWidget {
+  const AdaptiveBookTitle(
+    this.text, {
+    super.key,
+    this.baseStyle,
+    this.maxFontSize = 15,
+    this.minFontSize = 10,
+    this.maxLines = 2,
+  });
+
+  final String text;
+  final TextStyle? baseStyle;
+  final double maxFontSize;
+  final double minFontSize;
+  final int maxLines;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = baseStyle ??
+        Theme.of(context).textTheme.titleSmall ??
+        const TextStyle();
+    final scaler = MediaQuery.textScalerOf(context);
+    final dir = Directionality.of(context);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxW = constraints.maxWidth;
+        double chosen = maxFontSize;
+        if (maxW.isFinite && maxW > 0 && text.isNotEmpty) {
+          chosen = minFontSize;
+          for (double sz = maxFontSize; sz >= minFontSize; sz -= 0.5) {
+            final tp = TextPainter(
+              text: TextSpan(text: text, style: style.copyWith(fontSize: sz)),
+              maxLines: maxLines,
+              textDirection: dir,
+              textScaler: scaler,
+            )..layout(maxWidth: maxW);
+            if (!tp.didExceedMaxLines && tp.width <= maxW + 0.5) {
+              chosen = sz;
+              break;
+            }
+          }
+        }
+        return Text(
+          text,
+          style: style.copyWith(fontSize: chosen),
+          maxLines: maxLines,
+          overflow: TextOverflow.ellipsis,
+        );
+      },
+    );
+  }
 }
 
 /// Floating hover cursor painted inside the canvas Stack: renders the active

@@ -458,10 +458,12 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
+                            AdaptiveBookTitle(
                               b.title,
-                              style: Theme.of(context).textTheme.titleMedium,
-                              overflow: TextOverflow.ellipsis,
+                              baseStyle: Theme.of(context).textTheme.titleMedium,
+                              maxFontSize: 17,
+                              minFontSize: 12,
+                              maxLines: 2,
                             ),
                             const SizedBox(height: 4),
                             Text(
@@ -633,50 +635,26 @@ class _EditorShellState extends State<EditorShell> {
         _flushAndPop();
       },
       child: Scaffold(
-        appBar: AppBar(
-          title: Tooltip(
-            message: 'Rename book',
-            child: InkWell(
-              key: const Key('editor-book-title'),
-              borderRadius: BorderRadius.circular(6),
-              onTap: _renameBook,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        _title,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    const Icon(Icons.edit, size: 16),
-                  ],
-                ),
-              ),
-            ),
+        body: SafeArea(
+          child: PageEditor(
+            key: _editorKey,
+            book: widget.book,
+            bookTitle: _title,
+            onRenameBook: _renameBook,
+            onGoHome: _flushAndPop,
+            initialPage: widget.initialPage,
+            backend: widget.backend,
+            library: widget.library,
+            exportBackend: widget.exportBackend,
+            shareBackend: widget.shareBackend,
+            providers: widget.providers,
+            templateLoader: widget.templateLoader,
+            cellShapeLoader: widget.cellShapeLoader,
+            toolLoader: widget.toolLoader,
+            selectionBackend: widget.selectionBackend,
+            stampBackend: widget.stampBackend,
+            viewport: widget.viewport,
           ),
-          actions: const [
-            ScreenRotateButton(),
-          ],
-        ),
-        body: PageEditor(
-          key: _editorKey,
-          book: widget.book,
-          initialPage: widget.initialPage,
-          backend: widget.backend,
-          library: widget.library,
-          exportBackend: widget.exportBackend,
-          shareBackend: widget.shareBackend,
-          providers: widget.providers,
-          templateLoader: widget.templateLoader,
-          cellShapeLoader: widget.cellShapeLoader,
-          toolLoader: widget.toolLoader,
-          selectionBackend: widget.selectionBackend,
-          stampBackend: widget.stampBackend,
-          viewport: widget.viewport,
         ),
       ),
     );
@@ -691,6 +669,9 @@ class PageEditor extends StatefulWidget {
   const PageEditor({
     super.key,
     required this.book,
+    this.bookTitle,
+    this.onRenameBook,
+    this.onGoHome,
     this.initialPage,
     this.backend = const FfiRasterBackend(),
     this.library = const FfiLibraryBackend(),
@@ -706,6 +687,12 @@ class PageEditor extends StatefulWidget {
   });
 
   final BookMetaDto book;
+  /// Live book title shown at the top of the left sidebar (falls back to `book.title`).
+  final String? bookTitle;
+  /// Rename-book callback invoked when tapping the sidebar book title.
+  final VoidCallback? onRenameBook;
+  /// Home-navigation callback (flushes open page before popping back to shelf).
+  final VoidCallback? onGoHome;
   final String? initialPage;
   final RasterBackend backend;
 
@@ -3748,6 +3735,13 @@ class PageEditorState extends State<PageEditor> {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             IconButton(
+              key: const Key('editor-home-btn'),
+              tooltip: 'Home',
+              onPressed: widget.onGoHome ?? () => Navigator.of(context).maybePop(),
+              icon: const Icon(Icons.home_outlined),
+            ),
+            const ScreenRotateButton(),
+            IconButton(
               tooltip: 'Undo',
               onPressed: _histUndo > 0 ? _undo : null,
               icon: const Icon(Icons.undo),
@@ -4105,97 +4099,139 @@ class PageEditorState extends State<PageEditor> {
   }
 
   Widget _pageList() {
+    final title = widget.bookTitle ?? widget.book.title;
     return SizedBox(
       key: const Key('page-thumbnail-sidebar'),
       width: 148,
-      child: ListView.builder(
-        itemCount: _pages.length,
-        itemBuilder: (context, i) {
-          final p = _pages[i];
-          final isCurrent = p.id == _pageId;
-          final rawCells = isCurrent
-              ? _cellJson
-              : (_cellsByPage[p.id] ?? const <String>[]);
-          final cellIds = [for (final raw in rawCells) _cellId(raw)];
-          final borders = isCurrent
-              ? _cellBorders
-              : (_bordersByPage[p.id] ?? const <List<Offset>>[]);
-          return PageThumbnailCard(
-            pageId: p.id,
-            selected: isCurrent,
-            canDelete: _pages.length > 1,
-            pageW: pageW,
-            pageH: pageH,
-            tileSize: tileSize,
-            borders: borders,
-            cellIds: cellIds,
-            cellsExpanded: _expandedCellPages.contains(p.id),
-            selectedCellId: _selectedCellId,
-            vertexEdit: _vertexEdit,
-            liveTiles: isCurrent ? tiles : null,
-            cachedThumb: isCurrent ? null : _pageThumbs[p.id],
-            onSelectPage: () => _openPage(p.id),
-            onDeletePage: () async {
-              if (await _confirmDelete(
-                'Delete page?',
-                'Page ${p.id} and its raster tiles will be '
-                    'deleted permanently.',
-              )) {
-                await _removePage(p.id);
-              }
-            },
-            onToggleCells: () => setState(() {
-              if (_expandedCellPages.contains(p.id)) {
-                _expandedCellPages.remove(p.id);
-              } else {
-                _expandedCellPages.add(p.id);
-              }
-            }),
-            onSelectCell: (cid) async {
-              if (!isCurrent) {
-                await _openPage(p.id);
-                if (!mounted) return;
-              }
-              setState(() {
-                if (_selectedCellId == cid && _mode == 'cellEdit') {
-                  _selectedCellId = null;
-                  _vertexEdit = false;
-                  _liveBorderWidth = null;
-                  _liveGutterWidth = null;
-                } else {
-                  _selectedCellId = cid;
-                  _mode = 'cellEdit';
-                  _vertexEdit = false;
-                  _liveBorderWidth = null;
-                  _liveGutterWidth = null;
-                }
-              });
-            },
-            onHoverCell: isCurrent
-                ? (cid) {
-                    if (cid != _sidebarHoveredCellId) {
-                      setState(() => _sidebarHoveredCellId = cid);
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Tooltip(
+            message: '$title — click to rename',
+            child: InkWell(
+              key: const Key('editor-book-title'),
+              onTap: widget.onRenameBook,
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: AdaptiveBookTitle(
+                        title,
+                        baseStyle: Theme.of(context)
+                            .textTheme
+                            .titleSmall
+                            ?.copyWith(fontWeight: FontWeight.w600),
+                        maxFontSize: 15,
+                        minFontSize: 10,
+                        maxLines: 2,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(
+                      Icons.edit,
+                      size: 13,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const Divider(height: 1),
+          Expanded(
+            child: ListView.builder(
+              itemCount: _pages.length,
+              itemBuilder: (context, i) {
+                final p = _pages[i];
+                final isCurrent = p.id == _pageId;
+                final rawCells = isCurrent
+                    ? _cellJson
+                    : (_cellsByPage[p.id] ?? const <String>[]);
+                final cellIds = [for (final raw in rawCells) _cellId(raw)];
+                final borders = isCurrent
+                    ? _cellBorders
+                    : (_bordersByPage[p.id] ?? const <List<Offset>>[]);
+                return PageThumbnailCard(
+                  pageId: p.id,
+                  selected: isCurrent,
+                  canDelete: _pages.length > 1,
+                  pageW: pageW,
+                  pageH: pageH,
+                  tileSize: tileSize,
+                  borders: borders,
+                  cellIds: cellIds,
+                  cellsExpanded: _expandedCellPages.contains(p.id),
+                  selectedCellId: _selectedCellId,
+                  vertexEdit: _vertexEdit,
+                  liveTiles: isCurrent ? tiles : null,
+                  cachedThumb: isCurrent ? null : _pageThumbs[p.id],
+                  onSelectPage: () => _openPage(p.id),
+                  onDeletePage: () async {
+                    if (await _confirmDelete(
+                      'Delete page?',
+                      'Page ${p.id} and its raster tiles will be '
+                          'deleted permanently.',
+                    )) {
+                      await _removePage(p.id);
                     }
-                  }
-                : null,
-            onToggleVertexEdit: () =>
-                setState(() => _vertexEdit = !_vertexEdit),
-            onStyleCell: (cid) async {
-              if (!isCurrent) {
-                await _openPage(p.id);
-                if (!mounted) return;
-              }
-              await _openCellStyle(cid);
-            },
-            onDeleteCell: (cid) async {
-              if (!isCurrent) {
-                await _openPage(p.id);
-                if (!mounted) return;
-              }
-              await _deleteCell(cid);
-            },
-          );
-        },
+                  },
+                  onToggleCells: () => setState(() {
+                    if (_expandedCellPages.contains(p.id)) {
+                      _expandedCellPages.remove(p.id);
+                    } else {
+                      _expandedCellPages.add(p.id);
+                    }
+                  }),
+                  onSelectCell: (cid) async {
+                    if (!isCurrent) {
+                      await _openPage(p.id);
+                      if (!mounted) return;
+                    }
+                    setState(() {
+                      if (_selectedCellId == cid && _mode == 'cellEdit') {
+                        _selectedCellId = null;
+                        _vertexEdit = false;
+                        _liveBorderWidth = null;
+                        _liveGutterWidth = null;
+                      } else {
+                        _selectedCellId = cid;
+                        _mode = 'cellEdit';
+                        _vertexEdit = false;
+                        _liveBorderWidth = null;
+                        _liveGutterWidth = null;
+                      }
+                    });
+                  },
+                  onHoverCell: isCurrent
+                      ? (cid) {
+                          if (cid != _sidebarHoveredCellId) {
+                            setState(() => _sidebarHoveredCellId = cid);
+                          }
+                        }
+                      : null,
+                  onToggleVertexEdit: () =>
+                      setState(() => _vertexEdit = !_vertexEdit),
+                  onStyleCell: (cid) async {
+                    if (!isCurrent) {
+                      await _openPage(p.id);
+                      if (!mounted) return;
+                    }
+                    await _openCellStyle(cid);
+                  },
+                  onDeleteCell: (cid) async {
+                    if (!isCurrent) {
+                      await _openPage(p.id);
+                      if (!mounted) return;
+                    }
+                    await _deleteCell(cid);
+                  },
+                );
+              },
+            ),
+          ),
+        ],
       ),
     );
   }

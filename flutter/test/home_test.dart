@@ -27,6 +27,7 @@ import 'package:gutterpen/providers.dart';
 import 'package:gutterpen/raster_pane.dart';
 import 'package:gutterpen/bridge/stroke.dart';
 import 'package:gutterpen/cell_editor.dart';
+import 'package:gutterpen/editor_widgets.dart' show AdaptiveBookTitle, ToolGlyph;
 import 'package:gutterpen/selection.dart';
 import 'package:gutterpen/stamps.dart';
 import 'package:gutterpen/viewport.dart';
@@ -863,7 +864,17 @@ void main() {
     await tester.tap(find.text('Draft Title'));
     await tester.pumpAndSettle();
     expect(find.byType(PageEditor), findsOneWidget);
-    // Rename the book via the editable AppBar title using Enter
+    // Drawing page combines Home + toolbar on one top row (no separate AppBar)
+    // and places the editable book title at the top of the left sidebar.
+    expect(find.byType(AppBar), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('page-thumbnail-sidebar')),
+        matching: find.byKey(const Key('editor-book-title')),
+      ),
+      findsOneWidget,
+    );
+    // Rename the book via the editable sidebar title using Enter
     await tester.tap(find.byKey(const Key('editor-book-title')));
     await tester.pumpAndSettle();
     await tester.enterText(
@@ -880,9 +891,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('add-cell-confirm')));
     await tester.pumpAndSettle();
-    // Return to the home shelf: PopScope flushes pageSave before popping,
-    // then shelf reloads the updated book title and refreshed thumbnail.
-    await tester.tap(find.byType(BackButton));
+    // Return to the home shelf via the Home icon button: flushes pageSave
+    // before popping, then shelf reloads updated book title & thumbnail.
+    await tester.tap(find.byKey(const Key('editor-home-btn')));
     await tester.pumpAndSettle();
     expect(find.text('Your books'), findsOneWidget);
     expect(find.text('Final Comic Name'), findsOneWidget);
@@ -3310,6 +3321,71 @@ void main() {
     expect(mobileCtrl.isMobileLocked, isFalse);
     expect(appliedPrefs.last, isEmpty);
     expect(find.byIcon(Icons.screen_rotation), findsOneWidget);
+  });
+
+  testWidgets(
+      'adaptive book title scales down font size then truncates with ellipsis, and click-pen glyph renders for core.pen',
+      (tester) async {
+    const longTitle =
+        'The Extraordinary Adventures of Captain Inkwell and the Midnight Gutter';
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: [
+              SizedBox(
+                width: 110,
+                child: AdaptiveBookTitle(
+                  longTitle,
+                  key: Key('narrow-title'),
+                  maxFontSize: 15,
+                  minFontSize: 10,
+                  maxLines: 2,
+                ),
+              ),
+              SizedBox(
+                width: 600,
+                child: AdaptiveBookTitle(
+                  longTitle,
+                  key: Key('wide-title'),
+                  maxFontSize: 17,
+                  minFontSize: 12,
+                  maxLines: 2,
+                ),
+              ),
+              ToolGlyph('core.pen', key: Key('pen-glyph')),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final narrowText = tester.widget<Text>(
+      find.descendant(
+        of: find.byKey(const Key('narrow-title')),
+        matching: find.byType(Text),
+      ),
+    );
+    final wideText = tester.widget<Text>(
+      find.descendant(
+        of: find.byKey(const Key('wide-title')),
+        matching: find.byType(Text),
+      ),
+    );
+    expect(narrowText.style!.fontSize, 10.0,
+        reason: 'long title in narrow sidebar scales down to floor');
+    expect(narrowText.overflow, TextOverflow.ellipsis);
+    expect(wideText.style!.fontSize, greaterThan(narrowText.style!.fontSize!),
+        reason: 'home screen wide layout keeps larger font and shows more');
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('pen-glyph')),
+        matching: find.byType(CustomPaint),
+      ),
+      findsOneWidget,
+      reason: 'core.pen renders the custom click-pen vector glyph',
+    );
   });
 
   test('formatUpdatedAt renders human dates', () {
