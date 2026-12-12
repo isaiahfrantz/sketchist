@@ -21,3 +21,4 @@ Offline-first, no account required. Bookshelf → books → pages with panel tem
 - `just dev` — launch Linux desktop app in debug mode with hot reload
 - `just container-build` / `just container-run` — build a relocatable Linux release bundle (`build/linux/bundle/`) inside podman and launch it on the host
 - `just container-test` — run the Flutter gates (`flutter analyze` + `flutter test`) inside the podman build container (canonical Flutter/Dart path)
+- `sh scripts/make-app-icons.sh` — regenerate every platform app icon from `sketchist.png` (ImageMagick; re-run after editing the source art)

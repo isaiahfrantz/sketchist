@@ -2,6 +2,9 @@
 
 #include <flutter_linux/flutter_linux.h>
 
+#include <limits.h>
+#include <unistd.h>
+
 #include "flutter/generated_plugin_registrant.h"
 
 struct _MyApplication {
@@ -14,6 +17,27 @@ G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication* self, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
+}
+
+// Resolve the bundled app icon relative to the executable so the relocatable
+// bundle shows the Sketchist icon in the taskbar/title bar. Returns a newly
+// allocated path, or NULL when the icon is not present.
+static char* bundle_icon_path(void) {
+  char exe[PATH_MAX];
+  ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+  if (n <= 0) {
+    return NULL;
+  }
+  exe[n] = '\0';
+  char* dir = g_path_get_dirname(exe);
+  char* icon = g_build_filename(dir, "data", "icons", "hicolor", "512x512",
+                                "apps", "com.sketchist.sketchist.png", NULL);
+  g_free(dir);
+  if (!g_file_test(icon, G_FILE_TEST_IS_REGULAR)) {
+    g_free(icon);
+    return NULL;
+  }
+  return icon;
 }
 
 // Implements GApplication::activate.
@@ -34,6 +58,13 @@ static void my_application_activate(GApplication* application) {
   // gtk_window_set_titlebar(window, GTK_WIDGET(header_bar));
 
   gtk_window_set_title(window, "Sketchist");
+
+  // App icon from the relocatable bundle (no-op when the icon is absent).
+  char* icon_path = bundle_icon_path();
+  if (icon_path != NULL) {
+    gtk_window_set_icon_from_file(window, icon_path, NULL);
+    g_free(icon_path);
+  }
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
   fl_dart_project_set_dart_entrypoint_arguments(
