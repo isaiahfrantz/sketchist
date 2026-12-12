@@ -4,10 +4,10 @@ project(runner LANGUAGES CXX)
 
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
-set(BINARY_NAME "gutterpen")
+set(BINARY_NAME "sketchist")
 # The unique GTK application identifier for this application. See:
 # https://wiki.gnome.org/HowDoI/ChooseApplicationID
-set(APPLICATION_ID "com.gutterpen.gutterpen")
+set(APPLICATION_ID "com.sketchist.sketchist")
 
 # Explicitly opt in to modern CMake behaviors to avoid warnings with recent
 # versions of CMake.
@@ -108,9 +108,9 @@ endforeach(bundled_library)
 
 # Bundle the Rust FFI library when present so host `flutter build linux`
 # outputs a self-contained, relocatable bundle/ directory.
-set(GPEN_FFI_LIB "${CMAKE_CURRENT_SOURCE_DIR}/../../rust/target/release/libgpen_ffi.so")
-if(EXISTS "${GPEN_FFI_LIB}")
-  install(FILES "${GPEN_FFI_LIB}"
+set(SKETCHIST_FFI_LIB "${CMAKE_CURRENT_SOURCE_DIR}/../../rust/target/release/libsketchist_ffi.so")
+if(EXISTS "${SKETCHIST_FFI_LIB}")
+  install(FILES "${SKETCHIST_FFI_LIB}"
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
     COMPONENT Runtime)
 endif()

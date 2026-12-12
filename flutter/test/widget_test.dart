@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gutterpen/lab.dart';
-import 'package:gutterpen/main.dart';
+import 'package:sketchist/lab.dart';
+import 'package:sketchist/main.dart';
 
 /// Widget tests run without the native library, so the stats source is fake.
 class _FakeBackend implements StatsBackend {
@@ -23,7 +23,7 @@ void main() {
   testWidgets('canvas paints the sheet and survives pan + scale gestures',
       (tester) async {
     final fake = _FakeBackend();
-    await tester.pumpWidget(GutterPenApp(stats: fake));
+    await tester.pumpWidget(SketchistApp(stats: fake));
     await tester.pump();
     expect(find.byKey(const ValueKey<String>('sheet')), findsOneWidget);
     // pan + pinch-zoom + rotate via the single scale recognizer
@@ -41,7 +41,7 @@ void main() {
   testWidgets('lab readout appears and updates from pointer samples',
       (tester) async {
     final fake = _FakeBackend();
-    await tester.pumpWidget(GutterPenApp(stats: fake));
+    await tester.pumpWidget(SketchistApp(stats: fake));
     await tester.pump();
     expect(find.byKey(const ValueKey<String>('lab-readout')), findsNothing);
     await tester.drag(find.byType(GestureDetector), const Offset(40, 20), warnIfMissed: false);

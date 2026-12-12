@@ -1,11 +1,11 @@
 [workspace]
 resolver = "2"
 members = [
-  "gpen-core",
-  "gpen-format",
-  "gpen-export",
-  "gpen-storage",
-  "gpen-ffi",
+  "sketchist-core",
+  "sketchist-format",
+  "sketchist-export",
+  "sketchist-storage",
+  "sketchist-ffi",
 ]
 
 [workspace.package]

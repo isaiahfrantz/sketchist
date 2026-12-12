@@ -2,8 +2,8 @@ import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gutterpen/bridge/cells.dart';
-import 'package:gutterpen/cells.dart';
+import 'package:sketchist/bridge/cells.dart';
+import 'package:sketchist/cells.dart';
 
 /// Canned backend: one rect template, flat polygon out of shapePolygon.
 class FakeCellsBackend implements CellsBackend {

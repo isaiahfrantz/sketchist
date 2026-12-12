@@ -1,4 +1,4 @@
-# GutterPen — project memory & conventions
+# Sketchist (formerly GutterPen) — project memory & conventions
 
 **Read DESIGN.md first.** It is the single source of truth for product scope, architecture, and roadmap.
 

@@ -79,7 +79,7 @@ Future<List<DirtyTile>> cellsClipPage({
 );
 
 /// Apply a stock panel template (grid layouts) to a page; returns the new
-/// cell ids. Geometry comes from `gpen-core::cells::templates` (DESIGN §6.13).
+/// cell ids. Geometry comes from `sketchist-core::cells::templates` (DESIGN §6.13).
 Future<List<String>?> cellsApplyTemplate({
   required String bookId,
   required String pageId,

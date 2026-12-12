@@ -5,10 +5,10 @@
 // 'flutter create' template.
 
 // The application's name. By default this is also the title of the Flutter window.
-PRODUCT_NAME = gutterpen
+PRODUCT_NAME = sketchist
 
 // The application's bundle identifier
-PRODUCT_BUNDLE_IDENTIFIER = com.gutterpen.gutterpen
+PRODUCT_BUNDLE_IDENTIFIER = com.sketchist.sketchist
 
 // The copyright displayed in application information
-PRODUCT_COPYRIGHT = Copyright © 2026 com.gutterpen. All rights reserved.
+PRODUCT_COPYRIGHT = Copyright © 2026 com.sketchist. All rights reserved.

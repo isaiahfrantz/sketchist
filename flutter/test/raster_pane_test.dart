@@ -1,8 +1,8 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gutterpen/bridge/stroke.dart';
-import 'package:gutterpen/raster.dart';
-import 'package:gutterpen/raster_pane.dart';
+import 'package:sketchist/bridge/stroke.dart';
+import 'package:sketchist/raster.dart';
+import 'package:sketchist/raster_pane.dart';
 
 import 'raster_test.dart' show FakeRasterBackend;
 

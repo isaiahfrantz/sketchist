@@ -149,12 +149,12 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Welcome to GutterPen',
+                  'Welcome to Sketchist',
                   style: Theme.of(context).textTheme.headlineMedium,
                 ),
                 const SizedBox(height: 12),
                 const Text(
-                  'GutterPen keeps your books on this device. Choose where the '
+                  'Sketchist keeps your books on this device. Choose where the '
                   'library lives; this can be changed later in settings.',
                 ),
                 const SizedBox(height: 16),
@@ -6935,7 +6935,7 @@ class _ExportDialogState extends State<_ExportDialog> {
           paper: _paper, bleed: _bleed);
       final path = await writeTempExport(f);
       await widget.shareBackend.share(
-          path, f.mime, 'GutterPen export: ${widget.book.title}');
+          path, f.mime, 'Sketchist export: ${widget.book.title}');
       await cleanupTempExport(path);
       if (!mounted) return;
       setState(() => _report = 'Handed to share sheet: $path');

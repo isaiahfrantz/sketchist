@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# GutterPen quick Linux test harness.
+# Sketchist quick Linux test harness.
 #
 #   scripts/run-linux.sh          flutter run -d linux (debug Dart + hot reload)
 #   scripts/run-linux.sh test     flutter test (incl. the real-FFI round trip)
@@ -8,7 +8,7 @@
 #
 # What a Linux test run actually needs:
 #   1. system toolchain (clang + GTK 3 dev libs) — `setup` mode, one time;
-#   2. rust/target/release/libgpen_ffi.so — the generated bridge hardcodes
+#   2. rust/target/release/libsketchist_ffi.so — the generated bridge hardcodes
 #      that io dir at codegen time, so even debug Flutter runs load it; the
 #      cargo build below is incremental (a no-op when nothing changed);
 #   3. the Flutter runner build — incremental; first build takes minutes,
@@ -30,7 +30,7 @@ missing_linux_deps() {
 
 native_lib() {
   echo "==> native lib (incremental; no-op when unchanged)"
-  (cd rust && cargo build -p gpen-ffi --release)
+  (cd rust && cargo build -p sketchist-ffi --release)
 }
 
 pub_get_once() {

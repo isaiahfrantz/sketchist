@@ -2,10 +2,10 @@ import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gutterpen/bridge/stroke.dart';
-import 'package:gutterpen/raster.dart';
-import 'package:gutterpen/raster_pane.dart';
-import 'package:gutterpen/viewport.dart';
+import 'package:sketchist/bridge/stroke.dart';
+import 'package:sketchist/raster.dart';
+import 'package:sketchist/raster_pane.dart';
+import 'package:sketchist/viewport.dart';
 
 /// UX-R3-01 lock: the raster painter must repaint on viewport transforms,
 /// not only on tile uploads.

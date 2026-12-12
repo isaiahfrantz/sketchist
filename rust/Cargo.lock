@@ -494,50 +494,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1033caf0b349c518623b5396bfb2cf0bddf44f0306d543a250e5743297aafd10"
 
 [[package]]
-name = "gpen-core"
-version = "0.1.0"
-
-[[package]]
-name = "gpen-export"
-version = "0.1.0"
-dependencies = [
- "flate2",
- "gpen-core",
- "gpen-format",
- "png",
-]
-
-[[package]]
-name = "gpen-ffi"
-version = "0.1.0"
-dependencies = [
- "flutter_rust_bridge",
- "gpen-core",
- "gpen-export",
- "gpen-format",
- "gpen-storage",
- "serde_json",
-]
-
-[[package]]
-name = "gpen-format"
-version = "0.1.0"
-dependencies = [
- "png",
-]
-
-[[package]]
-name = "gpen-storage"
-version = "0.1.0"
-dependencies = [
- "gpen-core",
- "gpen-format",
- "reqwest",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "hashbrown"
 version = "0.14.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1285,6 +1241,50 @@ name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
+
+[[package]]
+name = "sketchist-core"
+version = "0.1.0"
+
+[[package]]
+name = "sketchist-export"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "png",
+ "sketchist-core",
+ "sketchist-format",
+]
+
+[[package]]
+name = "sketchist-ffi"
+version = "0.1.0"
+dependencies = [
+ "flutter_rust_bridge",
+ "serde_json",
+ "sketchist-core",
+ "sketchist-export",
+ "sketchist-format",
+ "sketchist-storage",
+]
+
+[[package]]
+name = "sketchist-format"
+version = "0.1.0"
+dependencies = [
+ "png",
+]
+
+[[package]]
+name = "sketchist-storage"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sketchist-core",
+ "sketchist-format",
+]
 
 [[package]]
 name = "slab"

@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gutterpen/viewport.dart';
+import 'package:sketchist/viewport.dart';
 
 void main() {
   group('Viewport', () {

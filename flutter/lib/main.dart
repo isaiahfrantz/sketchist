@@ -19,11 +19,11 @@ Future<void> main() async {
   // `../rust/target/release/` for desktop dev/test runs (`just ffi-lib`).
   WidgetsFlutterBinding.ensureInitialized();
   await RustLib.init(externalLibrary: resolveBundledRustLibrary());
-  runApp(const GutterPenApp(home: HomeGate()));
+  runApp(const SketchistApp(home: HomeGate()));
 }
 
-class GutterPenApp extends StatelessWidget {
-  const GutterPenApp({
+class SketchistApp extends StatelessWidget {
+  const SketchistApp({
     super.key,
     this.stats = const FfiStatsBackend(),
     this.home,
@@ -44,7 +44,7 @@ class GutterPenApp extends StatelessWidget {
   Widget build(BuildContext context) {
     final ctrl = orientation ?? AppOrientationController.instance;
     return MaterialApp(
-      title: 'GutterPen',
+      title: 'Sketchist',
       theme: ThemeData(brightness: Brightness.dark, useMaterial3: true),
       builder: (context, child) => AppOrientationHost(
         controller: ctrl,

@@ -15,23 +15,23 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'
     show DeviceOrientation, LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gutterpen/bridge/cells.dart';
-import 'package:gutterpen/bridge/library.dart';
-import 'package:gutterpen/bridge/selection.dart';
-import 'package:gutterpen/export.dart';
-import 'package:gutterpen/home.dart';
-import 'package:gutterpen/library.dart';
-import 'package:gutterpen/main.dart' show GutterPenApp;
-import 'package:gutterpen/native_lib.dart';
-import 'package:gutterpen/orientation.dart';
-import 'package:gutterpen/providers.dart';
-import 'package:gutterpen/raster_pane.dart';
-import 'package:gutterpen/bridge/stroke.dart';
-import 'package:gutterpen/cell_editor.dart';
-import 'package:gutterpen/editor_widgets.dart' show AdaptiveBookTitle, ToolGlyph;
-import 'package:gutterpen/selection.dart';
-import 'package:gutterpen/stamps.dart';
-import 'package:gutterpen/viewport.dart';
+import 'package:sketchist/bridge/cells.dart';
+import 'package:sketchist/bridge/library.dart';
+import 'package:sketchist/bridge/selection.dart';
+import 'package:sketchist/export.dart';
+import 'package:sketchist/home.dart';
+import 'package:sketchist/library.dart';
+import 'package:sketchist/main.dart' show SketchistApp;
+import 'package:sketchist/native_lib.dart';
+import 'package:sketchist/orientation.dart';
+import 'package:sketchist/providers.dart';
+import 'package:sketchist/raster_pane.dart';
+import 'package:sketchist/bridge/stroke.dart';
+import 'package:sketchist/cell_editor.dart';
+import 'package:sketchist/editor_widgets.dart' show AdaptiveBookTitle, ToolGlyph;
+import 'package:sketchist/selection.dart';
+import 'package:sketchist/stamps.dart';
+import 'package:sketchist/viewport.dart';
 
 import 'raster_test.dart' show FakeRasterBackend, kPngB64;
 
@@ -947,7 +947,7 @@ void main() {
     final lib = FakeLibraryBackend();
     await tester.pumpWidget(MaterialApp(home: HomeGate(library: lib)));
     await tester.pumpAndSettle();
-    expect(find.text('Welcome to GutterPen'), findsOneWidget);
+    expect(find.text('Welcome to Sketchist'), findsOneWidget);
     // default root prefilled from the backend
     expect(find.text('/fake/default'), findsOneWidget);
     await tester.tap(find.text('Configure storage'));
@@ -3420,7 +3420,7 @@ void main() {
     lib.pagesByBook['b1'] = [const PageRefDto(id: 'p1', docId: 'b1--p1')];
 
     await tester.pumpWidget(
-      GutterPenApp(
+      SketchistApp(
         orientation: desktopCtrl,
         home: HomeGate(
           library: lib,
@@ -3463,7 +3463,7 @@ void main() {
       setPreferredOrientations: (prefs) async => appliedPrefs.add(prefs),
     );
     await tester.pumpWidget(
-      GutterPenApp(
+      SketchistApp(
         orientation: mobileCtrl,
         home: HomeGate(
           library: lib,
@@ -3797,9 +3797,9 @@ void main() {
         isLinux: true,
         isMacOS: false,
         isWindows: false,
-        fileExists: (p) => p == '/opt/gutterpen/lib/libgpen_ffi.so',
+        fileExists: (p) => p == '/opt/gutterpen/lib/libsketchist_ffi.so',
       ),
-      '/opt/gutterpen/lib/libgpen_ffi.so',
+      '/opt/gutterpen/lib/libsketchist_ffi.so',
     );
     expect(
       bundledRustLibraryPath(
@@ -3808,9 +3808,9 @@ void main() {
         isMacOS: true,
         isWindows: false,
         fileExists: (p) =>
-            p == '/Applications/GutterPen.app/Contents/MacOS/../Frameworks/libgpen_ffi.dylib',
+            p == '/Applications/GutterPen.app/Contents/MacOS/../Frameworks/libsketchist_ffi.dylib',
       ),
-      '/Applications/GutterPen.app/Contents/MacOS/../Frameworks/libgpen_ffi.dylib',
+      '/Applications/GutterPen.app/Contents/MacOS/../Frameworks/libsketchist_ffi.dylib',
     );
     expect(
       bundledRustLibraryPath(
@@ -3818,9 +3818,9 @@ void main() {
         isLinux: false,
         isMacOS: false,
         isWindows: true,
-        fileExists: (p) => p == r'C:\Apps\GutterPen\gpen_ffi.dll',
+        fileExists: (p) => p == r'C:\Apps\GutterPen\sketchist_ffi.dll',
       ),
-      r'C:\Apps\GutterPen\gpen_ffi.dll',
+      r'C:\Apps\GutterPen\sketchist_ffi.dll',
     );
     // Dev/test run without a bundled library falls back to null.
     expect(

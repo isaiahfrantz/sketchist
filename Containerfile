@@ -1,12 +1,11 @@
-# GutterPen Linux build environment (podman/docker compatible).
+# Sketchist Linux build environment (podman/docker compatible).
 #
 # Why this exists: the host apt mirror trails the installed system (exact-
 # version libx11-6 deps make libgtk-3-dev uninstallable), so clang + GTK dev
 # libs can't install on the host. This image gets a fresh index and compiles
 # the Flutter Linux runner; the HOST only needs GTK *runtime* libs (present on
-# any GNOME desktop) plus rust/target/release/libgpen_ffi.so, which cargo
-# builds natively and incrementally (the generated bridge loads it at runtime
-# from ../rust/target/release/, so the bundle runs with cwd=flutter/).
+# any GNOME desktop) plus rust/target/release/libsketchist_ffi.so, which cargo
+# builds natively and incrementally and stages into build/linux/bundle/lib/.
 FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
 # rootless podman: extracted archives must not try to chown

@@ -1,17 +1,17 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gutterpen/bridge/frb_generated.dart';
-import 'package:gutterpen/bridge/selection.dart';
-import 'package:gutterpen/bridge/stroke.dart';
-import 'package:gutterpen/raster.dart';
+import 'package:sketchist/bridge/frb_generated.dart';
+import 'package:sketchist/bridge/selection.dart';
+import 'package:sketchist/bridge/stroke.dart';
+import 'package:sketchist/raster.dart';
 
-/// CORR-NEW-04.3: a NON-mocked round trip through the real `libgpen_ffi`.
+/// CORR-NEW-04.3: a NON-mocked round trip through the real `libsketchist_ffi`.
 /// Build the host lib first (`just ffi-lib`); `just flutter-test` does it
 /// automatically. The io directory comes from `frb_generated.dart` and points
 /// at `../rust/target/release/` (cargo workspace output).
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('real libgpen_ffi stroke + flood round trip', () async {
+  test('real libsketchist_ffi stroke + flood round trip', () async {
     await RustLib.init();
     const backend = FfiRasterBackend();
 

@@ -4,7 +4,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
-/// Viewport transform for the GutterPen canvas: pan / zoom / rotate
+/// Viewport transform for the Sketchist canvas: pan / zoom / rotate
 /// (port of the apps/web/src/lib/view.ts semantics; SPEC §1, M1 scope).
 ///
 /// Transform contract (matches _SheetPainter): screen = offset + R(rotation)

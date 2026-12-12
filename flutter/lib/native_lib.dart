@@ -4,7 +4,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
     show ExternalLibrary;
 
-/// Candidate paths for a bundled `gpen_ffi` native library next to the
+/// Candidate paths for a bundled `sketchist_ffi` native library next to the
 /// compiled application executable (making release bundles fully relocatable).
 /// Returns the first existing path, or `null` in dev/test runs where the
 /// default `../rust/target/release/` bridge path should be used instead.
@@ -28,16 +28,16 @@ String? bundledRustLibraryPath(
 
   final candidates = <String>[
     if (linux) ...[
-      '$exeDir/lib/libgpen_ffi.so',
-      '$exeDir/libgpen_ffi.so',
+      '$exeDir/lib/libsketchist_ffi.so',
+      '$exeDir/libsketchist_ffi.so',
     ],
     if (mac) ...[
-      '$exeDir/../Frameworks/libgpen_ffi.dylib',
-      '$exeDir/libgpen_ffi.dylib',
+      '$exeDir/../Frameworks/libsketchist_ffi.dylib',
+      '$exeDir/libsketchist_ffi.dylib',
     ],
     if (win) ...[
-      '$exeDir${sep}gpen_ffi.dll',
-      '$exeDir${sep}lib${sep}gpen_ffi.dll',
+      '$exeDir${sep}sketchist_ffi.dll',
+      '$exeDir${sep}lib${sep}sketchist_ffi.dll',
     ],
   ];
   for (final c in candidates) {
@@ -46,7 +46,7 @@ String? bundledRustLibraryPath(
   return null;
 }
 
-/// Resolve a bundled `gpen_ffi` [ExternalLibrary] next to the executable so
+/// Resolve a bundled `sketchist_ffi` [ExternalLibrary] next to the executable so
 /// packaged desktop bundles work from any working directory and any install
 /// location. Returns `null` on web or in dev/test runs so [RustLib.init]
 /// falls back to its default loader configuration.

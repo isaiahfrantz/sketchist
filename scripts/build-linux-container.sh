@@ -9,19 +9,25 @@
 # flutter/.dart_tool and .git, so host tooling caches never see container-SDK
 # paths (a package_config.json pointing into /root/.pub-cache would break
 # host-side `flutter test`). The bundle is copied back to build/linux/bundle/
-# together with the host-built libgpen_ffi.so inside bundle/lib/, making
+# together with the host-built libsketchist_ffi.so inside bundle/lib/, making
 # build/linux/bundle/ completely relocatable and runnable from any directory.
 set -eu
 cd "$(dirname "$0")/.."
-IMG="${GUTTERPEN_BUILD_IMG:-gutterpen-flutter-build:latest}"
+IMG="${SKETCHIST_BUILD_IMG:-sketchist-flutter-build:latest}"
+LEGACY_IMG="gutterpen-flutter-build:latest"
 BUNDLE_DIR="$PWD/build/linux"
 MODE="${1:-build}"
 shift || true
 
 ensure_image() {
   if ! podman image exists "$IMG"; then
-    echo "==> building image $IMG (first time: several minutes)"
-    podman build -t "$IMG" -f Containerfile .
+    if podman image exists "$LEGACY_IMG"; then
+      echo "==> tagging existing $LEGACY_IMG as $IMG (zero rebuild)"
+      podman tag "$LEGACY_IMG" "$IMG"
+    else
+      echo "==> building image $IMG (first time: several minutes)"
+      podman build -t "$IMG" -f Containerfile .
+    fi
   fi
 }
 
@@ -31,7 +37,7 @@ build_in_container() {
   podman run --rm \
     -v "$PWD:/src:ro" \
     -v "$BUNDLE_DIR:/out" \
-    -v gutterpen-pub-cache:/root/.pub-cache \
+    -v sketchist-pub-cache:/root/.pub-cache \
     -e TAR_OPTIONS=--no-same-owner \
     "$IMG" bash -c 'set -e
       cd /src && tar cf - \
@@ -50,14 +56,15 @@ build_in_container() {
 
 stage_native_lib() {
   echo "==> native lib (host cargo, incremental)"
-  (cd rust && cargo build -p gpen-ffi --release)
+  (cd rust && cargo build -p sketchist-ffi --release)
   mkdir -p "$BUNDLE_DIR/bundle/lib"
-  cp -f rust/target/release/libgpen_ffi.so "$BUNDLE_DIR/bundle/lib/libgpen_ffi.so"
+  cp -f rust/target/release/libsketchist_ffi.so "$BUNDLE_DIR/bundle/lib/libsketchist_ffi.so"
+  rm -f "$BUNDLE_DIR/bundle/lib/libgpen_ffi.so" "$BUNDLE_DIR/bundle/gutterpen"
   echo "relocatable bundle ready at: $BUNDLE_DIR/bundle/"
 }
 
 run_in_host() {
-  local bin="$BUNDLE_DIR/bundle/gutterpen"
+  local bin="$BUNDLE_DIR/bundle/sketchist"
   [ -x "$bin" ] || { echo "bundle missing at $bin — run build first" >&2; exit 1; }
   echo "==> launching relocatable bundle: $bin"
   exec "$bin" "$@"
@@ -77,7 +84,7 @@ case "$MODE" in
     ensure_image
     podman run --rm -it \
       -v "$PWD:/src:ro" \
-      -v gutterpen-pub-cache:/root/.pub-cache \
+      -v sketchist-pub-cache:/root/.pub-cache \
       -e TAR_OPTIONS=--no-same-owner \
       "$IMG" bash
     ;;

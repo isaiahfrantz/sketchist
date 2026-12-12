@@ -2,8 +2,8 @@ import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gutterpen/bridge/selection.dart';
-import 'package:gutterpen/selection.dart';
+import 'package:sketchist/bridge/selection.dart';
+import 'package:sketchist/selection.dart';
 
 void main() {
   group('maskEdgeOffsets', () {
