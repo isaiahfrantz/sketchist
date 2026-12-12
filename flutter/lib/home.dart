@@ -797,7 +797,11 @@ class PageEditorState extends State<PageEditor> {
   int? _dragTextCorner;
   Offset _textResizeFixed = Offset.zero;
   Offset _textDragGrab = Offset.zero;
+  Offset _textDownLocal = Offset.zero;
+  bool _textSelectedAtDown = false;
+  bool _textMovedFlag = false;
   String? _selectedBalloonId;
+  BalloonType? _pendingBalloon;
   String? _dragBalloonId;
   bool _dragBalloonTail = false;
   int? _dragBalloonCorner;
@@ -1542,6 +1546,12 @@ class PageEditorState extends State<PageEditor> {
     }
     if (_mode == 'fill') return 'fill';
     if (_mode == 'eyedropper') return 'eyedropper';
+    if (_mode == 'letter') {
+      return _pendingBalloon == BalloonType.thought
+          ? 'balloon.thought'
+          : 'balloon.speech';
+    }
+    if (_mode == 'text') return 'text-ibar';
     return _toolId;
   }
 
@@ -2570,37 +2580,14 @@ class PageEditorState extends State<PageEditor> {
         ),
       ],
     );
-    if (type != null) await _addBalloon(type);
-  }
-
-  Future<void> _addBalloon(BalloonType type) async {
-    final pid = _pageId;
-    if (pid == null) return;
-    const w = 420.0;
-    const h = 280.0;
-    final b = BalloonSpec(
-      id: 'balloon-${DateTime.now().microsecondsSinceEpoch}',
-      type: type,
-      x: pageW / 2 - w / 2,
-      y: pageH / 2 - h / 2 - 120,
-      w: w,
-      h: h,
-      tailX: pageW / 2 - 40,
-      tailY: pageH / 2 + 220,
-    );
-    try {
-      await widget.lettering.addObject(widget.book.id, pid, b.toJson());
-    } catch (_) {
-      // No native lib (widget tests): keep the in-memory balloon so the UI
-      // still renders/exercises.
+    if (type != null) {
+      // Selecting a balloon type arms placement: the cursor becomes the
+      // balloon glyph and a canvas click places it (stamp-style).
+      setState(() {
+        _pendingBalloon = type;
+        _mode = 'letter';
+      });
     }
-    if (!mounted) return;
-    setState(() {
-      _balloons = [..._balloons, b];
-      _topOrder = [..._topOrder, b.id];
-      _selectedBalloonId = b.id;
-      _mode = 'letter';
-    });
   }
 
   /// Creates a balloon of [type] centered on page point [p] (tap-to-place).
@@ -2725,6 +2712,23 @@ class PageEditorState extends State<PageEditor> {
     } catch (_) {}
   }
 
+  /// Sets the selected balloon's trail-circle count (thought bubbles) and
+  /// persists it.
+  Future<void> _setBalloonTrail(int delta) async {
+    final id = _selectedBalloonId;
+    if (id == null) return;
+    final i = _balloons.indexWhere((b) => b.id == id);
+    if (i < 0) return;
+    final next = (_balloons[i].trailCount + delta).clamp(1, 8);
+    setState(() => _balloons[i] = _balloons[i].copyWith(trailCount: next));
+    final pid = _pageId;
+    if (pid == null) return;
+    try {
+      await widget.lettering.updateObject(
+          widget.book.id, pid, _balloons[i].toJson());
+    } catch (_) {}
+  }
+
   /// Floating bottom bar for the selected balloon: tunable tail base width.
   Widget _balloonBar(BuildContext context) {
     final sel =
@@ -2762,6 +2766,26 @@ class PageEditorState extends State<PageEditor> {
                       onInc: () => _setBalloonTailWidth(b.tailWidth + 2),
                     ),
                   ),
+                  if (b.type == BalloonType.thought) ...[
+                    const SizedBox(width: 8),
+                    Tooltip(
+                      message: 'Trail circles',
+                      child: _CompactStepper(
+                        leadingIcon: Icons.bubble_chart,
+                        valueText: '${b.trailCount}',
+                        decKey: const Key('balloon-trail-dec'),
+                        incKey: const Key('balloon-trail-inc'),
+                        decTooltip: 'Fewer trail circles (-1)',
+                        incTooltip: 'More trail circles (+1)',
+                        onDec: b.trailCount > 1
+                            ? () => _setBalloonTrail(-1)
+                            : null,
+                        onInc: b.trailCount < 8
+                            ? () => _setBalloonTrail(1)
+                            : null,
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -3912,16 +3936,16 @@ class PageEditorState extends State<PageEditor> {
                             }
                             final TextFieldSpec? found = hitT;
                             if (found != null) {
-                              if (_selectedTextId == found.id) {
-                                _editTextContent(found.id);
-                                return;
-                              }
+                              final wasSelected = _selectedTextId == found.id;
                               _bringTextToFront(found.id);
                               setState(() {
                                 _selectedTextId = found.id;
                                 _dragTextId = found.id;
                                 _dragTextCorner = null;
                                 _textDragGrab = p - found.center;
+                                _textDownLocal = e.localPosition;
+                                _textSelectedAtDown = wasSelected;
+                                _textMovedFlag = false;
                               });
                               return;
                             }
@@ -3964,9 +3988,10 @@ class PageEditorState extends State<PageEditor> {
                               });
                             } else if (_isDrawKind(e.kind)) {
                               setState(() => _selectedBalloonId = null);
-                              // Tap on empty space places a speech balloon at
-                              // the pointer (letter mode = balloon editing).
-                              _balloonAt(BalloonType.speech, p);
+                              // Tap on empty space places the armed balloon
+                              // type at the pointer (stamp-style placement).
+                              _balloonAt(
+                                  _pendingBalloon ?? BalloonType.speech, p);
                             }
                             return;
                           }
@@ -4072,6 +4097,10 @@ class PageEditorState extends State<PageEditor> {
                             return;
                           }
                           if (_dragTextId != null) {
+                            if ((e.localPosition - _textDownLocal).distance >
+                                4) {
+                              _textMovedFlag = true;
+                            }
                             setState(() =>
                                 _moveTextDrag(vp.screenToPage(e.localPosition)));
                             return;
@@ -4151,6 +4180,10 @@ class PageEditorState extends State<PageEditor> {
                             final id = _dragTextId!;
                             _dragTextId = null;
                             _dragTextCorner = null;
+                            if (!_textMovedFlag && _textSelectedAtDown) {
+                              // Tap (no drag) on the selected field edits it.
+                              _editTextContent(id);
+                            }
                             _persistText(id);
                             return;
                           }
@@ -4842,8 +4875,11 @@ class PageEditorState extends State<PageEditor> {
                     width: 44,
                     height: 44,
                     child: Center(
-                      child: Icon(
-                        Icons.chat_bubble_outline,
+                      child: ToolGlyph(
+                        _pendingBalloon == BalloonType.thought &&
+                                _mode == 'letter'
+                            ? 'balloon.thought'
+                            : 'balloon.speech',
                         color: _mode == 'letter'
                             ? Theme.of(context).colorScheme.primary
                             : null,
@@ -4869,8 +4905,8 @@ class PageEditorState extends State<PageEditor> {
                     width: 44,
                     height: 44,
                     child: Center(
-                      child: Icon(
-                        Icons.title,
+                      child: ToolGlyph(
+                        'text-ibar',
                         color: _mode == 'text'
                             ? Theme.of(context).colorScheme.primary
                             : null,

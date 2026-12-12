@@ -46,6 +46,24 @@ class ToolGlyph extends StatelessWidget {
         painter: _ClickPenGlyphPainter(c),
       );
     }
+    if (toolKey == 'balloon.speech') {
+      return CustomPaint(
+        size: Size.square(size),
+        painter: _SpeechBalloonGlyphPainter(c),
+      );
+    }
+    if (toolKey == 'balloon.thought') {
+      return CustomPaint(
+        size: Size.square(size),
+        painter: _ThoughtCloudGlyphPainter(c),
+      );
+    }
+    if (toolKey == 'text-ibar') {
+      return CustomPaint(
+        size: Size.square(size),
+        painter: _ITextBarGlyphPainter(c),
+      );
+    }
     return Icon(gimpToolIcon(toolKey), size: size, color: c);
   }
 }
@@ -67,6 +85,114 @@ IconData gimpToolIcon(String id) => switch (id) {
       'cellEdit' => Icons.open_with, // Move / edit cells
       _ => Icons.create,
     };
+
+/// Speech-bubble tool glyph: white balloon with a tapered tail, dark outline.
+class _SpeechBalloonGlyphPainter extends CustomPainter {
+  const _SpeechBalloonGlyphPainter(this.color);
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final fill = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.fill;
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.0
+      ..strokeJoin = StrokeJoin.round;
+    final tail = Path()
+      ..moveTo(w * 0.32, h * 0.58)
+      ..lineTo(w * 0.24, h * 0.96)
+      ..lineTo(w * 0.56, h * 0.64)
+      ..close();
+    canvas.drawPath(tail, fill);
+    canvas.drawPath(tail, stroke);
+    final body = Rect.fromLTWH(w * 0.08, h * 0.06, w * 0.84, h * 0.60);
+    canvas.drawOval(body, fill);
+    canvas.drawOval(body, stroke);
+  }
+
+  @override
+  bool shouldRepaint(_SpeechBalloonGlyphPainter old) => old.color != color;
+}
+
+/// Thought-bubble tool glyph: soft scalloped cloud + two trail dots.
+class _ThoughtCloudGlyphPainter extends CustomPainter {
+  const _ThoughtCloudGlyphPainter(this.color);
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final fill = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.fill;
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.8
+      ..strokeJoin = StrokeJoin.round;
+    final c = Offset(w * 0.5, h * 0.40);
+    var cloud = Path()
+      ..addOval(Rect.fromCenter(
+          center: c, width: w * 0.62, height: h * 0.44));
+    for (var i = 0; i < 8; i++) {
+      final theta = (i / 8) * 2 * math.pi;
+      final lc = Offset(
+        c.dx + math.cos(theta) * w * 0.26,
+        c.dy + math.sin(theta) * h * 0.18,
+      );
+      cloud = Path.combine(
+        PathOperation.union,
+        cloud,
+        Path()
+          ..addOval(Rect.fromCircle(
+              center: lc, radius: math.min(w, h) * (i.isEven ? 0.17 : 0.13))),
+      );
+    }
+    canvas.drawPath(cloud, fill);
+    canvas.drawPath(cloud, stroke);
+    canvas.drawCircle(Offset(w * 0.42, h * 0.78), math.min(w, h) * 0.09, fill);
+    canvas.drawCircle(Offset(w * 0.42, h * 0.78), math.min(w, h) * 0.09, stroke);
+    canvas.drawCircle(Offset(w * 0.34, h * 0.92), math.min(w, h) * 0.06, fill);
+    canvas.drawCircle(Offset(w * 0.34, h * 0.92), math.min(w, h) * 0.06, stroke);
+  }
+
+  @override
+  bool shouldRepaint(_ThoughtCloudGlyphPainter old) => old.color != color;
+}
+
+/// Text-tool glyph: a classic I-beam text-edit bar with top/bottom serifs.
+class _ITextBarGlyphPainter extends CustomPainter {
+  const _ITextBarGlyphPainter(this.color);
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final p = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.0
+      ..strokeCap = StrokeCap.round;
+    // Vertical stem (top-center tip aligns with the cursor hotspot).
+    canvas.drawLine(Offset(w * 0.5, h * 0.10), Offset(w * 0.5, h * 0.90), p);
+    // Serifs.
+    canvas.drawLine(Offset(w * 0.32, h * 0.10), Offset(w * 0.68, h * 0.10), p);
+    canvas.drawLine(Offset(w * 0.32, h * 0.90), Offset(w * 0.68, h * 0.90), p);
+  }
+
+  @override
+  bool shouldRepaint(_ITextBarGlyphPainter old) => old.color != color;
+}
 
 /// Classic mouse-pointer arrow whose sharp tip sits at the top-center/top-left
 /// active point.

@@ -3919,18 +3919,35 @@ void main() {
     expect(find.text('Speech bubble'), findsOneWidget);
     expect(find.text('Thought bubble'), findsOneWidget);
 
-    // Pick a speech bubble -> it is persisted and the balloons layer renders.
+    // Selecting a type arms placement; nothing is placed yet.
     await tester.tap(find.text('Speech bubble'));
     await tester.pumpAndSettle();
+    expect(lettering.added, isEmpty,
+        reason: 'selecting a type must not auto-place a balloon');
+
+    // A canvas click places it (stamp-style), like the stamp tool.
+    final canvas = tester.getRect(find.byType(RasterPane));
+    var gesture = await tester.startGesture(
+      Offset(canvas.left + 200, canvas.top + 200),
+      kind: PointerDeviceKind.mouse,
+    );
+    await gesture.up();
+    await tester.pumpAndSettle();
     expect(lettering.added, hasLength(1),
-        reason: 'creating a balloon persists it');
+        reason: 'clicking the canvas places the armed balloon');
     expect(find.byKey(const Key('balloons-paint')), findsOneWidget,
         reason: 'the balloon renders in the top-object layer');
 
-    // A thought bubble adds a second top object.
+    // Thought type: arm + click places the second top object.
     await tester.tap(bubbleBtn);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Thought bubble'));
+    await tester.pumpAndSettle();
+    gesture = await tester.startGesture(
+      Offset(canvas.left + 500, canvas.top + 300),
+      kind: PointerDeviceKind.mouse,
+    );
+    await gesture.up();
     await tester.pumpAndSettle();
     expect(lettering.added, hasLength(2));
   });
@@ -3957,10 +3974,17 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Create a speech bubble: letter mode + selected -> the balloon bar shows.
+    // Create a speech bubble: arm the type, then click the canvas.
     await tester.tap(find.byKey(const Key('balloon-button')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Speech bubble'));
+    await tester.pumpAndSettle();
+    final canvas = tester.getRect(find.byType(RasterPane));
+    final gesture = await tester.startGesture(
+      Offset(canvas.left + 250, canvas.top + 220),
+      kind: PointerDeviceKind.mouse,
+    );
+    await gesture.up();
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('balloon-bar')), findsOneWidget,
         reason: 'selected balloon shows its settings bar');
@@ -4044,10 +4068,18 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Create a balloon; it is listed in the sidebar like a cell.
+    // Create a balloon (arm type + canvas click); it is listed in the
+    // sidebar like a cell.
     await tester.tap(find.byKey(const Key('balloon-button')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Speech bubble'));
+    await tester.pumpAndSettle();
+    final canvas = tester.getRect(find.byType(RasterPane));
+    final gesture = await tester.startGesture(
+      canvas.center,
+      kind: PointerDeviceKind.mouse,
+    );
+    await gesture.up();
     await tester.pumpAndSettle();
     expect(find.text('Balloon'), findsOneWidget,
         reason: 'balloons appear in the page cell list');
@@ -4123,5 +4155,96 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('page-thumbnail-sidebar')), findsNothing,
         reason: 'canvas touch dismisses the temporary sidebar');
+  });
+
+  testWidgets('thought bubble trail count stepper persists', (tester) async {
+    final lettering = FakeLetteringBackend();
+    final lib = FakeLibraryBackend(isConfigured: true);
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          lettering: lettering,
+          selectionBackend: FakeSelectionBackend(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('balloon-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Thought bubble'));
+    await tester.pumpAndSettle();
+    final canvas = tester.getRect(find.byType(RasterPane));
+    final gesture = await tester.startGesture(
+      Offset(canvas.left + 300, canvas.top + 250),
+      kind: PointerDeviceKind.mouse,
+    );
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('balloon-trail-inc')), findsOneWidget,
+        reason: 'thought bubbles expose the trail-circle stepper');
+    await tester.tap(find.byKey(const Key('balloon-trail-inc')));
+    await tester.pumpAndSettle();
+    expect(lettering.updated.last, contains('"trailCount":4'));
+  });
+
+  testWidgets('text field drags to move and tap edits content',
+      (tester) async {
+    final lettering = FakeLetteringBackend();
+    final lib = FakeLibraryBackend(isConfigured: true);
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          lettering: lettering,
+          selectionBackend: FakeSelectionBackend(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('text-button')));
+    await tester.pumpAndSettle();
+    final canvas = tester.getRect(find.byType(RasterPane));
+    final at = Offset(canvas.left + 200, canvas.top + 200);
+    var gesture =
+        await tester.startGesture(at, kind: PointerDeviceKind.mouse);
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(lettering.added, hasLength(1));
+
+    // Drag the field: it moves and persists.
+    gesture = await tester.startGesture(at, kind: PointerDeviceKind.mouse);
+    await gesture.moveTo(at + const Offset(60, 40));
+    await tester.pump();
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(lettering.updated, isNotEmpty, reason: 'dragging moves the field');
+
+    // Tap (no drag) on the selected field opens the content editor.
+    gesture = await tester.startGesture(
+      at + const Offset(60, 40),
+      kind: PointerDeviceKind.mouse,
+    );
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(find.text('Edit text'), findsOneWidget);
   });
 }

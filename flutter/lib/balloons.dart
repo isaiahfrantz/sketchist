@@ -40,6 +40,7 @@ class BalloonSpec {
     this.borderWidth = 4.0,
     this.tailWidth = 44.0,
     this.onTop = true,
+    this.trailCount = 3,
   });
 
   final String id;
@@ -57,6 +58,10 @@ class BalloonSpec {
 
   /// True = drawn above cells (default); false = under the cell overlay.
   final bool onTop;
+
+  /// Thought balloons: number of shrinking circles in the trail leading to
+  /// the thinker (speech balloons ignore it).
+  final int trailCount;
 
   final String fillHex;
   final String borderHex;
@@ -114,6 +119,7 @@ class BalloonSpec {
         borderWidth: (m['borderWidth'] as num?)?.toDouble() ?? 4.0,
         tailWidth: (m['tailWidth'] as num?)?.toDouble() ?? 44.0,
         onTop: m['onTop'] is bool ? m['onTop'] as bool : true,
+        trailCount: (m['trailCount'] as num?)?.toInt() ?? 3,
       );
     } catch (_) {
       return null;
@@ -136,6 +142,7 @@ class BalloonSpec {
         'borderWidth': borderWidth,
         'tailWidth': tailWidth,
         'onTop': onTop,
+        'trailCount': trailCount,
       };
 
   String toJson() => jsonEncode(toJsonMap());
@@ -152,6 +159,7 @@ class BalloonSpec {
     bool? onTop,
     String? borderHex,
     double? borderWidth,
+    int? trailCount,
   }) =>
       BalloonSpec(
         id: id,
@@ -164,6 +172,7 @@ class BalloonSpec {
         tailY: tailY ?? this.tailY,
         tailWidth: tailWidth ?? this.tailWidth,
         onTop: onTop ?? this.onTop,
+        trailCount: trailCount ?? this.trailCount,
         fillHex: fillHex,
         borderHex: borderHex ?? this.borderHex,
         borderWidth: borderWidth ?? this.borderWidth,
@@ -337,48 +346,51 @@ class BalloonsPainter extends CustomPainter {
     canvas.drawOval(body, borderPaint);
   }
 
-  /// Bumpy cloud body + a trail of shrinking bubbles toward the anchor.
+  /// Soft Garfield-style thought cloud: the union of a core ellipse and
+  /// rounded lobes around it (a scalloped "conversation cloud" outline),
+  /// plus a trail of [BalloonSpec.trailCount] shrinking bubbles toward the
+  /// anchor (the thinker).
   void _paintThought(
       Canvas canvas, BalloonSpec b, Paint fillPaint, Paint borderPaint) {
     final c = b.center;
     final rx = b.w / 2;
     final ry = b.h / 2;
-    const bumps = 11;
-    const bumpAmp = 0.09;
-    const steps = 132;
-    final cloud = Path();
-    for (var i = 0; i <= steps; i++) {
-      final theta = (i / steps) * 2 * math.pi;
-      final bump = 1 + bumpAmp * math.sin(bumps * theta);
-      final px = c.dx + rx * math.cos(theta) * bump;
-      final py = c.dy + ry * math.sin(theta) * bump;
-      if (i == 0) {
-        cloud.moveTo(px, py);
-      } else {
-        cloud.lineTo(px, py);
-      }
+    var cloud = Path()
+      ..addOval(Rect.fromCenter(center: c, width: rx * 1.5, height: ry * 1.5));
+    const lobes = 10;
+    for (var i = 0; i < lobes; i++) {
+      final theta = (i / lobes) * 2 * math.pi;
+      final lobeR = math.min(rx, ry) * (i.isEven ? 0.42 : 0.32);
+      final lc = Offset(
+        c.dx + math.cos(theta) * rx * 0.72,
+        c.dy + math.sin(theta) * ry * 0.72,
+      );
+      cloud = Path.combine(
+        PathOperation.union,
+        cloud,
+        Path()..addOval(Rect.fromCircle(center: lc, radius: lobeR)),
+      );
     }
-    cloud.close();
     canvas.drawPath(cloud, fillPaint);
     canvas.drawPath(cloud, borderPaint);
 
-    // Trail: three bubbles between the cloud edge and the anchor, shrinking
-    // toward the anchor (the thinker).
+    // Trail: shrinking bubbles between the cloud edge and the anchor; the
+    // count is tunable from the balloon bar.
     final anchor = b.tailAnchor;
     final toAnchor = anchor - c;
     final dist = toAnchor.distance;
     if (dist > 1) {
-      // Cloud edge along the anchor direction (approximate with the ellipse).
       final theta = math.atan2(toAnchor.dy, toAnchor.dx);
-      final edgeR = 1 + bumpAmp * math.sin(bumps * theta);
-      final edgePt =
-          Offset(c.dx + rx * math.cos(theta) * edgeR, c.dy + ry * math.sin(theta) * edgeR);
+      final edgePt = Offset(
+        c.dx + math.cos(theta) * rx * 0.95,
+        c.dy + math.sin(theta) * ry * 0.95,
+      );
       final minDim = math.min(b.w, b.h);
-      const radii = <double>[0.10, 0.07, 0.045];
-      const fracs = <double>[0.38, 0.62, 0.84];
-      for (var i = 0; i < radii.length; i++) {
-        final pos = Offset.lerp(edgePt, anchor, fracs[i]) ?? edgePt;
-        final r = minDim * radii[i];
+      final n = b.trailCount.clamp(1, 8);
+      for (var i = 0; i < n; i++) {
+        final frac = n == 1 ? 0.6 : 0.35 + 0.55 * (i / (n - 1));
+        final pos = Offset.lerp(edgePt, anchor, frac) ?? edgePt;
+        final r = minDim * math.max(0.035, 0.11 - 0.02 * i);
         canvas.drawCircle(pos, r, fillPaint);
         canvas.drawCircle(pos, r, borderPaint);
       }
