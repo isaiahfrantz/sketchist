@@ -22,10 +22,6 @@ codegen:
 	# but this cargo workspace outputs to rust/target — fix the path.
 	sed -i "s|../rust/sketchist-ffi/target/release/|../rust/target/release/|g" flutter/lib/bridge/frb_generated.dart
 
-# Fixture round-trip TS<->Rust while the legacy app is alive (M1..M6).
-parity:
-	@echo "parity harness lands with M2 fixtures (fixtures/ round-trip)"
-
 default: test lint
 # BUG-FFI-01: build the host native lib for desktop dev runs
 ffi-lib:

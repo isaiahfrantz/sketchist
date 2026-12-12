@@ -1,9 +1,0 @@
-{
-  "extends": "../../tsconfig.base.json",
-  "compilerOptions": {
-    "types": ["vite/client"],
-    "baseUrl": ".",
-    "paths": { "@gutterpen/engine": ["../../packages/engine/src/index.ts"] }
-  },
-  "include": ["src"]
-}
