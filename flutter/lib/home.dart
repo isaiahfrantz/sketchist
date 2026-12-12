@@ -8396,6 +8396,7 @@ class _ExportDialog extends StatefulWidget {
 }
 
 class _ExportDialogState extends State<_ExportDialog> {
+  String _scope = 'page'; // 'page' | 'book'
   String _format = 'png';
   bool _paper = true;
   bool _bleed = false;
@@ -8438,10 +8439,18 @@ class _ExportDialogState extends State<_ExportDialog> {
       // UX-R3-02/BUG-R3-05: exports land in the user's library (exports/),
       // reachable from a file manager on every platform; remote destinations
       // upload just the exported file via bookPrefix: rel so exports stay fast.
-      final rel = 'exports/${widget.book.id}-${widget.pageId}.$_ext';
-      await widget.exportBackend.save(
-          widget.book.id, widget.pageId, _format, _quality.round(), rel,
-          paper: _paper, bleed: _bleed);
+      final rel = _scope == 'book'
+          ? 'exports/${widget.book.id}-book.$_ext'
+          : 'exports/${widget.book.id}-${widget.pageId}.$_ext';
+      if (_scope == 'book') {
+        await widget.exportBackend.saveBook(widget.book.id, _format,
+            _quality.round(), rel,
+            paper: _paper, bleed: _bleed);
+      } else {
+        await widget.exportBackend.save(widget.book.id, widget.pageId,
+            _format, _quality.round(), rel,
+            paper: _paper, bleed: _bleed);
+      }
       final root = await widget.library.root();
       if (_dest == 'local') {
         final uri = exportDestinationUri(
@@ -8502,9 +8511,13 @@ class _ExportDialogState extends State<_ExportDialog> {
       _hasError = false;
     });
     try {
-      final f = await widget.exportBackend.export(
-          widget.book.id, widget.pageId, _format, _quality.round(),
-          paper: _paper, bleed: _bleed);
+      final f = _scope == 'book'
+          ? await widget.exportBackend.exportBook(widget.book.id, _format,
+              _quality.round(),
+              paper: _paper, bleed: _bleed)
+          : await widget.exportBackend.export(widget.book.id, widget.pageId,
+              _format, _quality.round(),
+              paper: _paper, bleed: _bleed);
       final path = await writeTempExport(f);
       await widget.shareBackend.share(
           path, f.mime, 'Sketchist export: ${widget.book.title}');
@@ -8524,7 +8537,7 @@ class _ExportDialogState extends State<_ExportDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('Export page'),
+      title: Text(_scope == 'book' ? 'Export book' : 'Export page'),
       content: SizedBox(
         width: 380,
         child: SingleChildScrollView(
@@ -8532,11 +8545,44 @@ class _ExportDialogState extends State<_ExportDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-            for (final f in const ['png', 'svg', 'pdf'])
+            Row(
+              children: [
+                const Text('Scope'),
+                const SizedBox(width: 8),
+                for (final s in const [
+                  ('page', 'Page'),
+                  ('book', 'Whole book'),
+                ])
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      key: Key('export-scope-${s.$1}'),
+                      label: Text(s.$2),
+                      selected: _scope == s.$1,
+                      onSelected: (_) => setState(() {
+                        _scope = s.$1;
+                        // Keep the format valid for the scope.
+                        if (_scope == 'book' &&
+                            !const ['pdf', 'cbz'].contains(_format)) {
+                          _format = 'pdf';
+                        }
+                        if (_scope == 'page' && _format == 'cbz') {
+                          _format = 'pdf';
+                        }
+                      }),
+                    ),
+                  ),
+              ],
+            ),
+            for (final f in _scope == 'book'
+                ? const ['pdf', 'cbz']
+                : const ['png', 'svg', 'pdf'])
               RadioListTile<String>(
+                key: Key('export-format-$f'),
                 value: f,
                 groupValue: _format,
-                title: Text(f.toUpperCase()),
+                title: Text(
+                    f == 'cbz' ? 'CBZ (comic book archive)' : f.toUpperCase()),
                 dense: true,
                 onChanged: (v) => setState(() => _format = v ?? _format),
               ),
@@ -8552,21 +8598,24 @@ class _ExportDialogState extends State<_ExportDialog> {
               title: const Text('Bleed margin (3 mm print)'),
               onChanged: (v) => setState(() => _bleed = v ?? _bleed),
             ),
-            Row(
-              children: [
-                const Text('Quality'),
-                Expanded(
-                  child: Slider(
-                    value: _quality,
-                    min: 10,
-                    max: 100,
-                    label: _quality.round().toString(),
-                    onChanged: (v) => setState(() => _quality = v),
+            // CBZ stores full-size page PNGs — quality (a PDF raster scale)
+            // does not apply.
+            if (!(_scope == 'book' && _format == 'cbz'))
+              Row(
+                children: [
+                  const Text('Quality'),
+                  Expanded(
+                    child: Slider(
+                      value: _quality,
+                      min: 10,
+                      max: 100,
+                      label: _quality.round().toString(),
+                      onChanged: (v) => setState(() => _quality = v),
+                    ),
                   ),
-                ),
-                Text('${_quality.round()}%'),
-              ],
-            ),
+                  Text('${_quality.round()}%'),
+                ],
+              ),
             Row(
               children: [
                 Expanded(

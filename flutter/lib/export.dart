@@ -29,6 +29,17 @@ abstract class ExportBackend {
   Future<String> save(
       String bookId, String pageId, String format, int quality, String relPath,
       {bool paper = false, bool bleed = false});
+
+  /// Whole-book export bytes (`format`: `pdf` | `cbz` — the comic-archive
+  /// standard, DESIGN §5.2: `page-NNN.png` entries in reading order).
+  Future<ExportFile> exportBook(
+      String bookId, String format, int quality,
+      {bool paper = true, bool bleed = false});
+
+  /// Encode + store the whole book inside the library at `relPath`.
+  Future<String> saveBook(
+      String bookId, String format, int quality, String relPath,
+      {bool paper = true, bool bleed = false});
 }
 
 class FfiExportBackend implements ExportBackend {
@@ -67,6 +78,42 @@ class FfiExportBackend implements ExportBackend {
       ffi.exportSave(
         bookId: bookId,
         pageId: pageId,
+        format: format,
+        quality: quality,
+        relPath: relPath,
+        paper: paper,
+        bleed: bleed,
+      );
+
+  @override
+  Future<ExportFile> exportBook(
+    String bookId,
+    String format,
+    int quality, {
+    bool paper = true,
+    bool bleed = false,
+  }) async {
+    final r = await ffi.exportBookBytes(
+      bookId: bookId,
+      format: format,
+      quality: quality,
+      paper: paper,
+      bleed: bleed,
+    );
+    return ExportFile(filename: r.filename, mime: r.mime, bytes: r.bytes);
+  }
+
+  @override
+  Future<String> saveBook(
+    String bookId,
+    String format,
+    int quality,
+    String relPath, {
+    bool paper = true,
+    bool bleed = false,
+  }) =>
+      ffi.exportBookSave(
+        bookId: bookId,
         format: format,
         quality: quality,
         relPath: relPath,

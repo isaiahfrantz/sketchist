@@ -861,6 +861,38 @@ class FakeExportBackend implements ExportBackend {
     lastBleed = bleed;
     return relPath;
   }
+
+  final List<String> bookCalls = [];
+  final List<String> bookSaved = [];
+
+  @override
+  Future<ExportFile> exportBook(
+    String bookId,
+    String format,
+    int quality, {
+    bool paper = true,
+    bool bleed = false,
+  }) async {
+    bookCalls.add('$format@$quality');
+    return ExportFile(
+      filename: '$bookId-book.$format',
+      mime: 'application/octet-stream',
+      bytes: const [1, 2, 3],
+    );
+  }
+
+  @override
+  Future<String> saveBook(
+    String bookId,
+    String format,
+    int quality,
+    String relPath, {
+    bool paper = true,
+    bool bleed = false,
+  }) async {
+    bookSaved.add(relPath);
+    return relPath;
+  }
 }
 
 class FakeShareBackend implements ShareBackend {
@@ -2850,6 +2882,60 @@ void main() {
     await tester.pumpAndSettle();
     expect(share.shared, isNotEmpty);
     expect(exp.calls, ['pdf@92'], reason: 'email path still encodes via export()');
+  });
+
+  testWidgets('export dialog: whole-book scope exports CBZ via saveBook',
+      (tester) async {
+    final lib = FakeLibraryBackend(isConfigured: true);
+    final exp = FakeExportBackend();
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          exportBackend: exp,
+          shareBackend: FakeShareBackend(),
+          providers: FakeProvidersBackend(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Export'));
+    await tester.pumpAndSettle();
+    expect(find.text('Export page'), findsOneWidget);
+    // Switch to whole-book scope: formats become PDF/CBZ, title follows.
+    await tester.tap(find.byKey(const Key('export-scope-book')));
+    await tester.pumpAndSettle();
+    expect(find.text('Export book'), findsOneWidget);
+    expect(find.byKey(const Key('export-format-cbz')), findsOneWidget);
+    expect(find.byKey(const Key('export-format-png')), findsNothing);
+    // CBZ stores full-size PNGs — the quality slider (a PDF raster scale) hides.
+    await tester.tap(find.text('CBZ (comic book archive)'));
+    await tester.pumpAndSettle();
+    expect(find.text('Quality'), findsNothing);
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Save export'));
+      for (var i = 0; i < 40 && exp.bookSaved.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    });
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Saved to library:'), findsOneWidget);
+    expect(exp.bookSaved, ['exports/b1-book.cbz']);
+    expect(exp.saved, isEmpty, reason: 'book scope never uses the page save');
+    // Back to page scope: page formats return and cbz resets to pdf.
+    await tester.tap(find.byKey(const Key('export-scope-page')));
+    await tester.pumpAndSettle();
+    expect(find.text('Export page'), findsOneWidget);
+    expect(find.byKey(const Key('export-format-png')), findsOneWidget);
+    expect(find.text('Quality'), findsOneWidget);
   });
 
   testWidgets('export dialog stores into library when destination is remote',

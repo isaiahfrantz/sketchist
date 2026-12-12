@@ -7,7 +7,7 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `encode_page`, `ext_of`, `styled_cell_borders`
+// These functions are ignored because they are not marked as `pub`: `compose_book_pages`, `encode_page`, `ext_of`, `styled_cell_borders`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `eq`, `fmt`
 
 /// Encode `book/page` as `format` ("png" | "svg" | "pdf"); `quality` (10..100)
@@ -41,6 +41,42 @@ Future<String> exportSave({
 }) => RustLib.instance.api.crateExportExportSave(
   bookId: bookId,
   pageId: pageId,
+  format: format,
+  quality: quality,
+  relPath: relPath,
+  paper: paper,
+  bleed: bleed,
+);
+
+/// Whole-book export bytes: one PDF page per book page (`quality` = raster
+/// scale) or a **CBZ** — the comic-archive standard (DESIGN §5.2): page
+/// PNGs named `page-NNN.png` in reading order, deterministic deflate zip
+/// (TS-era `makeCbz` naming parity; `sketchist_export::zip`).
+Future<ExportFileDto> exportBookBytes({
+  required String bookId,
+  required String format,
+  required int quality,
+  required bool paper,
+  required bool bleed,
+}) => RustLib.instance.api.crateExportExportBookBytes(
+  bookId: bookId,
+  format: format,
+  quality: quality,
+  paper: paper,
+  bleed: bleed,
+);
+
+/// Book-level `export_save`: compose the whole book (pdf|cbz) and write it
+/// into the library at `rel_path`; returns the rel path.
+Future<String> exportBookSave({
+  required String bookId,
+  required String format,
+  required int quality,
+  required String relPath,
+  required bool paper,
+  required bool bleed,
+}) => RustLib.instance.api.crateExportExportBookSave(
+  bookId: bookId,
   format: format,
   quality: quality,
   relPath: relPath,

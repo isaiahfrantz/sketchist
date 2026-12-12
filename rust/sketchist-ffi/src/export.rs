@@ -233,66 +233,112 @@ pub fn export_save(
     Ok(rel_path)
 }
 
-/// BUG-R3-05 / DESIGN §5.3: whole-book PDF — one PDF page per book page in
-/// `page_order`, composed the same way as single-page exports.
-pub fn export_book_pdf(book_id: String, quality: i32) -> Result<ExportFileDto, String> {
+/// Compose every page of a book in `page_order`, identically to the
+/// single-page path: raster → styled cell borders → paper/bleed composite
+/// (same rule as `encode_page`: composite when paper, bleed, or borders
+/// are present). Shared by the whole-book PDF/CBZ endpoints.
+fn compose_book_pages(
+    store: &mut dyn PageStore,
+    book_id: &str,
+    paper: bool,
+    bleed: bool,
+) -> Result<Vec<Vec<u8>>, String> {
+    let mut lib = sketchist_storage::LibraryStore::new(store);
+    let Some(file) = lib.load_book(book_id) else {
+        return Err(format!("no such book: {book_id}"));
+    };
+    let page = PageSize {
+        width: EXPORT_PAGE_W,
+        height: EXPORT_PAGE_H,
+    };
+    let mut pages = Vec::with_capacity(file.page_order.len());
+    for pid in &file.page_order {
+        let doc_id = page_doc_id(book_id, pid);
+        let mut grid = TileGrid::new(page, EXPORT_TILE);
+        PagePersistence::load(&mut grid, store, &doc_id);
+        let rgba = compose_page(&grid, &page);
+        let borders = styled_cell_borders(store, book_id, pid);
+        pages.push(if paper || bleed || !borders.is_empty() {
+            compose_composite_styled(
+                &rgba, page.width, page.height, &borders, paper, bleed,
+            )
+        } else {
+            rgba
+        });
+    }
+    Ok(pages)
+}
+
+/// Whole-book export bytes: one PDF page per book page (`quality` = raster
+/// scale) or a **CBZ** — the comic-archive standard (DESIGN §5.2): page
+/// PNGs named `page-NNN.png` in reading order, deterministic deflate zip
+/// (TS-era `makeCbz` naming parity; `sketchist_export::zip`).
+pub fn export_book_bytes(
+    book_id: String,
+    format: String,
+    quality: i32,
+    paper: bool,
+    bleed: bool,
+) -> Result<ExportFileDto, String> {
     if !sketchist_storage::valid_id(&book_id) {
         return Err(format!("invalid book id: {book_id:?}"));
     }
-    let sections = with_local_store(|store| {
-        let page_order: Vec<String> = {
-            let mut lib = sketchist_storage::LibraryStore::new(store);
-            let Some(file) = lib.load_book(&book_id) else {
-                return Err(format!("no such book: {book_id}"));
-            };
-            file.page_order
-        };
-        let mut sections = Vec::new();
-        for pid in &page_order {
-            let doc_id = page_doc_id(&book_id, pid);
-            let mut grid = TileGrid::new(
-                sketchist_core::raster::PageSize {
-                    width: EXPORT_PAGE_W,
-                    height: EXPORT_PAGE_H,
-                },
-                EXPORT_TILE,
-            );
-            PagePersistence::load(&mut grid, store, &doc_id);
-            let rgba = sketchist_export::compose_page(
-                &grid,
-                &sketchist_core::raster::PageSize {
-                    width: EXPORT_PAGE_W,
-                    height: EXPORT_PAGE_H,
-                },
-            );
-            let borders = styled_cell_borders(store, &book_id, pid);
-            let final_rgba = if !borders.is_empty() {
-                compose_composite_styled(
-                    &rgba,
-                    EXPORT_PAGE_W,
-                    EXPORT_PAGE_H,
-                    &borders,
-                    true,
-                    false,
-                )
-            } else {
-                rgba
-            };
-            sections.push(sketchist_export::PdfPage {
-                rgba: final_rgba,
-                w: EXPORT_PAGE_W,
-                h: EXPORT_PAGE_H,
-                scale: (quality.clamp(10, 100) as f32) / 100.0,
-            });
-        }
-        Ok::<_, String>(sections)
-    })?;
+    if format != "pdf" && format != "cbz" {
+        return Err(format!("unknown book export format: {format}"));
+    }
+    let pages = with_local_store(|store| compose_book_pages(store, &book_id, paper, bleed))?;
+    if format == "cbz" {
+        let entries: Vec<(String, Vec<u8>)> = pages
+            .iter()
+            .enumerate()
+            .map(|(i, rgba)| {
+                encode_png(rgba, EXPORT_PAGE_W, EXPORT_PAGE_H)
+                    .map(|png| (format!("page-{:03}.png", i + 1), png))
+            })
+            .collect::<Result<_, String>>()?;
+        let bytes = sketchist_export::zip::write_zip_deflate(&entries)?;
+        return Ok(ExportFileDto {
+            filename: format!("{book_id}-book.cbz"),
+            mime: "application/vnd.comicbook+zip".into(),
+            bytes,
+        });
+    }
+    let sections: Vec<sketchist_export::PdfPage> = pages
+        .into_iter()
+        .map(|rgba| sketchist_export::PdfPage {
+            rgba,
+            w: EXPORT_PAGE_W,
+            h: EXPORT_PAGE_H,
+            scale: (quality.clamp(10, 100) as f32) / 100.0,
+        })
+        .collect();
     let bytes = sketchist_export::encode_pdf_multi(&sections)?;
     Ok(ExportFileDto {
         filename: format!("{book_id}-book.pdf"),
         mime: "application/pdf".into(),
         bytes,
     })
+}
+
+/// Book-level `export_save`: compose the whole book (pdf|cbz) and write it
+/// into the library at `rel_path`; returns the rel path.
+pub fn export_book_save(
+    book_id: String,
+    format: String,
+    quality: i32,
+    rel_path: String,
+    paper: bool,
+    bleed: bool,
+) -> Result<String, String> {
+    let dto = export_book_bytes(book_id, format, quality, paper, bleed)?;
+    with_local_store(|store| store.write(&rel_path, &dto.bytes))?;
+    Ok(rel_path)
+}
+
+/// BUG-R3-05 / DESIGN §5.3: whole-book PDF — one PDF page per book page in
+/// `page_order`, composed the same way as single-page exports.
+pub fn export_book_pdf(book_id: String, quality: i32) -> Result<ExportFileDto, String> {
+    export_book_bytes(book_id, "pdf".into(), quality, true, false)
 }
 
 #[cfg(test)]
@@ -405,6 +451,112 @@ mod tests {
         assert_eq!(dto.mime, "application/pdf");
         assert!(dto.filename.ends_with("-book.pdf"));
         assert!(export_book_pdf("../evil".into(), 92).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Test-only zip reader (mirrors `sketchist_export::zip`'s writer):
+    /// EOCD → central directory → local headers → inflate.
+    fn zip_test_entries(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
+        use flate2::read::DeflateDecoder;
+        use std::io::Read;
+        let eocd = bytes
+            .windows(4)
+            .rposition(|w| w == b"PK\x05\x06")
+            .expect("EOCD record");
+        let count = u16::from_le_bytes([bytes[eocd + 8], bytes[eocd + 9]]) as usize;
+        let cd_off = u32::from_le_bytes([
+            bytes[eocd + 16],
+            bytes[eocd + 17],
+            bytes[eocd + 18],
+            bytes[eocd + 19],
+        ]) as usize;
+        let mut out = Vec::with_capacity(count);
+        let mut i = cd_off;
+        for _ in 0..count {
+            assert_eq!(&bytes[i..i + 4], b"PK\x01\x02", "central record at {i}");
+            let comp_len = u32::from_le_bytes([
+                bytes[i + 20],
+                bytes[i + 21],
+                bytes[i + 22],
+                bytes[i + 23],
+            ]) as usize;
+            let raw_len = u32::from_le_bytes([
+                bytes[i + 24],
+                bytes[i + 25],
+                bytes[i + 26],
+                bytes[i + 27],
+            ]) as usize;
+            let name_len = u16::from_le_bytes([bytes[i + 28], bytes[i + 29]]) as usize;
+            let extra_len = u16::from_le_bytes([bytes[i + 30], bytes[i + 31]]) as usize;
+            let comment_len = u16::from_le_bytes([bytes[i + 32], bytes[i + 33]]) as usize;
+            let local_off = u32::from_le_bytes([
+                bytes[i + 42],
+                bytes[i + 43],
+                bytes[i + 44],
+                bytes[i + 45],
+            ]) as usize;
+            let name = String::from_utf8(bytes[i + 46..i + 46 + name_len].to_vec()).unwrap();
+            assert_eq!(&bytes[local_off..local_off + 4], b"PK\x03\x04");
+            let l_name_len =
+                u16::from_le_bytes([bytes[local_off + 26], bytes[local_off + 27]]) as usize;
+            let l_extra_len =
+                u16::from_le_bytes([bytes[local_off + 28], bytes[local_off + 29]]) as usize;
+            let start = local_off + 30 + l_name_len + l_extra_len;
+            let mut back = Vec::new();
+            DeflateDecoder::new(&bytes[start..start + comp_len])
+                .read_to_end(&mut back)
+                .unwrap();
+            assert_eq!(back.len(), raw_len);
+            out.push((name, back));
+            i += 46 + name_len + extra_len + comment_len;
+        }
+        out
+    }
+
+    /// CBZ (DESIGN §5.2): one `page-NNN.png` per book page in reading order,
+    /// real PNG payloads, deterministic bytes.
+    #[test]
+    fn book_cbz_has_one_png_entry_per_page_in_reading_order() {
+        let (root, _g) = setup();
+        let book = library_create_book("B".into()).unwrap();
+        library_add_page(book.id.clone()).unwrap();
+        library_add_page(book.id.clone()).unwrap();
+        let dto = export_book_bytes(book.id.clone(), "cbz".into(), 92, true, false).unwrap();
+        assert_eq!(dto.filename, format!("{}-book.cbz", book.id));
+        assert_eq!(dto.mime, "application/vnd.comicbook+zip");
+        let entries = zip_test_entries(&dto.bytes);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].0, "page-001.png");
+        assert_eq!(entries[1].0, "page-002.png");
+        for (_, png) in &entries {
+            assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n");
+        }
+        // Determinism: identical inputs → identical archive bytes.
+        let again = export_book_bytes(book.id.clone(), "cbz".into(), 92, true, false).unwrap();
+        assert_eq!(dto.bytes, again.bytes);
+        assert!(export_book_bytes("../evil".into(), "cbz".into(), 92, true, false).is_err());
+        assert!(export_book_bytes(book.id.clone(), "png".into(), 92, true, false).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `export_book_save` writes the whole book into the library (the
+    /// dialog's save flow) for both book formats.
+    #[test]
+    fn book_save_writes_pdf_and_cbz_into_the_library() {
+        let (root, _g) = setup();
+        let book = library_create_book("B".into()).unwrap();
+        library_add_page(book.id.clone()).unwrap();
+        let rel_pdf = format!("exports/{}-book.pdf", book.id);
+        let rel_cbz = format!("exports/{}-book.cbz", book.id);
+        export_book_save(book.id.clone(), "pdf".into(), 92, rel_pdf.clone(), true, false)
+            .unwrap();
+        export_book_save(book.id.clone(), "cbz".into(), 92, rel_cbz.clone(), true, false)
+            .unwrap();
+        let pdf = std::fs::read(root.join(&rel_pdf)).unwrap();
+        assert!(pdf.starts_with(b"%PDF-1.4"));
+        let cbz = std::fs::read(root.join(&rel_cbz)).unwrap();
+        assert_eq!(&cbz[0..4], b"PK\x03\x04");
+        assert_eq!(zip_test_entries(&cbz).len(), 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 

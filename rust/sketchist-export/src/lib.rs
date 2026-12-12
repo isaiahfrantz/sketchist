@@ -7,6 +7,8 @@
 
 use sketchist_core::raster::{PageSize, TileGrid};
 
+pub mod zip;
+
 /// Compose the whole page from `grid` tiles into straight-alpha RGBA rows
 /// (top-to-bottom). PERF-R3-02: `copy_tiles_into` skips unallocated tiles
 /// and copies whole scanlines — the old per-tile `tile_bytes` loop burned

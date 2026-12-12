@@ -17,7 +17,11 @@ flutter-test: ffi-lib
 	cd flutter && flutter test
 
 codegen:
-	dart pub global run flutter_rust_bridge_codegen generate
+	# Cargo-installed binary (~/.cargo/bin; `flutter_rust_bridge_codegen --version`
+	# must match the frb pin in Cargo.toml — 2.13.0). The old
+	# `dart pub global run` path needs the package activated in the host dart,
+	# which the snap SDK does not have.
+	flutter_rust_bridge_codegen generate
 	# CORR-NEW-04.2: frb derives the io dir from rust_root (the crate dir),
 	# but this cargo workspace outputs to rust/target — fix the path.
 	sed -i "s|../rust/sketchist-ffi/target/release/|../rust/target/release/|g" flutter/lib/bridge/frb_generated.dart

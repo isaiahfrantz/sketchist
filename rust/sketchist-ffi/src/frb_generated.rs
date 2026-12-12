@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1203198860;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 352083651;
 
 // Section: executor
 
@@ -1055,6 +1055,49 @@ fn wire__crate__library__doc_page_save_impl(
         },
     )
 }
+fn wire__crate__export__export_book_bytes_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "export_book_bytes",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_book_id = <String>::sse_decode(&mut deserializer);
+            let api_format = <String>::sse_decode(&mut deserializer);
+            let api_quality = <i32>::sse_decode(&mut deserializer);
+            let api_paper = <bool>::sse_decode(&mut deserializer);
+            let api_bleed = <bool>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::export::export_book_bytes(
+                        api_book_id,
+                        api_format,
+                        api_quality,
+                        api_paper,
+                        api_bleed,
+                    )?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__export__export_book_pdf_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -1083,6 +1126,51 @@ fn wire__crate__export__export_book_pdf_impl(
             move |context| {
                 transform_result_sse::<_, String>((move || {
                     let output_ok = crate::export::export_book_pdf(api_book_id, api_quality)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__export__export_book_save_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "export_book_save",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_book_id = <String>::sse_decode(&mut deserializer);
+            let api_format = <String>::sse_decode(&mut deserializer);
+            let api_quality = <i32>::sse_decode(&mut deserializer);
+            let api_rel_path = <String>::sse_decode(&mut deserializer);
+            let api_paper = <bool>::sse_decode(&mut deserializer);
+            let api_bleed = <bool>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::export::export_book_save(
+                        api_book_id,
+                        api_format,
+                        api_quality,
+                        api_rel_path,
+                        api_paper,
+                        api_bleed,
+                    )?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -6037,156 +6125,158 @@ fn pde_ffi_dispatcher_primary_impl(
         25 => wire__crate__cells__cells_update_shape_impl(port, ptr, rust_vec_len, data_len),
         26 => wire__crate__library__doc_page_open_impl(port, ptr, rust_vec_len, data_len),
         27 => wire__crate__library__doc_page_save_impl(port, ptr, rust_vec_len, data_len),
-        28 => wire__crate__export__export_book_pdf_impl(port, ptr, rust_vec_len, data_len),
-        29 => wire__crate__export__export_page_impl(port, ptr, rust_vec_len, data_len),
-        30 => wire__crate__export__export_save_impl(port, ptr, rust_vec_len, data_len),
-        31 => wire__crate__surface__has_impl(port, ptr, rust_vec_len, data_len),
-        32 => wire__crate__lab_reset_impl(port, ptr, rust_vec_len, data_len),
-        33 => wire__crate__lab_stats_default_impl(port, ptr, rust_vec_len, data_len),
-        34 => wire__crate__lab_tick_impl(port, ptr, rust_vec_len, data_len),
-        35 => wire__crate__lettering__letter_pt_default_impl(port, ptr, rust_vec_len, data_len),
-        36 => wire__crate__lettering__letter_rgb_default_impl(port, ptr, rust_vec_len, data_len),
-        37 => {
+        28 => wire__crate__export__export_book_bytes_impl(port, ptr, rust_vec_len, data_len),
+        29 => wire__crate__export__export_book_pdf_impl(port, ptr, rust_vec_len, data_len),
+        30 => wire__crate__export__export_book_save_impl(port, ptr, rust_vec_len, data_len),
+        31 => wire__crate__export__export_page_impl(port, ptr, rust_vec_len, data_len),
+        32 => wire__crate__export__export_save_impl(port, ptr, rust_vec_len, data_len),
+        33 => wire__crate__surface__has_impl(port, ptr, rust_vec_len, data_len),
+        34 => wire__crate__lab_reset_impl(port, ptr, rust_vec_len, data_len),
+        35 => wire__crate__lab_stats_default_impl(port, ptr, rust_vec_len, data_len),
+        36 => wire__crate__lab_tick_impl(port, ptr, rust_vec_len, data_len),
+        37 => wire__crate__lettering__letter_pt_default_impl(port, ptr, rust_vec_len, data_len),
+        38 => wire__crate__lettering__letter_rgb_default_impl(port, ptr, rust_vec_len, data_len),
+        39 => {
             wire__crate__lettering__lettering_apply_preset_impl(port, ptr, rust_vec_len, data_len)
         }
-        38 => wire__crate__lettering__lettering_balloon_from_json_impl(
+        40 => wire__crate__lettering__lettering_balloon_from_json_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        39 => wire__crate__lettering__lettering_balloon_polygon_impl(
+        41 => wire__crate__lettering__lettering_balloon_polygon_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        40 => wire__crate__lettering__lettering_balloon_round_trip_impl(
+        42 => wire__crate__lettering__lettering_balloon_round_trip_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        41 => {
+        43 => {
             wire__crate__lettering__lettering_balloon_to_dto_impl(port, ptr, rust_vec_len, data_len)
         }
-        42 => {
+        44 => {
             wire__crate__lettering__lettering_fit_font_size_impl(port, ptr, rust_vec_len, data_len)
         }
-        43 => wire__crate__lettering__lettering_fonts_impl(port, ptr, rust_vec_len, data_len),
-        44 => wire__crate__lettering__lettering_hit_test_impl(port, ptr, rust_vec_len, data_len),
-        45 => wire__crate__lettering__lettering_measure_impl(port, ptr, rust_vec_len, data_len),
-        46 => wire__crate__lettering__lettering_object_from_json_impl(
+        45 => wire__crate__lettering__lettering_fonts_impl(port, ptr, rust_vec_len, data_len),
+        46 => wire__crate__lettering__lettering_hit_test_impl(port, ptr, rust_vec_len, data_len),
+        47 => wire__crate__lettering__lettering_measure_impl(port, ptr, rust_vec_len, data_len),
+        48 => wire__crate__lettering__lettering_object_from_json_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        47 => wire__crate__lettering__lettering_object_json_impl(port, ptr, rust_vec_len, data_len),
-        48 => wire__crate__lettering__lettering_presets_impl(port, ptr, rust_vec_len, data_len),
-        49 => {
+        49 => wire__crate__lettering__lettering_object_json_impl(port, ptr, rust_vec_len, data_len),
+        50 => wire__crate__lettering__lettering_presets_impl(port, ptr, rust_vec_len, data_len),
+        51 => {
             wire__crate__lettering__lettering_tail_polylines_impl(port, ptr, rust_vec_len, data_len)
         }
-        50 => {
+        52 => {
             wire__crate__lettering__lettering_text_from_json_impl(port, ptr, rust_vec_len, data_len)
         }
-        51 => wire__crate__lettering__lettering_text_json_impl(port, ptr, rust_vec_len, data_len),
-        52 => wire__crate__lettering__lettering_text_round_trip_impl(
+        53 => wire__crate__lettering__lettering_text_json_impl(port, ptr, rust_vec_len, data_len),
+        54 => wire__crate__lettering__lettering_text_round_trip_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        53 => wire__crate__lettering__lettering_text_to_dto_impl(port, ptr, rust_vec_len, data_len),
-        54 => wire__crate__lettering__lettering_wrap_impl(port, ptr, rust_vec_len, data_len),
-        55 => wire__crate__library__library_add_cell_impl(port, ptr, rust_vec_len, data_len),
-        56 => wire__crate__library__library_add_page_impl(port, ptr, rust_vec_len, data_len),
-        57 => wire__crate__library__library_cells_impl(port, ptr, rust_vec_len, data_len),
-        58 => {
+        55 => wire__crate__lettering__lettering_text_to_dto_impl(port, ptr, rust_vec_len, data_len),
+        56 => wire__crate__lettering__lettering_wrap_impl(port, ptr, rust_vec_len, data_len),
+        57 => wire__crate__library__library_add_cell_impl(port, ptr, rust_vec_len, data_len),
+        58 => wire__crate__library__library_add_page_impl(port, ptr, rust_vec_len, data_len),
+        59 => wire__crate__library__library_cells_impl(port, ptr, rust_vec_len, data_len),
+        60 => {
             wire__crate__library__library_configure_storage_impl(port, ptr, rust_vec_len, data_len)
         }
-        59 => wire__crate__library__library_configured_impl(port, ptr, rust_vec_len, data_len),
-        60 => wire__crate__library__library_copy_pages_impl(port, ptr, rust_vec_len, data_len),
-        61 => wire__crate__library__library_create_book_impl(port, ptr, rust_vec_len, data_len),
-        62 => wire__crate__library__library_default_root_impl(port, ptr, rust_vec_len, data_len),
-        63 => wire__crate__library__library_delete_book_impl(port, ptr, rust_vec_len, data_len),
-        64 => wire__crate__library__library_delete_cell_impl(port, ptr, rust_vec_len, data_len),
-        65 => wire__crate__library__library_delete_page_impl(port, ptr, rust_vec_len, data_len),
-        66 => wire__crate__library__library_list_impl(port, ptr, rust_vec_len, data_len),
-        67 => wire__crate__library__library_objects_impl(port, ptr, rust_vec_len, data_len),
-        68 => wire__crate__library__library_pages_impl(port, ptr, rust_vec_len, data_len),
-        69 => wire__crate__library__library_rename_book_impl(port, ptr, rust_vec_len, data_len),
-        70 => wire__crate__library__library_root_impl(port, ptr, rust_vec_len, data_len),
-        71 => wire__crate__library__page_add_object_impl(port, ptr, rust_vec_len, data_len),
-        72 => wire__crate__selection__page_close_impl(port, ptr, rust_vec_len, data_len),
-        73 => wire__crate__library__page_delete_object_impl(port, ptr, rust_vec_len, data_len),
-        74 => wire__crate__library__page_move_object_impl(port, ptr, rust_vec_len, data_len),
-        75 => wire__crate__selection__page_open_impl(port, ptr, rust_vec_len, data_len),
-        76 => wire__crate__selection__page_pixel_impl(port, ptr, rust_vec_len, data_len),
-        77 => wire__crate__library__page_set_setup_impl(port, ptr, rust_vec_len, data_len),
-        78 => wire__crate__library__page_setup_impl(port, ptr, rust_vec_len, data_len),
-        79 => wire__crate__selection__page_stamp_impl(port, ptr, rust_vec_len, data_len),
-        80 => wire__crate__library__page_update_object_impl(port, ptr, rust_vec_len, data_len),
-        81 => wire__crate__point_default_impl(port, ptr, rust_vec_len, data_len),
-        82 => wire__crate__providers__providers_active_impl(port, ptr, rust_vec_len, data_len),
-        83 => wire__crate__providers__providers_configure_impl(port, ptr, rust_vec_len, data_len),
-        84 => wire__crate__providers__providers_delete_impl(port, ptr, rust_vec_len, data_len),
-        85 => wire__crate__providers__providers_list_impl(port, ptr, rust_vec_len, data_len),
-        86 => wire__crate__providers__providers_set_active_impl(port, ptr, rust_vec_len, data_len),
-        87 => wire__crate__providers__providers_set_sync_target_impl(
+        61 => wire__crate__library__library_configured_impl(port, ptr, rust_vec_len, data_len),
+        62 => wire__crate__library__library_copy_pages_impl(port, ptr, rust_vec_len, data_len),
+        63 => wire__crate__library__library_create_book_impl(port, ptr, rust_vec_len, data_len),
+        64 => wire__crate__library__library_default_root_impl(port, ptr, rust_vec_len, data_len),
+        65 => wire__crate__library__library_delete_book_impl(port, ptr, rust_vec_len, data_len),
+        66 => wire__crate__library__library_delete_cell_impl(port, ptr, rust_vec_len, data_len),
+        67 => wire__crate__library__library_delete_page_impl(port, ptr, rust_vec_len, data_len),
+        68 => wire__crate__library__library_list_impl(port, ptr, rust_vec_len, data_len),
+        69 => wire__crate__library__library_objects_impl(port, ptr, rust_vec_len, data_len),
+        70 => wire__crate__library__library_pages_impl(port, ptr, rust_vec_len, data_len),
+        71 => wire__crate__library__library_rename_book_impl(port, ptr, rust_vec_len, data_len),
+        72 => wire__crate__library__library_root_impl(port, ptr, rust_vec_len, data_len),
+        73 => wire__crate__library__page_add_object_impl(port, ptr, rust_vec_len, data_len),
+        74 => wire__crate__selection__page_close_impl(port, ptr, rust_vec_len, data_len),
+        75 => wire__crate__library__page_delete_object_impl(port, ptr, rust_vec_len, data_len),
+        76 => wire__crate__library__page_move_object_impl(port, ptr, rust_vec_len, data_len),
+        77 => wire__crate__selection__page_open_impl(port, ptr, rust_vec_len, data_len),
+        78 => wire__crate__selection__page_pixel_impl(port, ptr, rust_vec_len, data_len),
+        79 => wire__crate__library__page_set_setup_impl(port, ptr, rust_vec_len, data_len),
+        80 => wire__crate__library__page_setup_impl(port, ptr, rust_vec_len, data_len),
+        81 => wire__crate__selection__page_stamp_impl(port, ptr, rust_vec_len, data_len),
+        82 => wire__crate__library__page_update_object_impl(port, ptr, rust_vec_len, data_len),
+        83 => wire__crate__point_default_impl(port, ptr, rust_vec_len, data_len),
+        84 => wire__crate__providers__providers_active_impl(port, ptr, rust_vec_len, data_len),
+        85 => wire__crate__providers__providers_configure_impl(port, ptr, rust_vec_len, data_len),
+        86 => wire__crate__providers__providers_delete_impl(port, ptr, rust_vec_len, data_len),
+        87 => wire__crate__providers__providers_list_impl(port, ptr, rust_vec_len, data_len),
+        88 => wire__crate__providers__providers_set_active_impl(port, ptr, rust_vec_len, data_len),
+        89 => wire__crate__providers__providers_set_sync_target_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        88 => wire__crate__providers__providers_sync_impl(port, ptr, rust_vec_len, data_len),
-        89 => wire__crate__providers__providers_sync_target_impl(port, ptr, rust_vec_len, data_len),
-        90 => wire__crate__providers__providers_test_impl(port, ptr, rust_vec_len, data_len),
-        91 => {
+        90 => wire__crate__providers__providers_sync_impl(port, ptr, rust_vec_len, data_len),
+        91 => wire__crate__providers__providers_sync_target_impl(port, ptr, rust_vec_len, data_len),
+        92 => wire__crate__providers__providers_test_impl(port, ptr, rust_vec_len, data_len),
+        93 => {
             wire__crate__stroke__purge_sessions_for_surface_impl(port, ptr, rust_vec_len, data_len)
         }
-        92 => wire__crate__selection__sel_erase_impl(port, ptr, rust_vec_len, data_len),
-        93 => wire__crate__selection__sel_extract_impl(port, ptr, rust_vec_len, data_len),
-        94 => wire__crate__selection__sel_flip_impl(port, ptr, rust_vec_len, data_len),
-        95 => wire__crate__selection__sel_flood_impl(port, ptr, rust_vec_len, data_len),
-        96 => wire__crate__selection__sel_grow_impl(port, ptr, rust_vec_len, data_len),
-        97 => wire__crate__selection__sel_invert_impl(port, ptr, rust_vec_len, data_len),
-        98 => wire__crate__selection__sel_paste_impl(port, ptr, rust_vec_len, data_len),
-        99 => wire__crate__selection__sel_recolor_impl(port, ptr, rust_vec_len, data_len),
-        100 => wire__crate__selection__sel_rotate_impl(port, ptr, rust_vec_len, data_len),
-        101 => wire__crate__selection__sel_shape_impl(port, ptr, rust_vec_len, data_len),
-        102 => wire__crate__selection__sel_shrink_impl(port, ptr, rust_vec_len, data_len),
-        103 => wire__crate__selection__sel_stretch_impl(port, ptr, rust_vec_len, data_len),
-        104 => {
+        94 => wire__crate__selection__sel_erase_impl(port, ptr, rust_vec_len, data_len),
+        95 => wire__crate__selection__sel_extract_impl(port, ptr, rust_vec_len, data_len),
+        96 => wire__crate__selection__sel_flip_impl(port, ptr, rust_vec_len, data_len),
+        97 => wire__crate__selection__sel_flood_impl(port, ptr, rust_vec_len, data_len),
+        98 => wire__crate__selection__sel_grow_impl(port, ptr, rust_vec_len, data_len),
+        99 => wire__crate__selection__sel_invert_impl(port, ptr, rust_vec_len, data_len),
+        100 => wire__crate__selection__sel_paste_impl(port, ptr, rust_vec_len, data_len),
+        101 => wire__crate__selection__sel_recolor_impl(port, ptr, rust_vec_len, data_len),
+        102 => wire__crate__selection__sel_rotate_impl(port, ptr, rust_vec_len, data_len),
+        103 => wire__crate__selection__sel_shape_impl(port, ptr, rust_vec_len, data_len),
+        104 => wire__crate__selection__sel_shrink_impl(port, ptr, rust_vec_len, data_len),
+        105 => wire__crate__selection__sel_stretch_impl(port, ptr, rust_vec_len, data_len),
+        106 => {
             wire__crate__stroke__session_count_for_surface_impl(port, ptr, rust_vec_len, data_len)
         }
-        105 => wire__crate__smooth_points_impl(port, ptr, rust_vec_len, data_len),
-        106 => wire__crate__stamps__stamps_clear_surface_impl(port, ptr, rust_vec_len, data_len),
-        107 => wire__crate__stamps__stamps_delete_impl(port, ptr, rust_vec_len, data_len),
-        108 => wire__crate__stamps__stamps_list_impl(port, ptr, rust_vec_len, data_len),
-        109 => {
+        107 => wire__crate__smooth_points_impl(port, ptr, rust_vec_len, data_len),
+        108 => wire__crate__stamps__stamps_clear_surface_impl(port, ptr, rust_vec_len, data_len),
+        109 => wire__crate__stamps__stamps_delete_impl(port, ptr, rust_vec_len, data_len),
+        110 => wire__crate__stamps__stamps_list_impl(port, ptr, rust_vec_len, data_len),
+        111 => {
             wire__crate__stamps__stamps_load_rgba_surface_impl(port, ptr, rust_vec_len, data_len)
         }
-        110 => wire__crate__stamps__stamps_load_surface_impl(port, ptr, rust_vec_len, data_len),
-        111 => wire__crate__stamps__stamps_save_impl(port, ptr, rust_vec_len, data_len),
-        112 => wire__crate__stamps__stamps_save_surface_impl(port, ptr, rust_vec_len, data_len),
-        113 => wire__crate__stroke__stroke_close_impl(port, ptr, rust_vec_len, data_len),
-        114 => wire__crate__stroke__stroke_open_impl(port, ptr, rust_vec_len, data_len),
-        115 => wire__crate__stroke__stroke_push_impl(port, ptr, rust_vec_len, data_len),
-        116 => wire__crate__stroke__stroke_set_stamp_mask_impl(port, ptr, rust_vec_len, data_len),
-        117 => {
+        112 => wire__crate__stamps__stamps_load_surface_impl(port, ptr, rust_vec_len, data_len),
+        113 => wire__crate__stamps__stamps_save_impl(port, ptr, rust_vec_len, data_len),
+        114 => wire__crate__stamps__stamps_save_surface_impl(port, ptr, rust_vec_len, data_len),
+        115 => wire__crate__stroke__stroke_close_impl(port, ptr, rust_vec_len, data_len),
+        116 => wire__crate__stroke__stroke_open_impl(port, ptr, rust_vec_len, data_len),
+        117 => wire__crate__stroke__stroke_push_impl(port, ptr, rust_vec_len, data_len),
+        118 => wire__crate__stroke__stroke_set_stamp_mask_impl(port, ptr, rust_vec_len, data_len),
+        119 => {
             wire__crate__stroke__stroke_set_stamp_mask_ex_impl(port, ptr, rust_vec_len, data_len)
         }
-        118 => wire__crate__stroke__stroke_tile_impl(port, ptr, rust_vec_len, data_len),
-        119 => wire__crate__stroke__stroke_tile_png_impl(port, ptr, rust_vec_len, data_len),
-        120 => wire__crate__surface__surface_close_impl(port, ptr, rust_vec_len, data_len),
-        121 => wire__crate__stroke__surface_flood_fill_impl(port, ptr, rust_vec_len, data_len),
-        122 => wire__crate__stroke__surface_history_impl(port, ptr, rust_vec_len, data_len),
-        123 => wire__crate__surface__surface_open_impl(port, ptr, rust_vec_len, data_len),
-        124 => wire__crate__stroke__surface_redo_impl(port, ptr, rust_vec_len, data_len),
-        125 => wire__crate__surface__surface_tiles_impl(port, ptr, rust_vec_len, data_len),
-        126 => wire__crate__stroke__surface_undo_impl(port, ptr, rust_vec_len, data_len),
-        127 => wire__crate__stroke__tools_list_impl(port, ptr, rust_vec_len, data_len),
+        120 => wire__crate__stroke__stroke_tile_impl(port, ptr, rust_vec_len, data_len),
+        121 => wire__crate__stroke__stroke_tile_png_impl(port, ptr, rust_vec_len, data_len),
+        122 => wire__crate__surface__surface_close_impl(port, ptr, rust_vec_len, data_len),
+        123 => wire__crate__stroke__surface_flood_fill_impl(port, ptr, rust_vec_len, data_len),
+        124 => wire__crate__stroke__surface_history_impl(port, ptr, rust_vec_len, data_len),
+        125 => wire__crate__surface__surface_open_impl(port, ptr, rust_vec_len, data_len),
+        126 => wire__crate__stroke__surface_redo_impl(port, ptr, rust_vec_len, data_len),
+        127 => wire__crate__surface__surface_tiles_impl(port, ptr, rust_vec_len, data_len),
+        128 => wire__crate__stroke__surface_undo_impl(port, ptr, rust_vec_len, data_len),
+        129 => wire__crate__stroke__tools_list_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
