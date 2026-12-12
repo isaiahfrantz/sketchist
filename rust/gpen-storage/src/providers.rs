@@ -52,12 +52,26 @@ fn http_client() -> &'static reqwest::blocking::Client {
     })
 }
 
+/// True in debug builds or when the user opts into HTTP diagnostics via
+/// `GPEN_DEBUG_REMOTE=1` (production release builds stay silent by default).
+pub fn remote_debug_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        cfg!(debug_assertions)
+            || matches!(
+                std::env::var("GPEN_DEBUG_REMOTE").as_deref(),
+                Ok("1" | "true" | "TRUE" | "yes" | "YES")
+            )
+    })
+}
+
 /// Production transport: one shared blocking reqwest client (rustls TLS).
 pub struct LiveTransport;
 
 impl Transport for LiveTransport {
     fn send(&self, req: &HttpRequest) -> Result<HttpResponse, String> {
-        let started = std::time::Instant::now();
+        let debug = remote_debug_enabled();
+        let started = debug.then(std::time::Instant::now);
         let client = http_client();
         let mut builder = client
             .request(
@@ -72,23 +86,27 @@ impl Transport for LiveTransport {
         let mut resp = match builder.send() {
             Ok(r) => r,
             Err(e) => {
-                let ms = started.elapsed().as_millis();
-                eprintln!("[gpen-remote] {} {} -> ERROR ({ms}ms): {e}", req.method, req.url);
+                if let Some(t0) = started {
+                    let ms = t0.elapsed().as_millis();
+                    eprintln!("[gpen-remote] {} {} -> ERROR ({ms}ms): {e}", req.method, req.url);
+                }
                 return Err(format!("http: {e}"));
             }
         };
         let status = resp.status().as_u16();
-        let ms = started.elapsed().as_millis();
         if (300..400).contains(&status) {
             let loc = resp
                 .headers()
                 .get(reqwest::header::LOCATION)
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("(no Location header)");
-            eprintln!(
-                "[gpen-remote] {} {} -> HTTP {status} redirect to {loc} ({ms}ms)",
-                req.method, req.url
-            );
+            if let Some(t0) = started {
+                let ms = t0.elapsed().as_millis();
+                eprintln!(
+                    "[gpen-remote] {} {} -> HTTP {status} redirect to {loc} ({ms}ms)",
+                    req.method, req.url
+                );
+            }
             return Err(format!(
                 "Server redirected (HTTP {status}) to {loc} — update the endpoint URL"
             ));
@@ -114,23 +132,26 @@ impl Transport for LiveTransport {
         }
         resp.copy_to(&mut Capped { buf: &mut body })
             .map_err(|e| format!("body: {e}"))?;
-        if (200..300).contains(&status) {
-            eprintln!(
-                "[gpen-remote] {} {} -> HTTP {status} ({ms}ms, {}B)",
-                req.method,
-                req.url,
-                body.len()
-            );
-        } else {
-            let snip = body_snippet(&body);
-            eprintln!(
-                "[gpen-remote] {} {} -> HTTP {status} ({ms}ms, {}B){}{}",
-                req.method,
-                req.url,
-                body.len(),
-                if snip.is_empty() { "" } else { " | " },
-                snip
-            );
+        if let Some(t0) = started {
+            let ms = t0.elapsed().as_millis();
+            if (200..300).contains(&status) {
+                eprintln!(
+                    "[gpen-remote] {} {} -> HTTP {status} ({ms}ms, {}B)",
+                    req.method,
+                    req.url,
+                    body.len()
+                );
+            } else {
+                let snip = body_snippet(&body);
+                eprintln!(
+                    "[gpen-remote] {} {} -> HTTP {status} ({ms}ms, {}B){}{}",
+                    req.method,
+                    req.url,
+                    body.len(),
+                    if snip.is_empty() { "" } else { " | " },
+                    snip
+                );
+            }
         }
         Ok(HttpResponse { status, body })
     }
@@ -652,33 +673,36 @@ impl WebDavStore {
     ) -> Result<HttpResponse, String> {
         let mut headers = vec![("Authorization".to_string(), self.auth.clone())];
         headers.extend_from_slice(extra);
-        let started = std::time::Instant::now();
+        let debug = remote_debug_enabled();
+        let started = debug.then(std::time::Instant::now);
         let res = self.t.send(&HttpRequest {
             method: method.into(),
             url: url.clone(),
             headers,
             body,
         });
-        let ms = started.elapsed().as_millis();
-        match &res {
-            Ok(r) => {
-                let extra_msg = if !(200..300).contains(&r.status) {
-                    let snip = body_snippet(&r.body);
-                    if snip.is_empty() {
-                        String::new()
+        if let Some(t0) = started {
+            let ms = t0.elapsed().as_millis();
+            match &res {
+                Ok(r) => {
+                    let extra_msg = if !(200..300).contains(&r.status) {
+                        let snip = body_snippet(&r.body);
+                        if snip.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" | {snip}")
+                        }
                     } else {
-                        format!(" | {snip}")
-                    }
-                } else {
-                    String::new()
-                };
-                self.push_trace(format!(
-                    "{method} {url} -> HTTP {} ({ms}ms, {}B){extra_msg}",
-                    r.status,
-                    r.body.len()
-                ));
+                        String::new()
+                    };
+                    self.push_trace(format!(
+                        "{method} {url} -> HTTP {} ({ms}ms, {}B){extra_msg}",
+                        r.status,
+                        r.body.len()
+                    ));
+                }
+                Err(e) => self.push_trace(format!("{method} {url} -> ERROR ({ms}ms): {e}")),
             }
-            Err(e) => self.push_trace(format!("{method} {url} -> ERROR ({ms}ms): {e}")),
         }
         res
     }
@@ -1140,7 +1164,8 @@ impl DriveStore {
         body: Vec<u8>,
         ctype: &str,
     ) -> Result<HttpResponse, String> {
-        let started = std::time::Instant::now();
+        let debug = remote_debug_enabled();
+        let started = debug.then(std::time::Instant::now);
         let res = self.t.send(&HttpRequest {
             method: method.into(),
             url: url.into(),
@@ -1150,14 +1175,16 @@ impl DriveStore {
             ],
             body,
         });
-        let ms = started.elapsed().as_millis();
-        match &res {
-            Ok(r) => self.push_trace(format!(
-                "{method} {url} -> HTTP {} ({ms}ms, {}B)",
-                r.status,
-                r.body.len()
-            )),
-            Err(e) => self.push_trace(format!("{method} {url} -> ERROR ({ms}ms): {e}")),
+        if let Some(t0) = started {
+            let ms = t0.elapsed().as_millis();
+            match &res {
+                Ok(r) => self.push_trace(format!(
+                    "{method} {url} -> HTTP {} ({ms}ms, {}B)",
+                    r.status,
+                    r.body.len()
+                )),
+                Err(e) => self.push_trace(format!("{method} {url} -> ERROR ({ms}ms): {e}")),
+            }
         }
         res
     }
