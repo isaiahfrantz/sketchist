@@ -4126,8 +4126,9 @@ void main() {
     );
     await gesture.up();
     await tester.pumpAndSettle();
-    expect(lettering.added, hasLength(1),
-        reason: 'clicking the canvas places the armed balloon');
+    // A balloon arrives with its auto-added borderless child text field.
+    expect(lettering.added, hasLength(2),
+        reason: 'clicking the canvas places the armed balloon + its child');
     expect(find.byKey(const Key('balloons-paint')), findsOneWidget,
         reason: 'the balloon renders in the top-object layer');
 
@@ -4142,7 +4143,7 @@ void main() {
     );
     await gesture.up();
     await tester.pumpAndSettle();
-    expect(lettering.added, hasLength(2));
+    expect(lettering.added, hasLength(4)); // two balloons + their auto children
   });
 
   testWidgets('balloon bar tail-width stepper persists', (tester) async {
@@ -4277,8 +4278,12 @@ void main() {
     expect(find.text('Balloon'), findsOneWidget,
         reason: 'balloons appear in the page cell list');
 
+    // Balloon creation now auto-adds its borderless child text field —
+    // the balloon is the first persisted object.
+    expect(lettering.added, hasLength(2),
+        reason: 'a balloon arrives with its child text field');
     final id = RegExp('"id":"([^"]*)"')
-        .firstMatch(lettering.added.single)!
+        .firstMatch(lettering.added.first)!
         .group(1)!;
     // The row sits inside a lazy ListView; scroll it into the viewport
     // before tapping its (small) action buttons.
@@ -4528,7 +4533,7 @@ void main() {
         await tester.startGesture(at, kind: PointerDeviceKind.mouse);
     await gesture.up();
     await tester.pumpAndSettle();
-    expect(lettering.added, hasLength(1));
+    expect(lettering.added, hasLength(2)); // the balloon + its auto child
     await tester.tap(find.byTooltip('Select — long-press for shapes'));
     await tester.pumpAndSettle();
 
@@ -4694,7 +4699,7 @@ void main() {
     g = await tester.startGesture(at, kind: PointerDeviceKind.mouse);
     await g.up();
     await tester.pumpAndSettle();
-    expect(objCount(), 1);
+    expect(objCount(), 2); // the balloon + its auto child text field
 
     // Ctrl+Delete removes the selected balloon (undoable).
     await chord([LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.delete]);
@@ -4704,7 +4709,8 @@ void main() {
     // Ctrl+Z restores it exactly; Ctrl+Shift+Z re-deletes.
     await chord([LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyZ]);
     await tester.pumpAndSettle();
-    expect(objCount(), 1, reason: 'undo restores the deleted balloon');
+    expect(objCount(), 2,
+        reason: 'undo restores the deleted balloon + its child lettering');
     await chord([
       LogicalKeyboardKey.controlLeft,
       LogicalKeyboardKey.shiftLeft,

@@ -2869,8 +2869,8 @@ class PageEditorState extends State<PageEditor> {
       final h = t.h.clamp(8.0, math.max(b.h - 8, 8.0)).toDouble();
       final minX = b.x + 4;
       final minY = b.y + 4;
-      final x = t.x.clamp(minX, math.max(b.x + b.w - 4 - w, minX));
-      final y = t.y.clamp(minY, math.max(b.y + b.h - 4 - h, minY));
+      final x = t.x.clamp(minX, math.max(b.x + b.w - 4 - w, minX)).toDouble();
+      final y = t.y.clamp(minY, math.max(b.y + b.h - 4 - h, minY)).toDouble();
       if (x != t.x || y != t.y || w != t.w || h != t.h) {
         changed = true;
         next[j] = t.copyWith(x: x, y: y, w: w, h: h);
