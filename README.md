@@ -25,4 +25,4 @@ Offline-first, no account required. Bookshelf → books → pages with panel tem
 
 ## Linux releases
 
-Publishing a release on `main` runs `.github/workflows/release-linux.yml`, which builds the Linux bundle and attaches to the release: `sketchist-linux-x86_64.tar.gz` (relocatable bundle), `Sketchist-x86_64.AppImage`, and `sketchist.png` (the app-icon source art).
+Publishing a release on `main` runs `.github/workflows/release-linux.yml`, which builds the Linux bundle and attaches to the release: `sketchist-linux-x86_64.tar.gz` (relocatable bundle — extract and run its `install.sh` for a user-level install with menu/taskbar icon) and `Sketchist-x86_64.AppImage` (self-contained, icon included).
