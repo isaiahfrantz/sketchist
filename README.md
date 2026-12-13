@@ -22,3 +22,7 @@ Offline-first, no account required. Bookshelf → books → pages with panel tem
 - `just container-build` / `just container-run` — build a relocatable Linux release bundle (`build/linux/bundle/`) inside podman and launch it on the host
 - `just container-test` — run the Flutter gates (`flutter analyze` + `flutter test`) inside the podman build container (canonical Flutter/Dart path)
 - `sh scripts/make-app-icons.sh` — regenerate every platform app icon from `sketchist.png` (ImageMagick; re-run after editing the source art)
+
+## Linux releases
+
+Publishing a release on `main` runs `.github/workflows/release-linux.yml`, which builds the Linux bundle and attaches to the release: `sketchist-linux-x86_64.tar.gz` (relocatable bundle), `Sketchist-x86_64.AppImage`, and `sketchist.png` (the app-icon source art).
