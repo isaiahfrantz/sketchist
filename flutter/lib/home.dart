@@ -810,6 +810,7 @@ class PageEditorState extends State<PageEditor> {
   Offset _balloonResizeFixed = Offset.zero;
   Offset _balloonDragGrab = Offset.zero;
   String? _sidebarHoveredCellId;
+  String? _hoveredTopId;
   String? _sidebarHoveredTopId;
   bool _vertexEdit = false;
   int? _dragVertex;
@@ -2814,10 +2815,28 @@ class PageEditorState extends State<PageEditor> {
     try {
       await widget.lettering.addObject(widget.book.id, pid, b.toJson());
     } catch (_) {}
+    // A balloon never lives without its lettering: auto-add the child text
+    // field — borderless by design, centred inside the balloon, attached via
+    // `parent` so it rides along and stays contained.
+    final childW = (w * 0.62).roundToDouble();
+    final childH = (h * 0.5).roundToDouble();
+    final child = TextFieldSpec(
+      id: 'text-${DateTime.now().microsecondsSinceEpoch}',
+      x: p.dx - childW / 2,
+      y: p.dy - childH / 2,
+      w: childW,
+      h: childH,
+      parent: b.id,
+      borderWidth: 0,
+    );
+    try {
+      await widget.lettering.addObject(widget.book.id, pid, child.toJson());
+    } catch (_) {}
     if (!mounted) return;
     setState(() {
       _balloons = [..._balloons, b];
-      _topOrder = [..._topOrder, b.id];
+      _texts = [..._texts, child];
+      _topOrder = [..._topOrder, b.id, child.id];
       _selectedBalloonId = b.id;
       _mode = 'letter';
     });
@@ -2833,6 +2852,53 @@ class PageEditorState extends State<PageEditor> {
       await widget.lettering.updateObject(
           widget.book.id, pid, b.first.toJson());
     } catch (_) {}
+  }
+
+  /// Keep every attached text field fully inside its balloon (clamp the
+  /// field into the balloon minus a 4px margin, shrinking oversized fields)
+  /// — the "always fully contained" contract, enforced at gesture end.
+  void _containChildText(String balloonId) {
+    final b = _balloons.where((b) => b.id == balloonId).firstOrNull;
+    if (b == null) return;
+    var changed = false;
+    final next = [..._texts];
+    for (var j = 0; j < next.length; j++) {
+      final t = next[j];
+      if (t.parent != balloonId) continue;
+      final w = t.w.clamp(8.0, math.max(b.w - 8, 8.0)).toDouble();
+      final h = t.h.clamp(8.0, math.max(b.h - 8, 8.0)).toDouble();
+      final minX = b.x + 4;
+      final minY = b.y + 4;
+      final x = t.x.clamp(minX, math.max(b.x + b.w - 4 - w, minX));
+      final y = t.y.clamp(minY, math.max(b.y + b.h - 4 - h, minY));
+      if (x != t.x || y != t.y || w != t.w || h != t.h) {
+        changed = true;
+        next[j] = t.copyWith(x: x, y: y, w: w, h: h);
+      }
+    }
+    if (changed) setState(() => _texts = next);
+  }
+
+  /// Canvas hover for top objects: the blue border highlight follows the
+  /// mouse in the lettering/text/select modes. A borderless child text field
+  /// still highlights — the hover ring is independent of its own border.
+  void _updateTopHover(Offset pagePt) {
+    String? hit;
+    if (_mode == 'letter' || _mode == 'text' || _mode == 'select') {
+      for (final id in _topOrder.reversed) {
+        final b = _balloons.where((x) => x.id == id).firstOrNull;
+        if (b != null && balloonBodyHit(pagePt, b)) {
+          hit = id;
+          break;
+        }
+        final t = _texts.where((x) => x.id == id).firstOrNull;
+        if (t != null && textFieldBodyHit(pagePt, t)) {
+          hit = id;
+          break;
+        }
+      }
+    }
+    if (hit != _hoveredTopId) setState(() => _hoveredTopId = hit);
   }
 
   /// Topmost balloon under [pagePt] (tail handle first, then body). Returns
@@ -3437,20 +3503,32 @@ class PageEditorState extends State<PageEditor> {
   Future<void> _deleteTopObject(String kind, String id) async {
     final pid = _pageId;
     if (pid == null) return;
+    // Deleting a balloon deletes its child lettering too (one undo step
+    // restores both — the delete-op snapshot covers every object).
+    final childIds = kind == 'balloon'
+        ? _texts.where((t) => t.parent == id).map((t) => t.id).toList()
+        : <String>[];
     await _pushDeleteUndo(pid);
     try {
       await widget.lettering.deleteObject(widget.book.id, pid, id);
+      for (final cid in childIds) {
+        try {
+          await widget.lettering.deleteObject(widget.book.id, pid, cid);
+        } catch (_) {}
+      }
     } catch (_) {}
     if (!mounted) return;
     setState(() {
       if (kind == 'balloon') {
         _balloons = _balloons.where((b) => b.id != id).toList();
         if (_selectedBalloonId == id) _selectedBalloonId = null;
+        _texts = _texts.where((t) => t.parent != id).toList();
       } else {
         _texts = _texts.where((t) => t.id != id).toList();
         if (_selectedTextId == id) _selectedTextId = null;
       }
-      _topOrder = _topOrder.where((i) => i != id).toList();
+      _topOrder =
+          _topOrder.where((i) => i != id && !childIds.contains(i)).toList();
     });
   }
 
@@ -4439,6 +4517,12 @@ class PageEditorState extends State<PageEditor> {
                           _lastCursorPage = vp.screenToPage(e.localPosition);
                           if (e.kind == PointerDeviceKind.mouse) {
                             _hoverPos.value = e.localPosition;
+                            if (_dragBalloonId == null &&
+                                _dragBalloonCorner == null &&
+                                !_panDrag) {
+                              _updateTopHover(
+                                  vp.screenToPage(e.localPosition));
+                            }
                           }
                           if (_swallowGestureAfterAutoHide) return;
                           if (_panDrag) {
@@ -4605,6 +4689,7 @@ class PageEditorState extends State<PageEditor> {
                             _dragBalloonId = null;
                             _dragBalloonTail = false;
                             _dragBalloonCorner = null;
+                            _containChildText(id);
                             _persistBalloon(id);
                             for (final t in _texts
                                 .where((t) => t.parent == id)) {
@@ -4826,7 +4911,7 @@ class PageEditorState extends State<PageEditor> {
                               showHandles:
                                   _mode == 'letter' || _mode == 'text',
                               onTopFilter: true,
-                              hoveredId: _sidebarHoveredTopId,
+                              hoveredId: _sidebarHoveredTopId ?? _hoveredTopId,
                             ),
                           ),
                         ),
