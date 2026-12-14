@@ -205,6 +205,8 @@ void paintTextFieldBody(
   required CanvasViewport vp,
   String? selectedId,
   bool showHandles = false,
+  /// Skip the painted content (an inline editor overlays live text there).
+  bool hideContent = false,
 }) {
   if (t.borderWidth > 0) {
     final bp = Paint()
@@ -213,7 +215,7 @@ void paintTextFieldBody(
       ..strokeWidth = t.borderWidth;
     canvas.drawRect(t.rect, bp);
   }
-  if (t.content.isNotEmpty) {
+  if (t.content.isNotEmpty && !hideContent) {
     final inset = t.gutterEnabled ? t.gutterWidth : 0.0;
     final tp = TextPainter(
       text: TextSpan(

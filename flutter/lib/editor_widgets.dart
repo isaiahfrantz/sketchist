@@ -718,6 +718,7 @@ class PageThumbnailCard extends StatelessWidget {
     required this.onDeleteCell,
     this.balloonIds = const [],
     this.textIds = const [],
+    this.childTextIds = const <String>{},
     this.selectedTopId,
     this.onSelectTop,
     this.onHoverTop,
@@ -751,6 +752,10 @@ class PageThumbnailCard extends StatelessWidget {
   /// their border / on-top / gutter can be tuned from the sidebar.
   final List<String> balloonIds;
   final List<String> textIds;
+
+  /// Ids of the text fields attached to a balloon (`parent` set): their rows
+  /// indent so the sidebar shows they belong to a balloon.
+  final Set<String> childTextIds;
   final String? selectedTopId;
   final void Function(String kind, String id)? onSelectTop;
   final void Function(String? id)? onHoverTop;
@@ -904,6 +909,7 @@ class PageThumbnailCard extends StatelessWidget {
                         rowKey: ValueKey('top-row-$tid'),
                         icon: Icons.title,
                         label: 'Text',
+                        indented: childTextIds.contains(tid),
                         selected: selected && selectedTopId == tid,
                         onTap: onSelectTop == null
                             ? null
@@ -938,6 +944,7 @@ class _TopSidebarRow extends StatelessWidget {
     this.onHover,
     this.onStyle,
     this.onDelete,
+    this.indented = false,
   });
 
   final Key rowKey;
@@ -948,6 +955,10 @@ class _TopSidebarRow extends StatelessWidget {
   final void Function(String? id)? onHover;
   final VoidCallback? onStyle;
   final VoidCallback? onDelete;
+
+  /// True for balloon-child text fields: the row indents to show the object
+  /// belongs to a balloon rather than living free on the page.
+  final bool indented;
 
   @override
   Widget build(BuildContext context) {
@@ -962,7 +973,12 @@ class _TopSidebarRow extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(4),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+          padding: EdgeInsets.only(
+            left: indented ? 20 : 4,
+            right: 4,
+            top: 2,
+            bottom: 2,
+          ),
           decoration: BoxDecoration(
             color: selected
                 ? cs.primaryContainer.withValues(alpha: 0.35)

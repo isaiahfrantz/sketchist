@@ -799,8 +799,22 @@ class PageEditorState extends State<PageEditor> {
   Offset _textResizeFixed = Offset.zero;
   Offset _textDragGrab = Offset.zero;
   Offset _textDownLocal = Offset.zero;
-  bool _textSelectedAtDown = false;
   bool _textMovedFlag = false;
+
+  /// Inline text editing: with the select or text tool active, tapping a text
+  /// field edits its content directly on the canvas (no popup). Escape
+  /// cancels; clicking anywhere else commits.
+  String? _inlineEditTextId;
+  String? _inlineEditOriginal;
+  final TextEditingController _inlineEditController = TextEditingController();
+  late final FocusNode _inlineEditFocus = FocusNode(
+    debugLabel: 'inline-text-edit',
+  )
+    ..addListener(() {
+      if (!_inlineEditFocus.hasFocus && _inlineEditTextId != null) {
+        _endInlineTextEditing();
+      }
+    });
   double _textLastBorder = 2.0;
   String? _selectedBalloonId;
   BalloonType? _pendingBalloon;
@@ -1817,6 +1831,15 @@ class PageEditorState extends State<PageEditor> {
 
   void _onKey(KeyEvent event) {
     if (event is! KeyDownEvent) return;
+    // While a text field is being edited inline, the keyboard belongs to the
+    // field: only Escape (cancel the edit) is handled here, every app
+    // shortcut stays muted so typing never triggers canvas actions.
+    if (_inlineEditTextId != null) {
+      if (event.logicalKey == LogicalKeyboardKey.escape) {
+        _cancelInlineTextEdit();
+      }
+      return;
+    }
     final hw = HardwareKeyboard.instance;
     final ctrl = hw.isControlPressed || hw.isMetaPressed;
     final shift = hw.isShiftPressed;
@@ -3186,38 +3209,96 @@ class PageEditorState extends State<PageEditor> {
         t.copyWith(x: center.dx - t.w / 2, y: center.dy - t.h / 2);
   }
 
-  /// Inline content editor for a text field (tap an already-selected field).
+  /// Inline content editor for a text field: the field is edited directly on
+  /// the canvas (no popup) — a live text field overlays its rect, transformed
+  /// through the viewport. Escape cancels, clicking elsewhere commits.
   Future<void> _editTextContent(String id) async {
     final i = _texts.indexWhere((t) => t.id == id);
     if (i < 0) return;
-    final controller = TextEditingController(text: _texts[i].content);
-    final result = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Edit text'),
-        content: TextField(
-          key: const Key('text-content-field'),
-          controller: controller,
-          autofocus: true,
-          maxLines: 4,
-          decoration: const InputDecoration(hintText: 'Type…'),
+    _inlineEditOriginal = _texts[i].content;
+    _inlineEditController.text = _texts[i].content;
+    setState(() => _inlineEditTextId = id);
+  }
+
+  /// Commits the inline edit and closes the overlay.
+  void _endInlineTextEditing() {
+    final id = _inlineEditTextId;
+    if (id == null) return;
+    _inlineEditTextId = null;
+    final i = _texts.indexWhere((t) => t.id == id);
+    if (i < 0) return;
+    final content = _inlineEditController.text;
+    if (_texts[i].content != content) {
+      setState(() => _texts[i] = _texts[i].copyWith(content: content));
+    }
+    _persistText(id);
+  }
+
+  /// Escape while inline-editing: revert to the pre-edit content silently.
+  void _cancelInlineTextEdit() {
+    final id = _inlineEditTextId;
+    if (id == null) return;
+    _inlineEditTextId = null;
+    final original = _inlineEditOriginal;
+    final i = _texts.indexWhere((t) => t.id == id);
+    if (i >= 0 && original != null && _texts[i].content != original) {
+      setState(() => _texts[i] = _texts[i].copyWith(content: original));
+    }
+  }
+
+  /// The live inline-edit overlay (null when no field is being edited): a
+  /// real text field pinned over the editing field's screen rect, styled
+  /// like the painted content. Page rotation is not mirrored onto the
+  /// overlay (rotation stays 0 in normal editing); zoom/pan are.
+  Widget? _inlineEditOverlay() {
+    final id = _inlineEditTextId;
+    if (id == null) return null;
+    final i = _texts.indexWhere((t) => t.id == id);
+    if (i < 0) return null;
+    final t = _texts[i];
+    final tl = vp.pageToScreen(Offset(t.x, t.y));
+    final br = vp.pageToScreen(Offset(t.x + t.w, t.y + t.h));
+    final s = vp.scale <= 0 ? 1.0 : vp.scale;
+    return Positioned(
+      left: tl.dx,
+      top: tl.dy,
+      width: (br.dx - tl.dx).abs(),
+      height: (br.dy - tl.dy).abs(),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border.all(
+            color: Theme.of(context).colorScheme.primary,
+            width: 1.5,
+          ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
+        child: TextField(
+          key: const Key('inline-text-editor'),
+          controller: _inlineEditController,
+          focusNode: _inlineEditFocus,
+          autofocus: true,
+          expands: true,
+          minLines: null,
+          maxLines: null,
+          textAlign: t.flutterAlign,
+          textAlignVertical: TextAlignVertical.center,
+          style: TextStyle(
+            fontFamily: t.fontFamily,
+            fontSize: t.fontSize * s,
+            color: balloonHexColor(t.colorHex, const Color(0xFF101014)),
+            fontWeight: t.bold ? FontWeight.bold : FontWeight.normal,
+            height: 1.15,
           ),
-          FilledButton(
-            key: const Key('text-content-apply'),
-            onPressed: () => Navigator.pop(context, controller.text),
-            child: const Text('Apply'),
+          decoration: const InputDecoration(
+            border: InputBorder.none,
+            enabledBorder: InputBorder.none,
+            focusedBorder: InputBorder.none,
+            contentPadding: EdgeInsets.zero,
+            isDense: true,
           ),
-        ],
+          onSubmitted: (_) => _endInlineTextEditing(),
+        ),
       ),
     );
-    if (result == null || !mounted) return;
-    setState(() => _texts[i] = _texts[i].copyWith(content: result));
-    await _persistText(id);
   }
 
   Future<void> _setTextAlign(TextFieldSpec t, TextFieldAlign a) async {
@@ -3657,7 +3738,6 @@ class PageEditorState extends State<PageEditor> {
     }
     final TextFieldSpec? ft = hitT;
     if (ft != null) {
-      final wasSelected = _selectedTextId == ft.id;
       _bringTextToFront(ft.id);
       setState(() {
         _selectedTextId = ft.id;
@@ -3665,7 +3745,6 @@ class PageEditorState extends State<PageEditor> {
         _dragTextCorner = null;
         _textDragGrab = p - ft.center;
         _textDownLocal = e.localPosition;
-        _textSelectedAtDown = wasSelected;
         _textMovedFlag = false;
       });
       return true;
@@ -4272,6 +4351,20 @@ class PageEditorState extends State<PageEditor> {
                       ),
                       Listener(
                         onPointerDown: (e) {
+                          // The first click while inline-editing only commits
+                          // the edit; it does not also act on the canvas.
+                          if (_inlineEditTextId != null) {
+                            final pp = vp.screenToPage(e.localPosition);
+                            final ed = _texts
+                                .where((t) => t.id == _inlineEditTextId)
+                                .firstOrNull;
+                            // Clicks inside the editing field keep the edit
+                            // open (caret placement); anywhere else commits.
+                            if (ed == null || !ed.rect.contains(pp)) {
+                              _endInlineTextEditing();
+                              return;
+                            }
+                          }
                           _kind = e.kind;
                           _lastCursorPage = vp.screenToPage(e.localPosition);
                           // Autohide toolbar dismissal: initial touch on the
@@ -4487,7 +4580,6 @@ class PageEditorState extends State<PageEditor> {
                             }
                             final TextFieldSpec? found = hitT;
                             if (found != null) {
-                              final wasSelected = _selectedTextId == found.id;
                               _bringTextToFront(found.id);
                               setState(() {
                                 _selectedTextId = found.id;
@@ -4495,7 +4587,6 @@ class PageEditorState extends State<PageEditor> {
                                 _dragTextCorner = null;
                                 _textDragGrab = p - found.center;
                                 _textDownLocal = e.localPosition;
-                                _textSelectedAtDown = wasSelected;
                                 _textMovedFlag = false;
                               });
                               return;
@@ -4761,8 +4852,14 @@ class PageEditorState extends State<PageEditor> {
                             final id = _dragTextId!;
                             _dragTextId = null;
                             _dragTextCorner = null;
-                            if (!_textMovedFlag && _textSelectedAtDown) {
-                              // Tap (no drag) on the selected field edits it.
+                            if (!_textMovedFlag && _inlineEditTextId != id) {
+                              // Tap (no drag) on the field edits its content
+                              // in place — with the select or text tool
+                              // active, whether or not it was already
+                              // selected (the tap selects as usual first).
+                              // Taps inside the field already being edited
+                              // must not restart it (that would drop typed
+                              // text back to the persisted content).
                               _editTextContent(id);
                             }
                             _persistText(id);
@@ -4945,6 +5042,7 @@ class PageEditorState extends State<PageEditor> {
                               topOrder: _topOrder,
                               vp: vp,
                               onTopFilter: false,
+                              editingTextId: _inlineEditTextId,
                             ),
                           ),
                         ),
@@ -4996,9 +5094,13 @@ class PageEditorState extends State<PageEditor> {
                                   _mode == 'letter' || _mode == 'text',
                               onTopFilter: true,
                               hoveredId: _sidebarHoveredTopId ?? _hoveredTopId,
+                              editingTextId: _inlineEditTextId,
                             ),
                           ),
                         ),
+                      // Inline text editing overlay (above every painter).
+                      if (_inlineEditOverlay() case final Widget overlay)
+                        overlay,
                       if (_floatingPaste != null)
                         IgnorePointer(
                           child: CustomPaint(
@@ -5842,6 +5944,10 @@ class PageEditorState extends State<PageEditor> {
                   textIds: isCurrent
                       ? [for (final t in _texts) t.id]
                       : const [],
+                  childTextIds: {
+                    for (final t in _texts)
+                      if (t.parent != null) t.id
+                  },
                   selectedTopId: _selectedBalloonId ?? _selectedTextId,
                   onSelectTop: (kind, id) async {
                     if (!isCurrent) {

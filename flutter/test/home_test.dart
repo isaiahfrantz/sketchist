@@ -4436,14 +4436,43 @@ void main() {
     await tester.pumpAndSettle();
     expect(lettering.updated, isNotEmpty, reason: 'dragging moves the field');
 
-    // Tap (no drag) on the selected field opens the content editor.
+    // Tap (no drag) on the field edits its content in place — no popup.
     gesture = await tester.startGesture(
       at + const Offset(60, 40),
       kind: PointerDeviceKind.mouse,
     );
     await gesture.up();
     await tester.pumpAndSettle();
-    expect(find.text('Edit text'), findsOneWidget);
+    expect(find.text('Edit text'), findsNothing,
+        reason: 'the dialog popup is gone');
+    final inline = find.byKey(const Key('inline-text-editor'));
+    expect(inline, findsOneWidget);
+    await tester.enterText(inline, 'Hello inline');
+    await tester.pumpAndSettle();
+
+    // A click inside the editing field keeps it open (caret placement).
+    gesture = await tester.startGesture(
+      at + const Offset(60, 40),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump();
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('inline-text-editor')), findsOneWidget);
+
+    // Clicking outside commits the edit and persists it.
+    gesture = await tester.startGesture(
+      at + const Offset(-150, -150),
+      kind: PointerDeviceKind.mouse,
+    );
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('inline-text-editor')), findsNothing);
+    expect(lettering.added, hasLength(1),
+        reason: 'the committing click did not place a new field');
+    expect(
+        lettering.updated.any((u) => u.contains('Hello inline')), isTrue,
+        reason: 'the inline edit persists on commit');
   });
 
   testWidgets('text bar border controls and font samples', (tester) async {
