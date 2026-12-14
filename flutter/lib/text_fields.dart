@@ -285,3 +285,50 @@ TextFieldSpec textFieldResize(
   final h = math.max((fixed.dy - ny).abs(), 8.0);
   return t.copyWith(x: left, y: top, w: w, h: h);
 }
+
+/// Keeps [t] **fully inside** the ellipse centred at [center] with semi-axes
+/// [rx]/[ry]: oversized fields shrink, and the field is pulled toward the
+/// centre along its own offset direction until its farthest corner satisfies
+/// the ellipse equation `((|dx|+w/2)/rx)^2 + ((|dy|+h/2)/ry)^2 <= 1` (the
+/// pull-back factor solves the corresponding quadratic, clipped to [0,1]).
+/// This is the "always fully embedded" contract for balloon child text
+/// fields — the bounding-box clamp let corner-fitted fields poke out of the
+/// visible ellipse. Pure; unit-tested.
+TextFieldSpec containTextFieldInEllipse(
+  TextFieldSpec t,
+  Offset center,
+  double rx,
+  double ry,
+) {
+  if (rx <= 0 || ry <= 0) return t;
+  var w = math.max(t.w, 8.0);
+  var h = math.max(t.h, 8.0);
+  // A field only fits somewhere if it fits centred; shrink proportionally.
+  final s = math.sqrt(
+      (w / 2 / rx) * (w / 2 / rx) + (h / 2 / ry) * (h / 2 / ry));
+  if (s > 1) {
+    w /= s;
+    h /= s;
+  }
+  final dx = t.center.dx - center.dx;
+  final dy = t.center.dy - center.dy;
+  final a = dx.abs();
+  final b = dy.abs();
+  final c1 = w / 2;
+  final c2 = h / 2;
+  final A = (a / rx) * (a / rx) + (b / ry) * (b / ry);
+  var k = 1.0;
+  if (A > 0) {
+    // Solve A k^2 + B k + C = 0 for the root in (0, 1] (C <= 0 after the
+    // shrink, so exactly one root is non-negative); scale the offset by it.
+    final B = 2 * ((a * c1) / (rx * rx) + (b * c2) / (ry * ry));
+    final C = (c1 * c1) / (rx * rx) + (c2 * c2) / (ry * ry) - 1;
+    final disc = math.max(0.0, B * B - 4 * A * C);
+    final root = (-B + math.sqrt(disc)) / (2 * A);
+    k = root.isNaN || root < 0 ? 0.0 : math.min(root, 1.0);
+  }
+  final nx = center.dx + dx * k - c1;
+  final ny = center.dy + dy * k - c2;
+  if (nx == t.x && ny == t.y && w == t.w && h == t.h) return t;
+  return t.copyWith(x: nx, y: ny, w: w, h: h);
+}

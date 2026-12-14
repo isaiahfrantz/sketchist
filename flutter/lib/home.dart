@@ -811,6 +811,13 @@ class PageEditorState extends State<PageEditor> {
   Offset _balloonDragGrab = Offset.zero;
   String? _sidebarHoveredCellId;
   String? _hoveredTopId;
+
+  /// Auto tool switching (hover over an object on the canvas switches to its
+  /// tool; past its handles or off everything returns to select) is armed by
+  /// selecting a cell, balloon or text field in the sidebar, and disarmed by
+  /// selecting a drawing tool — a fresh drawing tool means "make marks",
+  /// and the tool must not change while crossing other objects.
+  bool _autoToolArmed = false;
   String? _sidebarHoveredTopId;
   bool _vertexEdit = false;
   int? _dragVertex;
@@ -2854,8 +2861,8 @@ class PageEditorState extends State<PageEditor> {
     } catch (_) {}
   }
 
-  /// Keep every attached text field fully inside its balloon (clamp the
-  /// field into the balloon minus a 4px margin, shrinking oversized fields)
+  /// Keep every attached text field fully inside its balloon's ellipse
+  /// (shrinking oversized fields and pulling them back toward the centre)
   /// — the "always fully contained" contract, enforced at gesture end.
   void _containChildText(String balloonId) {
     final b = _balloons.where((b) => b.id == balloonId).firstOrNull;
@@ -2865,15 +2872,14 @@ class PageEditorState extends State<PageEditor> {
     for (var j = 0; j < next.length; j++) {
       final t = next[j];
       if (t.parent != balloonId) continue;
-      final w = t.w.clamp(8.0, math.max(b.w - 8, 8.0)).toDouble();
-      final h = t.h.clamp(8.0, math.max(b.h - 8, 8.0)).toDouble();
-      final minX = b.x + 4;
-      final minY = b.y + 4;
-      final x = t.x.clamp(minX, math.max(b.x + b.w - 4 - w, minX)).toDouble();
-      final y = t.y.clamp(minY, math.max(b.y + b.h - 4 - h, minY)).toDouble();
-      if (x != t.x || y != t.y || w != t.w || h != t.h) {
+      final contained = containTextFieldInEllipse(
+          t, b.center, math.max(b.w / 2 - 4, 0), math.max(b.h / 2 - 4, 0));
+      if (contained.x != t.x ||
+          contained.y != t.y ||
+          contained.w != t.w ||
+          contained.h != t.h) {
         changed = true;
-        next[j] = t.copyWith(x: x, y: y, w: w, h: h);
+        next[j] = contained;
       }
     }
     if (changed) setState(() => _texts = next);
@@ -2899,6 +2905,38 @@ class PageEditorState extends State<PageEditor> {
       }
     }
     if (hit != _hoveredTopId) setState(() => _hoveredTopId = hit);
+
+    // Auto tool switching, armed from the sidebar: hovering an object (its
+    // hover region extends across its handles — "still on the object" until
+    // you pass them) switches to that object's tool; moving past everything
+    // returns to select. Transient tools the user is mid-action with
+    // (draw/fill/eyedropper/cellEdit) never auto-switch.
+    if (!_autoToolArmed || _dragTextId != null) return;
+    if (_mode == 'draw' ||
+        _mode == 'fill' ||
+        _mode == 'eyedropper' ||
+        _mode == 'cellEdit') {
+      return;
+    }
+    final pad = 16 / (vp.scale <= 0 ? 1 : vp.scale);
+    String? target;
+    for (final id in _topOrder.reversed) {
+      final b = _balloons.where((x) => x.id == id).firstOrNull;
+      if (b != null && balloonHoverHit(pagePt, b, pad)) {
+        target = 'letter';
+        break;
+      }
+      final t = _texts.where((x) => x.id == id).firstOrNull;
+      if (t != null && t.rect.inflate(pad).contains(pagePt)) {
+        target = 'text';
+        break;
+      }
+    }
+    if (target == null && hitTestCells(pagePt, _parsedCells) != null) {
+      target = 'select';
+    }
+    final String targetMode = target ?? 'select';
+    if (_mode != targetMode) setState(() => _mode = targetMode);
   }
 
   /// Topmost balloon under [pagePt] (tail handle first, then body). Returns
@@ -2908,6 +2946,11 @@ class PageEditorState extends State<PageEditor> {
       if (balloonHandleHit(pagePt, b, 22 / vp.scale)) {
         return (balloon: b, tail: true);
       }
+    }
+    // The tapered tail / thought trail selects the balloon too (dragging it
+    // then moves the whole balloon; the anchor dot still re-aims the tail).
+    for (final b in _balloons.reversed) {
+      if (balloonTailHit(pagePt, b)) return (balloon: b, tail: false);
     }
     for (final b in _balloons.reversed) {
       if (balloonBodyHit(pagePt, b)) return (balloon: b, tail: false);
@@ -3558,6 +3601,23 @@ class PageEditorState extends State<PageEditor> {
           );
           _dragStartCellsJson = List<String>.of(_cellJson);
           _dragLatestShape = null;
+        });
+        return true;
+      }
+    }
+    // The selected balloon's corner resize handles take precedence over its
+    // body (same contract as text fields): without this, a click on a handle
+    // falls through to whatever cell is underneath.
+    final selBalloons =
+        _balloons.where((b) => b.id == _selectedBalloonId).toList();
+    if (selBalloons.isNotEmpty) {
+      final corner = balloonCornerHit(p, selBalloons.first, 14 / vp.scale);
+      if (corner != null) {
+        setState(() {
+          _dragBalloonId = selBalloons.first.id;
+          _dragBalloonCorner = corner;
+          _balloonResizeFixed =
+              balloonCornerHandles(selBalloons.first)[(corner + 2) % 4];
         });
         return true;
       }
@@ -4598,8 +4658,32 @@ class PageEditorState extends State<PageEditor> {
                                 4) {
                               _textMovedFlag = true;
                             }
-                            setState(() =>
-                                _moveTextDrag(vp.screenToPage(e.localPosition)));
+                            setState(() {
+                              _moveTextDrag(vp.screenToPage(e.localPosition));
+                              // A child field stays fully embedded in its
+                              // balloon while dragging, not just on release.
+                              final tid = _dragTextId;
+                              if (tid != null) {
+                                final ti =
+                                    _texts.indexWhere((x) => x.id == tid);
+                                if (ti >= 0) {
+                                  final t = _texts[ti];
+                                  final pid = t.parent;
+                                  if (pid != null) {
+                                    final b = _balloons
+                                        .where((x) => x.id == pid)
+                                        .firstOrNull;
+                                    if (b != null) {
+                                      _texts[ti] = containTextFieldInEllipse(
+                                          t,
+                                          b.center,
+                                          math.max(b.w / 2 - 4, 0),
+                                          math.max(b.h / 2 - 4, 0));
+                                    }
+                                  }
+                                }
+                              }
+                            });
                             return;
                           }
                           if (_dragBalloonId != null &&
@@ -5440,6 +5524,10 @@ class PageEditorState extends State<PageEditor> {
                     onTap: () {
                       _commitFloatingPaste();
                       setState(() {
+                        // A drawing tool disarms auto tool switching: the
+                        // user wants to make marks and the tool must not
+                        // change when crossing other objects.
+                        _autoToolArmed = false;
                         _toolId = t.id;
                         if (t.id != 'core.stamp') {
                           _size = t.baseSize;
@@ -5703,6 +5791,7 @@ class PageEditorState extends State<PageEditor> {
                     }
                   }),
                   onSelectCell: (cid) async {
+                    _autoToolArmed = true;
                     if (!isCurrent) {
                       await _openPage(p.id);
                       if (!mounted) return;
@@ -5767,6 +5856,7 @@ class PageEditorState extends State<PageEditor> {
                     if (kind == 'balloon') {
                       _bringBalloonToFront(id);
                       setState(() {
+                        _autoToolArmed = true;
                         _selectedBalloonId = id;
                         _selectedTextId = null;
                         _selectedCellId = null;
@@ -5775,6 +5865,7 @@ class PageEditorState extends State<PageEditor> {
                     } else {
                       _bringTextToFront(id);
                       setState(() {
+                        _autoToolArmed = true;
                         _selectedTextId = id;
                         _selectedBalloonId = null;
                         _selectedCellId = null;
