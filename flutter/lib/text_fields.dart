@@ -288,6 +288,78 @@ TextFieldSpec textFieldResize(
   return t.copyWith(x: left, y: top, w: w, h: h);
 }
 
+/// Smallest font size fit-to-content shrinks to before a text field counts
+/// as "full" (mirrors the font-size stepper's lower clamp).
+const double kTextFieldMinFontSize = 8.0;
+
+/// True when [t]'s content laid out at [fontSize] fits its box: measured with
+/// the same width constraint [paintTextFieldBody] paints under (border/padding
+/// + gutter insets), the wrapped height must also stay inside vertically.
+bool textFieldContentFitsAt(TextFieldSpec t, double fontSize) {
+  if (t.content.isEmpty) return true;
+  final inset = t.gutterEnabled ? t.gutterWidth : 0.0;
+  final tp = TextPainter(
+    text: TextSpan(
+      text: t.content,
+      style: TextStyle(
+        fontFamily: t.fontFamily,
+        fontSize: fontSize,
+        fontWeight: t.bold ? FontWeight.bold : FontWeight.normal,
+        height: 1.15,
+      ),
+    ),
+    textDirection: TextDirection.ltr,
+    textAlign: t.flutterAlign,
+  )..layout(maxWidth: math.max(8.0, t.w - 8 - inset * 2));
+  return tp.height <= math.max(0.0, t.h - inset * 2);
+}
+
+/// Result of shrinking a text field's font to fit its content: [field] carries
+/// the (possibly unchanged) spec, [full] is true when the content still does
+/// not fit even at [kTextFieldMinFontSize].
+class TextFieldFitResult {
+  const TextFieldFitResult({required this.field, required this.full});
+
+  /// The field with `fontSize` shrunk to the largest size that fits.
+  final TextFieldSpec field;
+
+  /// True when even [kTextFieldMinFontSize] overflows — the caller should tell
+  /// the user the field is full ("remove some text or resize the field").
+  final bool full;
+}
+
+/// Fit-to-content for a text field whose **box stays fixed**: shrink-only —
+/// returns [t] with `fontSize` reduced (never grown) to the largest integer
+/// size in `[kTextFieldMinFontSize, t.fontSize]` that fits, or `t` unchanged
+/// when it already fits. When nothing down to the minimum size fits, the font
+/// is pinned at [kTextFieldMinFontSize] and [TextFieldFitResult.full] is true.
+/// Pure; unit-tested.
+TextFieldFitResult fitTextFieldToContent(TextFieldSpec t) {
+  final minSize = kTextFieldMinFontSize.round();
+  if (t.content.isEmpty || textFieldContentFitsAt(t, t.fontSize)) {
+    return TextFieldFitResult(field: t, full: false);
+  }
+  if (textFieldContentFitsAt(t, minSize.toDouble())) {
+    // Binary search the largest fitting size; the fit predicate is monotone
+    // in font size, so the largest fitting size is unique.
+    var lo = minSize;
+    var hi = math.max(minSize, t.fontSize.floor());
+    while (lo < hi) {
+      final mid = (lo + hi + 1) ~/ 2;
+      if (textFieldContentFitsAt(t, mid.toDouble())) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return TextFieldFitResult(
+        field: t.copyWith(fontSize: lo.toDouble()), full: false);
+  }
+  // Full: pin at the minimum and let the caller prompt the user.
+  return TextFieldFitResult(
+      field: t.copyWith(fontSize: minSize.toDouble()), full: true);
+}
+
 /// Keeps [t] **fully inside** the ellipse centred at [center] with semi-axes
 /// [rx]/[ry]: oversized fields shrink, and the field is pulled toward the
 /// centre along its own offset direction until its farthest corner satisfies

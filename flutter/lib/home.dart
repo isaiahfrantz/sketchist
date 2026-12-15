@@ -806,6 +806,14 @@ class PageEditorState extends State<PageEditor> {
   /// cancels; clicking anywhere else commits.
   String? _inlineEditTextId;
   String? _inlineEditOriginal;
+
+  /// One-shot guard so the "text field is full" popup shows at most once per
+  /// inline-edit session while live fit-to-content keeps shrinking.
+  bool _inlineEditFullNotified = false;
+
+  /// The live fit listener attaches once and stays for the State's lifetime
+  /// (guarded by `_inlineEditTextId`), so this only prevents double-adding.
+  bool _inlineEditTypeListenerOn = false;
   final TextEditingController _inlineEditController = TextEditingController();
   late final FocusNode _inlineEditFocus = FocusNode(
     debugLabel: 'inline-text-edit',
@@ -2891,6 +2899,7 @@ class PageEditorState extends State<PageEditor> {
     final b = _balloons.where((b) => b.id == balloonId).firstOrNull;
     if (b == null) return;
     var changed = false;
+    var anyFull = false;
     final next = [..._texts];
     for (var j = 0; j < next.length; j++) {
       final t = next[j];
@@ -2902,10 +2911,15 @@ class PageEditorState extends State<PageEditor> {
           contained.w != t.w ||
           contained.h != t.h) {
         changed = true;
-        next[j] = contained;
+        // A smaller embedded box shrinks its lettering's font to fit
+        // (shrink-only — resizing back up never grows the font).
+        final fit = fitTextFieldToContent(contained);
+        next[j] = fit.field;
+        anyFull |= fit.full;
       }
     }
     if (changed) setState(() => _texts = next);
+    if (anyFull) _showTextFieldFullPopup();
   }
 
   /// Canvas hover for top objects: the blue border highlight follows the
@@ -3217,7 +3231,53 @@ class PageEditorState extends State<PageEditor> {
     if (i < 0) return;
     _inlineEditOriginal = _texts[i].content;
     _inlineEditController.text = _texts[i].content;
+    if (!_inlineEditTypeListenerOn) {
+      _inlineEditController.addListener(_onInlineTypeChanged);
+      _inlineEditTypeListenerOn = true;
+    }
+    _inlineEditFullNotified = false;
     setState(() => _inlineEditTextId = id);
+  }
+
+  /// Live fit-to-content while inline editing: overflowing text shrinks the
+  /// field's font on the spot (shrink-only, down to [kTextFieldMinFontSize]);
+  /// once even the minimum size overflows, a one-shot popup asks the user to
+  /// remove text or enlarge the box.
+  void _onInlineTypeChanged() {
+    final id = _inlineEditTextId;
+    if (id == null) return;
+    final i = _texts.indexWhere((t) => t.id == id);
+    if (i < 0) return;
+    final res = fitTextFieldToContent(
+        _texts[i].copyWith(content: _inlineEditController.text));
+    if (res.field.fontSize != _texts[i].fontSize) {
+      setState(() => _texts[i] = res.field);
+    }
+    if (res.full && !_inlineEditFullNotified) {
+      _inlineEditFullNotified = true;
+      _showTextFieldFullPopup();
+    }
+  }
+
+  /// The "field is full" prompt shown when live fit-to-content bottoms out
+  /// at the minimum font size and the content still overflows.
+  void _showTextFieldFullPopup() {
+    if (!mounted) return;
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        key: const Key('text-field-full-dialog'),
+        title: const Text('Text field full'),
+        content: const Text(
+            'The text field is full, remove some text or resize the field to be larger'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
   }
 
   /// Commits the inline edit and closes the overlay.
@@ -4852,7 +4912,9 @@ class PageEditorState extends State<PageEditor> {
                             final id = _dragTextId!;
                             _dragTextId = null;
                             _dragTextCorner = null;
-                            if (!_textMovedFlag && _inlineEditTextId != id) {
+                            final tappedToEdit =
+                                !_textMovedFlag && _inlineEditTextId != id;
+                            if (tappedToEdit) {
                               // Tap (no drag) on the field edits its content
                               // in place — with the select or text tool
                               // active, whether or not it was already
@@ -4861,6 +4923,24 @@ class PageEditorState extends State<PageEditor> {
                               // must not restart it (that would drop typed
                               // text back to the persisted content).
                               _editTextContent(id);
+                            } else {
+                              // Geometry changed under fixed content: refit
+                              // shrink-only (resizing a field never grows
+                              // its font back — the user raises it via the
+                              // size stepper); a field still overflowing at
+                              // the minimum size asks for less text / a
+                              // bigger box.
+                              final ti =
+                                  _texts.indexWhere((t) => t.id == id);
+                              if (ti >= 0) {
+                                final res =
+                                    fitTextFieldToContent(_texts[ti]);
+                                if (res.field.fontSize !=
+                                    _texts[ti].fontSize) {
+                                  setState(() => _texts[ti] = res.field);
+                                }
+                                if (res.full) _showTextFieldFullPopup();
+                              }
                             }
                             _persistText(id);
                             return;

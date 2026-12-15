@@ -84,4 +84,54 @@ void main() {
       expect(back.gutterWidth, 6);
     });
   });
+
+  group('fitTextFieldToContent', () {
+    setUpAll(TestWidgetsFlutterBinding.ensureInitialized);
+
+    test('empty content never shrinks', () {
+      final t = const TextFieldSpec(id: 'f', x: 0, y: 0, w: 40, h: 20)
+          .copyWith(content: '', fontSize: 32);
+      final res = fitTextFieldToContent(t);
+      expect(res.full, isFalse);
+      expect(res.field.fontSize, 32);
+    });
+
+    test('content that fits is left untouched', () {
+      final t = const TextFieldSpec(id: 'f', x: 0, y: 0, w: 400, h: 200)
+          .copyWith(content: 'Hi', fontSize: 32);
+      final res = fitTextFieldToContent(t);
+      expect(res.full, isFalse);
+      expect(res.field.fontSize, 32, reason: 'shrink-only: never grown');
+    });
+
+    test('overflowing content shrinks the font, box unchanged', () {
+      final t = const TextFieldSpec(id: 'f', x: 0, y: 0, w: 300, h: 40)
+          .copyWith(
+              content: List.filled(10, 'word ').join(), fontSize: 48);
+      final res = fitTextFieldToContent(t);
+      expect(res.full, isFalse, reason: 'a fitting size exists at this box');
+      expect(res.field.fontSize, lessThan(48));
+      expect(res.field.w, 300, reason: 'the field keeps its size');
+      expect(res.field.h, 40);
+    });
+
+    test('a hopeless box pins the minimum font and reports full', () {
+      final t = const TextFieldSpec(id: 'f', x: 0, y: 0, w: 12, h: 12)
+          .copyWith(
+              content: List.filled(40, 'word ').join(), fontSize: 48);
+      final res = fitTextFieldToContent(t);
+      expect(res.full, isTrue);
+      expect(res.field.fontSize, kTextFieldMinFontSize);
+    });
+
+    test('fitting is monotone: the refit result fits by construction', () {
+      final t = const TextFieldSpec(id: 'f', x: 0, y: 0, w: 300, h: 40)
+          .copyWith(
+              content: List.filled(8, 'some words here ').join(), fontSize: 48);
+      final res = fitTextFieldToContent(t);
+      if (!res.full) {
+        expect(textFieldContentFitsAt(res.field, res.field.fontSize), isTrue);
+      }
+    });
+  });
 }
