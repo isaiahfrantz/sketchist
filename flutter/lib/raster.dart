@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show ChangeNotifier, Listenable;
+import 'package:flutter/foundation.dart'
+    show ChangeNotifier, Listenable, debugPrint;
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
 
 import 'bridge/selection.dart';
@@ -72,6 +73,20 @@ abstract class RasterBackend {
   Future<HistoryDto> history(int surface);
 }
 
+/// FFI latency trace (freeze diagnostics): FRB non-async calls execute
+/// synchronously on the UI isolate, so a slow native op IS a UI freeze —
+/// log any call that blocks >= 100ms so GNOME's ANR source is visible in
+/// the app's stdout. Pure pass-through otherwise.
+Future<T> traceFfi<T>(String name, Future<T> Function() body) async {
+  final sw = Stopwatch()..start();
+  try {
+    return await body();
+  } finally {
+    final ms = sw.elapsedMilliseconds;
+    if (ms >= 100) debugPrint('[ffi-slow] $name blocked ${ms}ms');
+  }
+}
+
 class FfiRasterBackend implements RasterBackend {
   const FfiRasterBackend();
 
@@ -108,18 +123,19 @@ class FfiRasterBackend implements RasterBackend {
 
   @override
   Future<List<DirtyTile>> push(int session, List<SampleDto> samples) =>
-      strokePush(session: session, samples: samples);
+      traceFfi('strokePush', () => strokePush(session: session, samples: samples));
 
   @override
-  Future<bool> endStroke(int session) => strokeClose(session: session);
+  Future<bool> endStroke(int session) =>
+      traceFfi('strokeClose', () => strokeClose(session: session));
 
   @override
   Future<List<DirtyTile>> floodFill(FloodFillDto opts) =>
       surfaceFloodFill(opts: opts);
 
   @override
-  Future<List<DirtyTile>> surfaceTiles(int surface) =>
-      surface_ffi.surfaceTiles(surface: surface);
+  Future<List<DirtyTile>> surfaceTiles(int surface) => traceFfi(
+      'surfaceTiles', () => surface_ffi.surfaceTiles(surface: surface));
 
   @override
   Future<List<DirtyTile>> undo(int surface) => surfaceUndo(surface: surface);

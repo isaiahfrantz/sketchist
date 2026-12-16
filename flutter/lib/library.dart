@@ -1,5 +1,6 @@
 import 'bridge/cells.dart';
 import 'bridge/library.dart';
+import 'raster.dart';
 
 /// Launch-flow storage surface behind an injectable interface (same pattern as
 /// `RasterBackend` / `SelectionBackend`) so widget tests never touch the real
@@ -297,5 +298,6 @@ class FfiLibraryBackend implements LibraryBackend {
 
   @override
   Future<bool> pageSave(int surface, String bookId, String pageId) =>
-      docPageSave(surface: surface, bookId: bookId, pageId: pageId);
+      traceFfi('docPageSave',
+          () => docPageSave(surface: surface, bookId: bookId, pageId: pageId));
 }
