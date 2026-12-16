@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
 
 import 'bridge/frb_generated.dart';
+import 'font_prewarm.dart';
 import 'home.dart';
 import 'lab.dart';
 import 'native_lib.dart';
@@ -23,6 +24,9 @@ Future<void> main() async {
   await RustLib.init(externalLibrary: resolveBundledRustLibrary());
   _traceLongFrames();
   runApp(const SketchistApp(home: HomeGate()));
+  // Idle-frame font prewarm: enumerate + shape every family once up front so
+  // the first text-entry transition never pays for it (see font_prewarm.dart).
+  TextFontPrewarm.start();
 }
 
 /// Freeze-hunt diagnostics (debug only): log any frame whose build+raster

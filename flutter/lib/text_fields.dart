@@ -230,7 +230,14 @@ void paintTextFieldBody(
       ),
       textDirection: TextDirection.ltr,
       textAlign: t.flutterAlign,
-    )..layout(maxWidth: math.max(8.0, t.w - 8 - inset * 2));
+  )
+    // Flutter 3.50 quirk: layout(maxWidth:) alone shrinks the paragraph to
+    // the text's intrinsic width, which makes textAlign a no-op (everything
+    // looked left-aligned). Forcing the block to the field's inner width
+    // restores center/right alignment — wrapping still breaks at that width.
+    ..layout(
+        minWidth: math.max(8.0, t.w - 8 - inset * 2),
+        maxWidth: math.max(8.0, t.w - 8 - inset * 2));
     final ty = t.y +
         inset +
         ((t.h - inset * 2 - tp.height) / 2).clamp(

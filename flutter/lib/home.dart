@@ -18,6 +18,7 @@ import 'bridge/library.dart';
 import 'bridge/selection.dart';
 import 'bridge/stroke.dart';
 import 'balloons.dart';
+import 'font_prewarm.dart';
 import 'book_sync_ui.dart';
 import 'cells.dart';
 import 'bridge/lettering.dart';
@@ -2872,7 +2873,9 @@ class PageEditorState extends State<PageEditor> {
     }
     List<LetterFontDto> fonts = const [];
     try {
-      fonts = await widget.lettering.fonts();
+      // The app-start prewarm already enumerated (and cached) the list —
+      // reuse it; only fall back to the backend if that never ran.
+      fonts = TextFontPrewarm.cached ?? await widget.lettering.fonts();
     } catch (_) {}
     if (!mounted) return;
     setState(() {

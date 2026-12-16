@@ -1,5 +1,8 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sketchist/text_fields.dart';
+import 'package:sketchist/viewport.dart';
 
 void main() {
   group('text field model', () {
@@ -132,6 +135,43 @@ void main() {
       if (!res.full) {
         expect(textFieldContentFitsAt(res.field, res.field.fontSize), isTrue);
       }
+    });
+  });
+
+  group('paintTextFieldBody alignment (Flutter 3.50 layout quirk)', () {
+    setUpAll(TestWidgetsFlutterBinding.ensureInitialized);
+
+    Future<double> inkCenterX(TextFieldSpec t, int w, int h) async {
+      final rec = ui.PictureRecorder();
+      paintTextFieldBody(ui.Canvas(rec), t, vp: CanvasViewport());
+      final img = await rec.endRecording().toImage(w, h);
+      final data = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+      final b = data!.buffer.asUint8List();
+      var minX = 1 << 30, maxX = -1;
+      for (var y = 0; y < h; y++) {
+        for (var x = 0; x < w; x++) {
+          if (b[(y * w + x) * 4 + 3] > 128) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+          }
+        }
+      }
+      img.dispose();
+      return (minX + maxX) / 2;
+    }
+
+    test('center and right align within the field, not to its left edge',
+        () async {
+      const spec = TextFieldSpec(
+          id: 't', x: 50, y: 20, w: 300, h: 60, content: 'HI', borderWidth: 0);
+      const w = 400, h = 120;
+      final left = await inkCenterX(spec.copyWith(align: TextFieldAlign.left), w, h);
+      final center = await inkCenterX(spec.copyWith(align: TextFieldAlign.center), w, h);
+      final right = await inkCenterX(spec.copyWith(align: TextFieldAlign.right), w, h);
+      // Field spans x=50..350, inner width 292 starting at x+4.
+      expect(center, closeTo(50 + 4 + 292 / 2, 2));
+      expect(right, greaterThan(center + 100));
+      expect(left, lessThan(center - 100));
     });
   });
 }
