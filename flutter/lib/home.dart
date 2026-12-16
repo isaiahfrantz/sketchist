@@ -950,6 +950,34 @@ class PageEditorState extends State<PageEditor> {
     _loadTools();
     _loadShortcuts();
     _loadStamps();
+    _prewarmTextEditingOnce();
+  }
+
+  /// True for a few frames after the editor boots, while a hidden
+  /// [_TextEditingPrewarmField] absorbs the one-time JIT/IME/font cost of
+  /// Material's text-input stack (see the freeze-hunt notes in HANDOVER).
+  bool _prewarmTextEditing = false;
+
+  /// Compile the text-editing cold path during editor boot so the FIRST real
+  /// inline edit doesn't eat an ~8.5s debug-mode frame (repro: first bubble
+  /// child field, 2026-12-16). Post-frame chained — deterministic under fake
+  /// async, no timers for widget tests to trip over.
+  void _prewarmTextEditingOnce() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      setState(() => _prewarmTextEditing = true);
+      void retire(int remainingFrames) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          if (remainingFrames <= 0) {
+            setState(() => _prewarmTextEditing = false);
+          } else {
+            retire(remainingFrames - 1);
+          }
+        });
+      }
+      retire(3);
+    });
   }
 
   Future<void> _loadStamps() async {
@@ -5437,7 +5465,19 @@ class PageEditorState extends State<PageEditor> {
       focusNode: _keyFocus,
       autofocus: true,
       onKeyEvent: _onKey,
-      child: _toolbarAutoHide
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (_prewarmTextEditing)
+            const Positioned.fill(
+              child: IgnorePointer(
+                child: Opacity(
+                  opacity: 0.0,
+                  child: _TextEditingPrewarmField(),
+                ),
+              ),
+            ),
+          _toolbarAutoHide
           ? Stack(
               fit: StackFit.expand,
               children: [
@@ -5479,6 +5519,8 @@ class PageEditorState extends State<PageEditor> {
                 Expanded(child: _workspaceRow(context)),
               ],
             ),
+        ],
+      ),
     );
   }
 
@@ -9635,4 +9677,29 @@ String colorName(Color c) {
   };
   final v = hex(c);
   return names[v] ?? '#${v.toRadixString(16).padLeft(6, '0')}';
+}
+
+/// The editor-boot prewarm field: a real (invisible, focus-grabbing)
+/// `TextField` styled like the inline editor's, mounted for a few frames so
+/// debug-mode JIT compiles Material's text-input path — and the engine warms
+/// its first non-system-font shaping — before any user interaction. Without
+/// it, the app's FIRST inline edit paid one ~8.5s build-phase frame (Quadro
+/// M2200 box, 2026-12-16 repro); every later field was instant.
+class _TextEditingPrewarmField extends StatelessWidget {
+  const _TextEditingPrewarmField();
+
+  @override
+  Widget build(BuildContext context) {
+    return TextField(
+      autofocus: true,
+      expands: true,
+      minLines: null,
+      maxLines: null,
+      style: const TextStyle(
+        fontFamily: 'Comic Neue',
+        height: 1.15,
+      ),
+      decoration: const InputDecoration(border: InputBorder.none),
+    );
+  }
 }
