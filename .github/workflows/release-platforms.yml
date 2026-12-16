@@ -100,16 +100,46 @@ jobs:
             -name '*sketchist_ffi*.dll' | head -1)
           test -n "$DLL"
           cp "$DLL" "$GITHUB_WORKSPACE/flutter/build/windows/x64/runner/Release/"
-      - name: Register the release asset
+      - name: Package the portable zip + exe installer (Inno Setup)
         if: steps.guard.outputs.on_main == 'true'
         # pwsh, not bash: the runner's bash has no `zip`; Compress-Archive is
-        # built in. (cwd = workspace root.)
+        # built in, and Inno Setup installs cleanly from choco.
+        shell: pwsh
+        run: |
+          Compress-Archive -Path flutter/build/windows/x64/runner/Release -DestinationPath sketchist-windows-x86_64.zip
+          choco install innosetup -y --no-progress
+          $ws = $env:GITHUB_WORKSPACE
+          $rel = (Join-Path $ws 'flutter/build/windows/x64/runner/Release')
+          $icon = (Join-Path $ws 'flutter/windows/runner/resources/app_icon.ico')
+          $iss = @"
+          [Setup]
+          AppName=Sketchist
+          AppVersion=1.0.0
+          DefaultDirName={autopf}\Sketchist
+          Compression=lzma2
+          OutputDir=$ws
+          OutputBaseFilename=sketchist-windows-x86_64-setup
+          ArchitecturesAllowed=x64compatible
+          ArchitecturesInstallIn64BitMode=x64compatible
+          WizardStyle=modern
+          SetupIconFile=$icon
+          [Files]
+          Source: "$rel\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+          [Icons]
+          Name: "{autoprograms}\Sketchist"; Filename: "{app}\sketchist.exe"
+          Name: "{autodesktop}\Sketchist"; Filename: "{app}\sketchist.exe"
+          "@
+          Set-Content -Path installer.iss -Value $iss
+          & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' /Qp installer.iss
+      - name: Register the release assets
+        if: steps.guard.outputs.on_main == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          Compress-Archive -Path flutter/build/windows/x64/runner/Release -DestinationPath sketchist-windows-x86_64.zip
-          gh release upload "${{ github.event.release.tag_name }}" sketchist-windows-x86_64.zip --clobber
+          gh release upload "${{ github.event.release.tag_name }}" `
+            sketchist-windows-x86_64.zip `
+            sketchist-windows-x86_64-setup.exe --clobber
 
   macos-release:
     name: macOS (with FFI dylib)
@@ -146,15 +176,22 @@ jobs:
           mkdir -p "$APP/Contents/Frameworks"
           cp ../rust/target/release/libsketchist_ffi.dylib "$APP/Contents/Frameworks/"
           codesign --force --deep --sign - "$APP" || true
+      - name: Package the DMG (drag-to-Applications layout)
+        if: steps.guard.outputs.on_main == 'true'
+        run: |
+          STAGE="$(mktemp -d)/dmg"
+          mkdir -p "$STAGE"
+          cp -R "$(find flutter/build/macos/Build/Products/Release -maxdepth 1 -name '*.app' | head -1)" "$STAGE/"
+          ln -s /Applications "$STAGE/Applications"
+          hdiutil create -volname Sketchist -srcfolder "$STAGE" -ov -format UDZO \
+            "$GITHUB_WORKSPACE/sketchist-macos-arm64.dmg"
       - name: Register the release asset
         if: steps.guard.outputs.on_main == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cd flutter/build/macos/Build/Products/Release
-          zip -ry "$GITHUB_WORKSPACE/sketchist-macos-arm64.zip" *.app
           gh release upload "${{ github.event.release.tag_name }}" \
-            "$GITHUB_WORKSPACE/sketchist-macos-arm64.zip" --clobber
+            "$GITHUB_WORKSPACE/sketchist-macos-arm64.dmg" --clobber
 
   ios-release:
     name: iOS (simulator, unsigned)
@@ -177,20 +214,29 @@ jobs:
         if: steps.guard.outputs.on_main == 'true'
         with:
           channel: stable
-      - name: Build the unsigned simulator app
+      - name: Build the unsigned device ipa
         if: steps.guard.outputs.on_main == 'true'
         run: |
           cd flutter && flutter pub get
-          # No Apple Developer cert in CI: an unsigned simulator build proves
-          # the iOS toolchain; device installs come via the rented-Mac /
-          # TestFlight pipeline (DESIGN.md §8).
-          flutter build ios --simulator --no-codesign
+          # No Apple Developer cert in CI: an UNSIGNED device ipa — installable
+          # after re-signing with a sideloading tool (AltStore/Sideloadly);
+          # App Store / TestFlight comes with the rented-Mac pipeline
+          # (DESIGN.md §8). If flutter's export step refuses without a team,
+          # package the archive's .app as a Payload ourselves.
+          flutter build ipa --release --no-codesign || true
+          IPA=$(find build/ios/ipa -name '*.ipa' 2>/dev/null | head -1)
+          if [ -z "$IPA" ]; then
+            APP=$(find build/ios/archive -name 'Runner.app' -path '*Release-iphoneos*' | head -1)
+            test -n "$APP"
+            mkdir -p build/ios/Payload && cp -R "$APP" build/ios/Payload/
+            (cd build/ios && zip -qry "$GITHUB_WORKSPACE/sketchist-ios-unsigned.ipa" Payload)
+          else
+            cp "$IPA" "$GITHUB_WORKSPACE/sketchist-ios-unsigned.ipa"
+          fi
       - name: Register the release asset
         if: steps.guard.outputs.on_main == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cd flutter/build/ios/iphonesimulator
-          zip -ry "$GITHUB_WORKSPACE/sketchist-ios-simulator.zip" Runner.app
           gh release upload "${{ github.event.release.tag_name }}" \
-            "$GITHUB_WORKSPACE/sketchist-ios-simulator.zip" --clobber
+            "$GITHUB_WORKSPACE/sketchist-ios-unsigned.ipa" --clobber
