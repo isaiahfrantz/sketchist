@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter/scheduler.dart' show SchedulerBinding;
 
 import 'bridge/frb_generated.dart';
 import 'home.dart';
@@ -19,7 +21,28 @@ Future<void> main() async {
   // `../rust/target/release/` for desktop dev/test runs (`just ffi-lib`).
   WidgetsFlutterBinding.ensureInitialized();
   await RustLib.init(externalLibrary: resolveBundledRustLibrary());
+  _traceLongFrames();
   runApp(const SketchistApp(home: HomeGate()));
+}
+
+/// Freeze-hunt diagnostics (debug only): log any frame whose build+raster
+/// cost exceeds 500ms. The FFI side has its own [ffi-slow] tracer in
+/// raster.dart; this one catches Dart-side or compositing stalls — together
+/// they say whether a GNOME "not responding" dialog comes from inside the
+/// engine or from the app's own isolate.
+void _traceLongFrames() {
+  if (!kDebugMode) return;
+  const budget = Duration(milliseconds: 500);
+  SchedulerBinding.instance.addTimingsCallback((frames) {
+    for (final f in frames) {
+      final total = f.buildDuration + f.rasterDuration;
+      if (total > budget) {
+        debugPrint('[frame-slow] ${total.inMilliseconds}ms frame '
+            '(build ${f.buildDuration.inMilliseconds}ms, raster '
+            '${f.rasterDuration.inMilliseconds}ms)');
+      }
+    }
+  });
 }
 
 class SketchistApp extends StatelessWidget {

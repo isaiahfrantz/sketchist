@@ -6,6 +6,7 @@
 import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
+import '../raster.dart';
 
 // These functions are ignored because they are not marked as `pub`: `align_from`, `align_to`, `balloon_from`, `balloon_to`, `fill_mode_from`, `fill_mode_to`, `rgb_from`, `rgb_to`, `shape_from`, `shape_to`, `style_from`, `style_to`, `tail_style_from`, `tail_style_to`, `text_from`, `text_to`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
@@ -95,8 +96,8 @@ Future<bool> letteringHitTest({
 
 /// The pickable font list: ten bundled comic faces first, then system fonts
 /// (fontconfig; empty inside a container without it).
-Future<List<LetterFontDto>> letteringFonts() =>
-    RustLib.instance.api.crateLetteringLetteringFonts();
+Future<List<LetterFontDto>> letteringFonts() => traceFfi('letteringFonts',
+    () => RustLib.instance.api.crateLetteringLetteringFonts());
 
 /// Serialize a balloon DTO to the persisted JSON shape (kind + fields).
 Future<String> letteringObjectJson({required LetterBalloonDto balloon}) =>
