@@ -102,13 +102,14 @@ jobs:
           cp "$DLL" "$GITHUB_WORKSPACE/flutter/build/windows/x64/runner/Release/"
       - name: Register the release asset
         if: steps.guard.outputs.on_main == 'true'
-        shell: bash
+        # pwsh, not bash: the runner's bash has no `zip`; Compress-Archive is
+        # built in. (cwd = workspace root.)
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cd flutter/build/windows/x64/runner && zip -r "$GITHUB_WORKSPACE/sketchist-windows-x86_64.zip" Release
-          gh release upload "${{ github.event.release.tag_name }}" \
-            "$GITHUB_WORKSPACE/sketchist-windows-x86_64.zip" --clobber
+          Compress-Archive -Path flutter/build/windows/x64/runner/Release -DestinationPath sketchist-windows-x86_64.zip
+          gh release upload "${{ github.event.release.tag_name }}" sketchist-windows-x86_64.zip --clobber
 
   macos-release:
     name: macOS (with FFI dylib)
