@@ -205,6 +205,8 @@ void paintTextFieldBody(
   required CanvasViewport vp,
   String? selectedId,
   bool showHandles = false,
+  /// Skip the painted content (an inline editor overlays live text there).
+  bool hideContent = false,
 }) {
   if (t.borderWidth > 0) {
     final bp = Paint()
@@ -213,7 +215,7 @@ void paintTextFieldBody(
       ..strokeWidth = t.borderWidth;
     canvas.drawRect(t.rect, bp);
   }
-  if (t.content.isNotEmpty) {
+  if (t.content.isNotEmpty && !hideContent) {
     final inset = t.gutterEnabled ? t.gutterWidth : 0.0;
     final tp = TextPainter(
       text: TextSpan(
@@ -284,4 +286,123 @@ TextFieldSpec textFieldResize(
   final w = math.max((fixed.dx - nx).abs(), 8.0);
   final h = math.max((fixed.dy - ny).abs(), 8.0);
   return t.copyWith(x: left, y: top, w: w, h: h);
+}
+
+/// Smallest font size fit-to-content shrinks to before a text field counts
+/// as "full" (mirrors the font-size stepper's lower clamp).
+const double kTextFieldMinFontSize = 8.0;
+
+/// True when [t]'s content laid out at [fontSize] fits its box: measured with
+/// the same width constraint [paintTextFieldBody] paints under (border/padding
+/// + gutter insets), the wrapped height must also stay inside vertically.
+bool textFieldContentFitsAt(TextFieldSpec t, double fontSize) {
+  if (t.content.isEmpty) return true;
+  final inset = t.gutterEnabled ? t.gutterWidth : 0.0;
+  final tp = TextPainter(
+    text: TextSpan(
+      text: t.content,
+      style: TextStyle(
+        fontFamily: t.fontFamily,
+        fontSize: fontSize,
+        fontWeight: t.bold ? FontWeight.bold : FontWeight.normal,
+        height: 1.15,
+      ),
+    ),
+    textDirection: TextDirection.ltr,
+    textAlign: t.flutterAlign,
+  )..layout(maxWidth: math.max(8.0, t.w - 8 - inset * 2));
+  return tp.height <= math.max(0.0, t.h - inset * 2);
+}
+
+/// Result of shrinking a text field's font to fit its content: [field] carries
+/// the (possibly unchanged) spec, [full] is true when the content still does
+/// not fit even at [kTextFieldMinFontSize].
+class TextFieldFitResult {
+  const TextFieldFitResult({required this.field, required this.full});
+
+  /// The field with `fontSize` shrunk to the largest size that fits.
+  final TextFieldSpec field;
+
+  /// True when even [kTextFieldMinFontSize] overflows — the caller should tell
+  /// the user the field is full ("remove some text or resize the field").
+  final bool full;
+}
+
+/// Fit-to-content for a text field whose **box stays fixed**: shrink-only —
+/// returns [t] with `fontSize` reduced (never grown) to the largest integer
+/// size in `[kTextFieldMinFontSize, t.fontSize]` that fits, or `t` unchanged
+/// when it already fits. When nothing down to the minimum size fits, the font
+/// is pinned at [kTextFieldMinFontSize] and [TextFieldFitResult.full] is true.
+/// Pure; unit-tested.
+TextFieldFitResult fitTextFieldToContent(TextFieldSpec t) {
+  final minSize = kTextFieldMinFontSize.round();
+  if (t.content.isEmpty || textFieldContentFitsAt(t, t.fontSize)) {
+    return TextFieldFitResult(field: t, full: false);
+  }
+  if (textFieldContentFitsAt(t, minSize.toDouble())) {
+    // Binary search the largest fitting size; the fit predicate is monotone
+    // in font size, so the largest fitting size is unique.
+    var lo = minSize;
+    var hi = math.max(minSize, t.fontSize.floor());
+    while (lo < hi) {
+      final mid = (lo + hi + 1) ~/ 2;
+      if (textFieldContentFitsAt(t, mid.toDouble())) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return TextFieldFitResult(
+        field: t.copyWith(fontSize: lo.toDouble()), full: false);
+  }
+  // Full: pin at the minimum and let the caller prompt the user.
+  return TextFieldFitResult(
+      field: t.copyWith(fontSize: minSize.toDouble()), full: true);
+}
+
+/// Keeps [t] **fully inside** the ellipse centred at [center] with semi-axes
+/// [rx]/[ry]: oversized fields shrink, and the field is pulled toward the
+/// centre along its own offset direction until its farthest corner satisfies
+/// the ellipse equation `((|dx|+w/2)/rx)^2 + ((|dy|+h/2)/ry)^2 <= 1` (the
+/// pull-back factor solves the corresponding quadratic, clipped to [0,1]).
+/// This is the "always fully embedded" contract for balloon child text
+/// fields — the bounding-box clamp let corner-fitted fields poke out of the
+/// visible ellipse. Pure; unit-tested.
+TextFieldSpec containTextFieldInEllipse(
+  TextFieldSpec t,
+  Offset center,
+  double rx,
+  double ry,
+) {
+  if (rx <= 0 || ry <= 0) return t;
+  var w = math.max(t.w, 8.0);
+  var h = math.max(t.h, 8.0);
+  // A field only fits somewhere if it fits centred; shrink proportionally.
+  final s = math.sqrt(
+      (w / 2 / rx) * (w / 2 / rx) + (h / 2 / ry) * (h / 2 / ry));
+  if (s > 1) {
+    w /= s;
+    h /= s;
+  }
+  final dx = t.center.dx - center.dx;
+  final dy = t.center.dy - center.dy;
+  final a = dx.abs();
+  final b = dy.abs();
+  final c1 = w / 2;
+  final c2 = h / 2;
+  final A = (a / rx) * (a / rx) + (b / ry) * (b / ry);
+  var k = 1.0;
+  if (A > 0) {
+    // Solve A k^2 + B k + C = 0 for the root in (0, 1] (C <= 0 after the
+    // shrink, so exactly one root is non-negative); scale the offset by it.
+    final B = 2 * ((a * c1) / (rx * rx) + (b * c2) / (ry * ry));
+    final C = (c1 * c1) / (rx * rx) + (c2 * c2) / (ry * ry) - 1;
+    final disc = math.max(0.0, B * B - 4 * A * C);
+    final root = (-B + math.sqrt(disc)) / (2 * A);
+    k = root.isNaN || root < 0 ? 0.0 : math.min(root, 1.0);
+  }
+  final nx = center.dx + dx * k - c1;
+  final ny = center.dy + dy * k - c2;
+  if (nx == t.x && ny == t.y && w == t.w && h == t.h) return t;
+  return t.copyWith(x: nx, y: ny, w: w, h: h);
 }

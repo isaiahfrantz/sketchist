@@ -208,6 +208,75 @@ int? balloonCornerHit(Offset pagePt, BalloonSpec b, double radius) {
   return null;
 }
 
+/// Does `pagePt` hit the balloon's tail (the part pointing at the speaker):
+/// the tapered triangle for speech, any trail bubble for thought? Uses the
+/// same geometry [BalloonsPainter] draws (pure; unit-tested).
+bool balloonTailHit(Offset pagePt, BalloonSpec b) {
+  final c = b.center;
+  if (b.type == BalloonType.thought) {
+    // Trail: circles between the cloud edge and the anchor (mirrors
+    // _paintThought's placement).
+    final anchor = b.tailAnchor;
+    final toAnchor = anchor - c;
+    if (toAnchor.distance <= 1) return false;
+    final theta = math.atan2(toAnchor.dy, toAnchor.dx);
+    final rx = b.w / 2;
+    final ry = b.h / 2;
+    final edgePt =
+        Offset(c.dx + math.cos(theta) * rx * 0.95, c.dy + math.sin(theta) * ry * 0.95);
+    final minDim = math.min(b.w, b.h);
+    final n = b.trailCount.clamp(1, 8);
+    for (var i = 0; i < n; i++) {
+      final frac = n == 1 ? 0.6 : 0.35 + 0.55 * (i / (n - 1));
+      final pos = Offset.lerp(edgePt, anchor, frac) ?? edgePt;
+      final r = minDim * math.max(0.035, 0.11 - 0.02 * i);
+      if ((pagePt - pos).distance <= r + 4) return true;
+    }
+    return false;
+  }
+  // Speech: point-in-triangle over the tapered tail (e1, e2, anchor), the
+  // same construction _paintSpeech uses.
+  final rx = b.w / 2;
+  final ry = b.h / 2;
+  final anchor = b.tailAnchor;
+  final theta = math.atan2(anchor.dy - c.dy, anchor.dx - c.dx);
+  final halfBase = (b.tailWidth / 2).clamp(4.0, 240.0);
+  final delta = halfBase / math.max(24.0, (rx + ry) / 2);
+  Offset edge(double a) =>
+      Offset(c.dx + rx * math.cos(a), c.dy + ry * math.sin(a));
+  final e1 = edge(theta - delta);
+  final e2 = edge(theta + delta);
+  // Barycentric sign test on (e1, e2, anchor).
+  double sign(Offset p1, Offset p2, Offset p3) =>
+      (p1.dx - p3.dx) * (p2.dy - p3.dy) - (p2.dx - p3.dx) * (p1.dy - p3.dy);
+  final d1 = sign(pagePt, e1, e2);
+  final d2 = sign(pagePt, e2, anchor);
+  final d3 = sign(pagePt, anchor, e1);
+  final hasNeg = d1 < 0 || d2 < 0 || d3 < 0;
+  final hasPos = d1 > 0 || d2 > 0 || d3 > 0;
+  return !(hasNeg && hasPos);
+}
+
+/// Does `pagePt` fall in the balloon's *hover* region: the body (grown by
+/// [pad]), the tail anchor handle, or any corner resize handle (each grown
+/// by [pad])? This is the "still on the object" boundary for auto tool
+/// switching — leaving the core only counts as off-object once the pointer
+/// passes the handles. `pad` is page space (callers scale by 1/vp.scale).
+bool balloonHoverHit(Offset pagePt, BalloonSpec b, double pad) {
+  final rx = b.w / 2 + pad;
+  final ry = b.h / 2 + pad;
+  if (rx > 0 && ry > 0) {
+    final dx = (pagePt.dx - (b.x + b.w / 2)) / rx;
+    final dy = (pagePt.dy - (b.y + b.h / 2)) / ry;
+    if (dx * dx + dy * dy <= 1.0) return true;
+  }
+  if ((pagePt - b.tailAnchor).distance <= pad * 2) return true;
+  for (final h in balloonCornerHandles(b)) {
+    if ((pagePt - h).distance <= pad * 1.5) return true;
+  }
+  return false;
+}
+
 /// Resize [b] so corner [corner] follows [newCorner] while the opposite
 /// corner stays pinned at [fixed] (min 8x8). The dragged corner is clamped
 /// to its own side of the pinned one so the box can never mirror/invert

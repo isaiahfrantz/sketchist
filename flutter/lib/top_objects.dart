@@ -18,6 +18,7 @@ class TopObjectsPainter extends CustomPainter {
     this.showHandles = false,
     this.onTopFilter,
     this.hoveredId,
+    this.editingTextId,
   });
 
   final List<BalloonSpec> balloons;
@@ -33,6 +34,10 @@ class TopObjectsPainter extends CustomPainter {
 
   /// Object whose border highlights blue (sidebar hover).
   final String? hoveredId;
+
+  /// Text field being edited inline on the canvas: its painted content is
+  /// skipped (a live [TextField] overlays it); border/handles still paint.
+  final String? editingTextId;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -61,7 +66,10 @@ class TopObjectsPainter extends CustomPainter {
       if (t != null) {
         if (onTopFilter != null && t.onTop != onTopFilter) continue;
         paintTextFieldBody(canvas, t,
-            vp: vp, selectedId: selectedId, showHandles: showHandles);
+            vp: vp,
+            selectedId: selectedId,
+            showHandles: showHandles,
+            hideContent: id == editingTextId);
         if (id == hoveredId) {
           _paintHover(canvas, t.rect);
         }

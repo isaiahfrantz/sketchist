@@ -799,8 +799,30 @@ class PageEditorState extends State<PageEditor> {
   Offset _textResizeFixed = Offset.zero;
   Offset _textDragGrab = Offset.zero;
   Offset _textDownLocal = Offset.zero;
-  bool _textSelectedAtDown = false;
   bool _textMovedFlag = false;
+
+  /// Inline text editing: with the select or text tool active, tapping a text
+  /// field edits its content directly on the canvas (no popup). Escape
+  /// cancels; clicking anywhere else commits.
+  String? _inlineEditTextId;
+  String? _inlineEditOriginal;
+
+  /// One-shot guard so the "text field is full" popup shows at most once per
+  /// inline-edit session while live fit-to-content keeps shrinking.
+  bool _inlineEditFullNotified = false;
+
+  /// The live fit listener attaches once and stays for the State's lifetime
+  /// (guarded by `_inlineEditTextId`), so this only prevents double-adding.
+  bool _inlineEditTypeListenerOn = false;
+  final TextEditingController _inlineEditController = TextEditingController();
+  late final FocusNode _inlineEditFocus = FocusNode(
+    debugLabel: 'inline-text-edit',
+  )
+    ..addListener(() {
+      if (!_inlineEditFocus.hasFocus && _inlineEditTextId != null) {
+        _endInlineTextEditing();
+      }
+    });
   double _textLastBorder = 2.0;
   String? _selectedBalloonId;
   BalloonType? _pendingBalloon;
@@ -811,6 +833,13 @@ class PageEditorState extends State<PageEditor> {
   Offset _balloonDragGrab = Offset.zero;
   String? _sidebarHoveredCellId;
   String? _hoveredTopId;
+
+  /// Auto tool switching (hover over an object on the canvas switches to its
+  /// tool; past its handles or off everything returns to select) is armed by
+  /// selecting a cell, balloon or text field in the sidebar, and disarmed by
+  /// selecting a drawing tool — a fresh drawing tool means "make marks",
+  /// and the tool must not change while crossing other objects.
+  bool _autoToolArmed = false;
   String? _sidebarHoveredTopId;
   bool _vertexEdit = false;
   int? _dragVertex;
@@ -1810,6 +1839,15 @@ class PageEditorState extends State<PageEditor> {
 
   void _onKey(KeyEvent event) {
     if (event is! KeyDownEvent) return;
+    // While a text field is being edited inline, the keyboard belongs to the
+    // field: only Escape (cancel the edit) is handled here, every app
+    // shortcut stays muted so typing never triggers canvas actions.
+    if (_inlineEditTextId != null) {
+      if (event.logicalKey == LogicalKeyboardKey.escape) {
+        _cancelInlineTextEdit();
+      }
+      return;
+    }
     final hw = HardwareKeyboard.instance;
     final ctrl = hw.isControlPressed || hw.isMetaPressed;
     final shift = hw.isShiftPressed;
@@ -2854,29 +2892,34 @@ class PageEditorState extends State<PageEditor> {
     } catch (_) {}
   }
 
-  /// Keep every attached text field fully inside its balloon (clamp the
-  /// field into the balloon minus a 4px margin, shrinking oversized fields)
+  /// Keep every attached text field fully inside its balloon's ellipse
+  /// (shrinking oversized fields and pulling them back toward the centre)
   /// — the "always fully contained" contract, enforced at gesture end.
   void _containChildText(String balloonId) {
     final b = _balloons.where((b) => b.id == balloonId).firstOrNull;
     if (b == null) return;
     var changed = false;
+    var anyFull = false;
     final next = [..._texts];
     for (var j = 0; j < next.length; j++) {
       final t = next[j];
       if (t.parent != balloonId) continue;
-      final w = t.w.clamp(8.0, math.max(b.w - 8, 8.0)).toDouble();
-      final h = t.h.clamp(8.0, math.max(b.h - 8, 8.0)).toDouble();
-      final minX = b.x + 4;
-      final minY = b.y + 4;
-      final x = t.x.clamp(minX, math.max(b.x + b.w - 4 - w, minX)).toDouble();
-      final y = t.y.clamp(minY, math.max(b.y + b.h - 4 - h, minY)).toDouble();
-      if (x != t.x || y != t.y || w != t.w || h != t.h) {
+      final contained = containTextFieldInEllipse(
+          t, b.center, math.max(b.w / 2 - 4, 0), math.max(b.h / 2 - 4, 0));
+      if (contained.x != t.x ||
+          contained.y != t.y ||
+          contained.w != t.w ||
+          contained.h != t.h) {
         changed = true;
-        next[j] = t.copyWith(x: x, y: y, w: w, h: h);
+        // A smaller embedded box shrinks its lettering's font to fit
+        // (shrink-only — resizing back up never grows the font).
+        final fit = fitTextFieldToContent(contained);
+        next[j] = fit.field;
+        anyFull |= fit.full;
       }
     }
     if (changed) setState(() => _texts = next);
+    if (anyFull) _showTextFieldFullPopup();
   }
 
   /// Canvas hover for top objects: the blue border highlight follows the
@@ -2899,6 +2942,38 @@ class PageEditorState extends State<PageEditor> {
       }
     }
     if (hit != _hoveredTopId) setState(() => _hoveredTopId = hit);
+
+    // Auto tool switching, armed from the sidebar: hovering an object (its
+    // hover region extends across its handles — "still on the object" until
+    // you pass them) switches to that object's tool; moving past everything
+    // returns to select. Transient tools the user is mid-action with
+    // (draw/fill/eyedropper/cellEdit) never auto-switch.
+    if (!_autoToolArmed || _dragTextId != null) return;
+    if (_mode == 'draw' ||
+        _mode == 'fill' ||
+        _mode == 'eyedropper' ||
+        _mode == 'cellEdit') {
+      return;
+    }
+    final pad = 16 / (vp.scale <= 0 ? 1 : vp.scale);
+    String? target;
+    for (final id in _topOrder.reversed) {
+      final b = _balloons.where((x) => x.id == id).firstOrNull;
+      if (b != null && balloonHoverHit(pagePt, b, pad)) {
+        target = 'letter';
+        break;
+      }
+      final t = _texts.where((x) => x.id == id).firstOrNull;
+      if (t != null && t.rect.inflate(pad).contains(pagePt)) {
+        target = 'text';
+        break;
+      }
+    }
+    if (target == null && hitTestCells(pagePt, _parsedCells) != null) {
+      target = 'select';
+    }
+    final String targetMode = target ?? 'select';
+    if (_mode != targetMode) setState(() => _mode = targetMode);
   }
 
   /// Topmost balloon under [pagePt] (tail handle first, then body). Returns
@@ -2908,6 +2983,11 @@ class PageEditorState extends State<PageEditor> {
       if (balloonHandleHit(pagePt, b, 22 / vp.scale)) {
         return (balloon: b, tail: true);
       }
+    }
+    // The tapered tail / thought trail selects the balloon too (dragging it
+    // then moves the whole balloon; the anchor dot still re-aims the tail).
+    for (final b in _balloons.reversed) {
+      if (balloonTailHit(pagePt, b)) return (balloon: b, tail: false);
     }
     for (final b in _balloons.reversed) {
       if (balloonBodyHit(pagePt, b)) return (balloon: b, tail: false);
@@ -3143,38 +3223,142 @@ class PageEditorState extends State<PageEditor> {
         t.copyWith(x: center.dx - t.w / 2, y: center.dy - t.h / 2);
   }
 
-  /// Inline content editor for a text field (tap an already-selected field).
+  /// Inline content editor for a text field: the field is edited directly on
+  /// the canvas (no popup) — a live text field overlays its rect, transformed
+  /// through the viewport. Escape cancels, clicking elsewhere commits.
   Future<void> _editTextContent(String id) async {
     final i = _texts.indexWhere((t) => t.id == id);
     if (i < 0) return;
-    final controller = TextEditingController(text: _texts[i].content);
-    final result = await showDialog<String>(
+    _inlineEditOriginal = _texts[i].content;
+    _inlineEditController.text = _texts[i].content;
+    if (!_inlineEditTypeListenerOn) {
+      _inlineEditController.addListener(_onInlineTypeChanged);
+      _inlineEditTypeListenerOn = true;
+    }
+    _inlineEditFullNotified = false;
+    setState(() => _inlineEditTextId = id);
+  }
+
+  /// Live fit-to-content while inline editing: overflowing text shrinks the
+  /// field's font on the spot (shrink-only, down to [kTextFieldMinFontSize]);
+  /// once even the minimum size overflows, a one-shot popup asks the user to
+  /// remove text or enlarge the box.
+  void _onInlineTypeChanged() {
+    final id = _inlineEditTextId;
+    if (id == null) return;
+    final i = _texts.indexWhere((t) => t.id == id);
+    if (i < 0) return;
+    final res = fitTextFieldToContent(
+        _texts[i].copyWith(content: _inlineEditController.text));
+    if (res.field.fontSize != _texts[i].fontSize) {
+      setState(() => _texts[i] = res.field);
+    }
+    if (res.full && !_inlineEditFullNotified) {
+      _inlineEditFullNotified = true;
+      _showTextFieldFullPopup();
+    }
+  }
+
+  /// The "field is full" prompt shown when live fit-to-content bottoms out
+  /// at the minimum font size and the content still overflows.
+  void _showTextFieldFullPopup() {
+    if (!mounted) return;
+    showDialog<void>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Edit text'),
-        content: TextField(
-          key: const Key('text-content-field'),
-          controller: controller,
-          autofocus: true,
-          maxLines: 4,
-          decoration: const InputDecoration(hintText: 'Type…'),
-        ),
+      builder: (dialogContext) => AlertDialog(
+        key: const Key('text-field-full-dialog'),
+        title: const Text('Text field full'),
+        content: const Text(
+            'The text field is full, remove some text or resize the field to be larger'),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            key: const Key('text-content-apply'),
-            onPressed: () => Navigator.pop(context, controller.text),
-            child: const Text('Apply'),
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('OK'),
           ),
         ],
       ),
     );
-    if (result == null || !mounted) return;
-    setState(() => _texts[i] = _texts[i].copyWith(content: result));
-    await _persistText(id);
+  }
+
+  /// Commits the inline edit and closes the overlay.
+  void _endInlineTextEditing() {
+    final id = _inlineEditTextId;
+    if (id == null) return;
+    _inlineEditTextId = null;
+    final i = _texts.indexWhere((t) => t.id == id);
+    if (i < 0) return;
+    final content = _inlineEditController.text;
+    if (_texts[i].content != content) {
+      setState(() => _texts[i] = _texts[i].copyWith(content: content));
+    }
+    _persistText(id);
+  }
+
+  /// Escape while inline-editing: revert to the pre-edit content silently.
+  void _cancelInlineTextEdit() {
+    final id = _inlineEditTextId;
+    if (id == null) return;
+    _inlineEditTextId = null;
+    final original = _inlineEditOriginal;
+    final i = _texts.indexWhere((t) => t.id == id);
+    if (i >= 0 && original != null && _texts[i].content != original) {
+      setState(() => _texts[i] = _texts[i].copyWith(content: original));
+    }
+  }
+
+  /// The live inline-edit overlay (null when no field is being edited): a
+  /// real text field pinned over the editing field's screen rect, styled
+  /// like the painted content. Page rotation is not mirrored onto the
+  /// overlay (rotation stays 0 in normal editing); zoom/pan are.
+  Widget? _inlineEditOverlay() {
+    final id = _inlineEditTextId;
+    if (id == null) return null;
+    final i = _texts.indexWhere((t) => t.id == id);
+    if (i < 0) return null;
+    final t = _texts[i];
+    final tl = vp.pageToScreen(Offset(t.x, t.y));
+    final br = vp.pageToScreen(Offset(t.x + t.w, t.y + t.h));
+    final s = vp.scale <= 0 ? 1.0 : vp.scale;
+    return Positioned(
+      left: tl.dx,
+      top: tl.dy,
+      width: (br.dx - tl.dx).abs(),
+      height: (br.dy - tl.dy).abs(),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border.all(
+            color: Theme.of(context).colorScheme.primary,
+            width: 1.5,
+          ),
+        ),
+        child: TextField(
+          key: const Key('inline-text-editor'),
+          controller: _inlineEditController,
+          focusNode: _inlineEditFocus,
+          autofocus: true,
+          expands: true,
+          minLines: null,
+          maxLines: null,
+          textAlign: t.flutterAlign,
+          textAlignVertical: TextAlignVertical.center,
+          style: TextStyle(
+            fontFamily: t.fontFamily,
+            fontSize: t.fontSize * s,
+            color: balloonHexColor(t.colorHex, const Color(0xFF101014)),
+            fontWeight: t.bold ? FontWeight.bold : FontWeight.normal,
+            height: 1.15,
+          ),
+          decoration: const InputDecoration(
+            border: InputBorder.none,
+            enabledBorder: InputBorder.none,
+            focusedBorder: InputBorder.none,
+            contentPadding: EdgeInsets.zero,
+            isDense: true,
+          ),
+          onSubmitted: (_) => _endInlineTextEditing(),
+        ),
+      ),
+    );
   }
 
   Future<void> _setTextAlign(TextFieldSpec t, TextFieldAlign a) async {
@@ -3562,6 +3746,23 @@ class PageEditorState extends State<PageEditor> {
         return true;
       }
     }
+    // The selected balloon's corner resize handles take precedence over its
+    // body (same contract as text fields): without this, a click on a handle
+    // falls through to whatever cell is underneath.
+    final selBalloons =
+        _balloons.where((b) => b.id == _selectedBalloonId).toList();
+    if (selBalloons.isNotEmpty) {
+      final corner = balloonCornerHit(p, selBalloons.first, 14 / vp.scale);
+      if (corner != null) {
+        setState(() {
+          _dragBalloonId = selBalloons.first.id;
+          _dragBalloonCorner = corner;
+          _balloonResizeFixed =
+              balloonCornerHandles(selBalloons.first)[(corner + 2) % 4];
+        });
+        return true;
+      }
+    }
     final bh = _hitBalloon(p);
     if (bh != null) {
       _bringBalloonToFront(bh.balloon.id);
@@ -3597,7 +3798,6 @@ class PageEditorState extends State<PageEditor> {
     }
     final TextFieldSpec? ft = hitT;
     if (ft != null) {
-      final wasSelected = _selectedTextId == ft.id;
       _bringTextToFront(ft.id);
       setState(() {
         _selectedTextId = ft.id;
@@ -3605,7 +3805,6 @@ class PageEditorState extends State<PageEditor> {
         _dragTextCorner = null;
         _textDragGrab = p - ft.center;
         _textDownLocal = e.localPosition;
-        _textSelectedAtDown = wasSelected;
         _textMovedFlag = false;
       });
       return true;
@@ -4212,6 +4411,20 @@ class PageEditorState extends State<PageEditor> {
                       ),
                       Listener(
                         onPointerDown: (e) {
+                          // The first click while inline-editing only commits
+                          // the edit; it does not also act on the canvas.
+                          if (_inlineEditTextId != null) {
+                            final pp = vp.screenToPage(e.localPosition);
+                            final ed = _texts
+                                .where((t) => t.id == _inlineEditTextId)
+                                .firstOrNull;
+                            // Clicks inside the editing field keep the edit
+                            // open (caret placement); anywhere else commits.
+                            if (ed == null || !ed.rect.contains(pp)) {
+                              _endInlineTextEditing();
+                              return;
+                            }
+                          }
                           _kind = e.kind;
                           _lastCursorPage = vp.screenToPage(e.localPosition);
                           // Autohide toolbar dismissal: initial touch on the
@@ -4427,7 +4640,6 @@ class PageEditorState extends State<PageEditor> {
                             }
                             final TextFieldSpec? found = hitT;
                             if (found != null) {
-                              final wasSelected = _selectedTextId == found.id;
                               _bringTextToFront(found.id);
                               setState(() {
                                 _selectedTextId = found.id;
@@ -4435,7 +4647,6 @@ class PageEditorState extends State<PageEditor> {
                                 _dragTextCorner = null;
                                 _textDragGrab = p - found.center;
                                 _textDownLocal = e.localPosition;
-                                _textSelectedAtDown = wasSelected;
                                 _textMovedFlag = false;
                               });
                               return;
@@ -4598,8 +4809,32 @@ class PageEditorState extends State<PageEditor> {
                                 4) {
                               _textMovedFlag = true;
                             }
-                            setState(() =>
-                                _moveTextDrag(vp.screenToPage(e.localPosition)));
+                            setState(() {
+                              _moveTextDrag(vp.screenToPage(e.localPosition));
+                              // A child field stays fully embedded in its
+                              // balloon while dragging, not just on release.
+                              final tid = _dragTextId;
+                              if (tid != null) {
+                                final ti =
+                                    _texts.indexWhere((x) => x.id == tid);
+                                if (ti >= 0) {
+                                  final t = _texts[ti];
+                                  final pid = t.parent;
+                                  if (pid != null) {
+                                    final b = _balloons
+                                        .where((x) => x.id == pid)
+                                        .firstOrNull;
+                                    if (b != null) {
+                                      _texts[ti] = containTextFieldInEllipse(
+                                          t,
+                                          b.center,
+                                          math.max(b.w / 2 - 4, 0),
+                                          math.max(b.h / 2 - 4, 0));
+                                    }
+                                  }
+                                }
+                              }
+                            });
                             return;
                           }
                           if (_dragBalloonId != null &&
@@ -4677,9 +4912,35 @@ class PageEditorState extends State<PageEditor> {
                             final id = _dragTextId!;
                             _dragTextId = null;
                             _dragTextCorner = null;
-                            if (!_textMovedFlag && _textSelectedAtDown) {
-                              // Tap (no drag) on the selected field edits it.
+                            final tappedToEdit =
+                                !_textMovedFlag && _inlineEditTextId != id;
+                            if (tappedToEdit) {
+                              // Tap (no drag) on the field edits its content
+                              // in place — with the select or text tool
+                              // active, whether or not it was already
+                              // selected (the tap selects as usual first).
+                              // Taps inside the field already being edited
+                              // must not restart it (that would drop typed
+                              // text back to the persisted content).
                               _editTextContent(id);
+                            } else {
+                              // Geometry changed under fixed content: refit
+                              // shrink-only (resizing a field never grows
+                              // its font back — the user raises it via the
+                              // size stepper); a field still overflowing at
+                              // the minimum size asks for less text / a
+                              // bigger box.
+                              final ti =
+                                  _texts.indexWhere((t) => t.id == id);
+                              if (ti >= 0) {
+                                final res =
+                                    fitTextFieldToContent(_texts[ti]);
+                                if (res.field.fontSize !=
+                                    _texts[ti].fontSize) {
+                                  setState(() => _texts[ti] = res.field);
+                                }
+                                if (res.full) _showTextFieldFullPopup();
+                              }
                             }
                             _persistText(id);
                             return;
@@ -4861,6 +5122,7 @@ class PageEditorState extends State<PageEditor> {
                               topOrder: _topOrder,
                               vp: vp,
                               onTopFilter: false,
+                              editingTextId: _inlineEditTextId,
                             ),
                           ),
                         ),
@@ -4912,9 +5174,13 @@ class PageEditorState extends State<PageEditor> {
                                   _mode == 'letter' || _mode == 'text',
                               onTopFilter: true,
                               hoveredId: _sidebarHoveredTopId ?? _hoveredTopId,
+                              editingTextId: _inlineEditTextId,
                             ),
                           ),
                         ),
+                      // Inline text editing overlay (above every painter).
+                      if (_inlineEditOverlay() case final Widget overlay)
+                        overlay,
                       if (_floatingPaste != null)
                         IgnorePointer(
                           child: CustomPaint(
@@ -5440,6 +5706,10 @@ class PageEditorState extends State<PageEditor> {
                     onTap: () {
                       _commitFloatingPaste();
                       setState(() {
+                        // A drawing tool disarms auto tool switching: the
+                        // user wants to make marks and the tool must not
+                        // change when crossing other objects.
+                        _autoToolArmed = false;
                         _toolId = t.id;
                         if (t.id != 'core.stamp') {
                           _size = t.baseSize;
@@ -5703,6 +5973,7 @@ class PageEditorState extends State<PageEditor> {
                     }
                   }),
                   onSelectCell: (cid) async {
+                    _autoToolArmed = true;
                     if (!isCurrent) {
                       await _openPage(p.id);
                       if (!mounted) return;
@@ -5753,6 +6024,10 @@ class PageEditorState extends State<PageEditor> {
                   textIds: isCurrent
                       ? [for (final t in _texts) t.id]
                       : const [],
+                  childTextIds: {
+                    for (final t in _texts)
+                      if (t.parent != null) t.id
+                  },
                   selectedTopId: _selectedBalloonId ?? _selectedTextId,
                   onSelectTop: (kind, id) async {
                     if (!isCurrent) {
@@ -5767,6 +6042,7 @@ class PageEditorState extends State<PageEditor> {
                     if (kind == 'balloon') {
                       _bringBalloonToFront(id);
                       setState(() {
+                        _autoToolArmed = true;
                         _selectedBalloonId = id;
                         _selectedTextId = null;
                         _selectedCellId = null;
@@ -5775,6 +6051,7 @@ class PageEditorState extends State<PageEditor> {
                     } else {
                       _bringTextToFront(id);
                       setState(() {
+                        _autoToolArmed = true;
                         _selectedTextId = id;
                         _selectedBalloonId = null;
                         _selectedCellId = null;

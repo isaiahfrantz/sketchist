@@ -4436,14 +4436,101 @@ void main() {
     await tester.pumpAndSettle();
     expect(lettering.updated, isNotEmpty, reason: 'dragging moves the field');
 
-    // Tap (no drag) on the selected field opens the content editor.
+    // Tap (no drag) on the field edits its content in place — no popup.
     gesture = await tester.startGesture(
       at + const Offset(60, 40),
       kind: PointerDeviceKind.mouse,
     );
     await gesture.up();
     await tester.pumpAndSettle();
-    expect(find.text('Edit text'), findsOneWidget);
+    expect(find.text('Edit text'), findsNothing,
+        reason: 'the dialog popup is gone');
+    final inline = find.byKey(const Key('inline-text-editor'));
+    expect(inline, findsOneWidget);
+    await tester.enterText(inline, 'Hello inline');
+    await tester.pumpAndSettle();
+
+    // A click inside the editing field keeps it open (caret placement).
+    gesture = await tester.startGesture(
+      at + const Offset(60, 40),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump();
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('inline-text-editor')), findsOneWidget);
+
+    // Clicking outside commits the edit and persists it.
+    gesture = await tester.startGesture(
+      at + const Offset(-150, -150),
+      kind: PointerDeviceKind.mouse,
+    );
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('inline-text-editor')), findsNothing);
+    expect(lettering.added, hasLength(1),
+        reason: 'the committing click did not place a new field');
+    expect(
+        lettering.updated.any((u) => u.contains('Hello inline')), isTrue,
+        reason: 'the inline edit persists on commit');
+  });
+
+  testWidgets('mid-typing overflow shrinks the font and pops the full prompt',
+      (tester) async {
+    final lettering = FakeLetteringBackend();
+    final lib = FakeLibraryBackend(isConfigured: true);
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          lettering: lettering,
+          selectionBackend: FakeSelectionBackend(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('text-button')));
+    await tester.pumpAndSettle();
+    final canvas = tester.getRect(find.byType(RasterPane));
+    final at = Offset(canvas.left + 200, canvas.top + 200);
+    var gesture =
+        await tester.startGesture(at, kind: PointerDeviceKind.mouse);
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(lettering.added, hasLength(1));
+
+    // Tap to open the inline editor, then type far more than the field can
+    // hold at any font size: live fit-to-content must pop the "full" prompt.
+    gesture = await tester.startGesture(at, kind: PointerDeviceKind.mouse);
+    await gesture.up();
+    await tester.pumpAndSettle();
+    final inline = find.byKey(const Key('inline-text-editor'));
+    expect(inline, findsOneWidget);
+    await tester.enterText(inline, List.filled(500, 'overflow ').join());
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('text-field-full-dialog')), findsOneWidget,
+        reason: 'the full prompt appears while typing');
+    expect(find.textContaining('remove some text or resize the field'),
+        findsOneWidget);
+
+    // Dismissing the prompt leaves the edit committed with the pinned
+    // minimum font size persisted.
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(lettering.updated.any((u) => u.contains('overflow overflow')),
+        isTrue, reason: 'the typed content persists');
+    expect(lettering.updated.last, contains('"fontSize":8'),
+        reason: 'the font is pinned at the minimum size when full');
   });
 
   testWidgets('text bar border controls and font samples', (tester) async {
