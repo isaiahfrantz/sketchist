@@ -1,0 +1,191 @@
+name: Platform releases
+
+# Publishes the non-Linux build artifacts whenever a release is *published*
+# from main (same guard as release-linux.yml):
+#   - sketchist-android.apk            — release APK
+#   - sketchist-windows-x86_64.zip     — Windows release runner dir with the
+#                                        FFI dll staged next to the exe
+#                                        (native_lib.dart resolution)
+#   - sketchist-macos-arm64.zip        — macOS .app with libsketchist_ffi.dylib
+#                                        in Contents/Frameworks (ad-hoc signed
+#                                        by the Flutter build; unsigned for
+#                    …rs)
+#   - sketchist-ios-simulator.zip      — unsigned simulator Runner.app
+#                                        (device/TestFlight = rented-Mac path,
+#                                        DESIGN.md §8)
+# Known gap: the Android APK ships without the Rust engine yet — there is no
+# jniLibs cargo-NDK cross-build stage (follow-up); Android FFI falls back to
+# the default loader and fails gracefully.
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write # gh release upload
+
+jobs:
+  android-release:
+    name: Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.target_commitish }}
+          fetch-depth: 0
+      - name: Release must be cut from main
+        id: guard
+        run: |
+          git fetch --no-tags origin main
+          if git merge-base --is-ancestor HEAD origin/main; then
+            echo "on_main=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Release ${{ github.event.release.tag_name }} is not on main — skipping"
+          fi
+      - uses: subosito/flutter-action@v2
+        if: steps.guard.outputs.on_main == 'true'
+        with:
+          channel: stable
+      - name: Build release APK
+        if: steps.guard.outputs.on_main == 'true'
+        run: |
+          cd flutter && flutter pub get && flutter build apk --release
+          cp flutter/build/app/outputs/flutter-apk/app-release.apk \
+            "$GITHUB_WORKSPACE/sketchist-android.apk"
+      - name: Register the release asset
+        if: steps.guard.outputs.on_main == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" \
+            sketchist-android.apk --clobber
+
+  windows-release:
+    name: Windows (with FFI dll)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.target_commitish }}
+          fetch-depth: 0
+      - name: Release must be cut from main
+        id: guard
+        shell: bash
+        run: |
+          git fetch --no-tags origin main
+          if git merge-base --is-ancestor HEAD origin/main; then
+            echo "on_main=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Release ${{ github.event.release.tag_name }} is not on main — skipping"
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.guard.outputs.on_main == 'true'
+      - name: Build sketchist-ffi (release)
+        if: steps.guard.outputs.on_main == 'true'
+        run: cd rust && cargo build -p sketchist-ffi --release
+      - uses: subosito/flutter-action@v2
+        if: steps.guard.outputs.on_main == 'true'
+        with:
+          channel: stable
+      - name: Build Flutter Windows release + stage the FFI dll
+        if: steps.guard.outputs.on_main == 'true'
+        shell: bash
+        run: |
+          cd flutter && flutter pub get && flutter build windows --release
+          # native_lib.dart looks for sketchist_ffi.dll next to the exe (or
+          # in lib/); stage whichever cargo produced.
+          DLL=$(ls rust/target/release/sketchist_ffi.dll rust/target/release/libsketchist_ffi.dll 2>/dev/null | head -1)
+          cp "$DLL" flutter/build/windows/x64/runner/Release/
+      - name: Register the release asset
+        if: steps.guard.outputs.on_main == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd flutter/build/windows/x64/runner && zip -r "$GITHUB_WORKSPACE/sketchist-windows-x86_64.zip" Release
+          gh release upload "${{ github.event.release.tag_name }}" \
+            "$GITHUB_WORKSPACE/sketchist-windows-x86_64.zip" --clobber
+
+  macos-release:
+    name: macOS (with FFI dylib)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.target_commitish }}
+          fetch-depth: 0
+      - name: Release must be cut from main
+        id: guard
+        run: |
+          git fetch --no-tags origin main
+          if git merge-base --is-ancestor HEAD origin/main; then
+            echo "on_main=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Release ${{ github.event.release.tag_name }} is not on main — skipping"
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.guard.outputs.on_main == 'true'
+      - name: Build sketchist-ffi (release)
+        if: steps.guard.outputs.on_main == 'true'
+        run: cd rust && cargo build -p sketchist-ffi --release
+      - uses: subosito/flutter-action@v2
+        if: steps.guard.outputs.on_main == 'true'
+        with:
+          channel: stable
+      - name: Build Flutter macOS release + stage the FFI dylib
+        if: steps.guard.outputs.on_main == 'true'
+        run: |
+          cd flutter && flutter pub get && flutter build macos --release
+          APP=$(find build/macos/Build/Products/Release -maxdepth 1 -name '*.app' | head -1)
+          # native_lib.dart resolves ../Frameworks/libsketchist_ffi.dylib.
+          mkdir -p "$APP/Contents/Frameworks"
+          cp ../rust/target/release/libsketchist_ffi.dylib "$APP/Contents/Frameworks/"
+          codesign --force --deep --sign - "$APP" || true
+      - name: Register the release asset
+        if: steps.guard.outputs.on_main == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd flutter/build/macos/Build/Products/Release
+          zip -ry "$GITHUB_WORKSPACE/sketchist-macos-arm64.zip" *.app
+          gh release upload "${{ github.event.release.tag_name }}" \
+            "$GITHUB_WORKSPACE/sketchist-macos-arm64.zip" --clobber
+
+  ios-release:
+    name: iOS (simulator, unsigned)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.target_commitish }}
+          fetch-depth: 0
+      - name: Release must be cut from main
+        id: guard
+        run: |
+          git fetch --no-tags origin main
+          if git merge-base --is-ancestor HEAD origin/main; then
+            echo "on_main=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Release ${{ github.event.release.tag_name }} is not on main — skipping"
+          fi
+      - uses: subosito/flutter-action@v2
+        if: steps.guard.outputs.on_main == 'true'
+        with:
+          channel: stable
+      - name: Build the unsigned simulator app
+        if: steps.guard.outputs.on_main == 'true'
+        run: |
+          cd flutter && flutter pub get
+          # No Apple Developer cert in CI: an unsigned simulator build proves
+          # the iOS toolchain; device installs come via the rented-Mac /
+          # TestFlight pipeline (DESIGN.md §8).
+          flutter build ios --simulator --no-codesign
+      - name: Register the release asset
+        if: steps.guard.outputs.on_main == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd flutter/build/ios/iphonesimulator
+          zip -ry "$GITHUB_WORKSPACE/sketchist-ios-simulator.zip" Runner.app
+          gh release upload "${{ github.event.release.tag_name }}" \
+            "$GITHUB_WORKSPACE/sketchist-ios-simulator.zip" --clobber
