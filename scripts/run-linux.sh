@@ -17,6 +17,11 @@
 set -eu
 cd "$(dirname "$0")/.."
 export PATH="${HOME}/.cargo/bin:${HOME}/flutter/bin:${PATH}"
+# Flutter 3.50 made Impeller+GLES the default Linux backend; on NVIDIA Maxwell
+# (Quadro M2200, driver 580) its framebuffer combo is GL_FRAMEBUFFER_UNSUPPORTED
+# and the embedder dies at startup. The Vulkan backend renders clean — opt in
+# by default, overridable from the caller's environment.
+export FLUTTER_LINUX_RENDERER="${FLUTTER_LINUX_RENDERER:-vulkan}"
 
 MODE="${1:-run}"
 shift || true
