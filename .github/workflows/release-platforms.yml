@@ -93,8 +93,11 @@ jobs:
         run: |
           cd flutter && flutter pub get && flutter build windows --release
           # native_lib.dart looks for sketchist_ffi.dll next to the exe (or
-          # in lib/); stage whichever cargo produced.
-          DLL=$(ls rust/target/release/sketchist_ffi.dll rust/target/release/libsketchist_ffi.dll 2>/dev/null | head -1)
+          # in lib/); stage whichever cargo produced. Absolute paths: this
+          # step already cd'd into flutter/.
+          DLL=$(find "$GITHUB_WORKSPACE/rust/target/release" -maxdepth 1 \
+            -name '*sketchist_ffi*.dll' | head -1)
+          test -n "$DLL"
           cp "$DLL" flutter/build/windows/x64/runner/Release/
       - name: Register the release asset
         if: steps.guard.outputs.on_main == 'true'
