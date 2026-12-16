@@ -719,6 +719,7 @@ class PageThumbnailCard extends StatelessWidget {
     this.balloonIds = const [],
     this.textIds = const [],
     this.childTextIds = const <String>{},
+    this.textParentOf = const <String, String>{},
     this.selectedTopId,
     this.onSelectTop,
     this.onHoverTop,
@@ -752,6 +753,10 @@ class PageThumbnailCard extends StatelessWidget {
   /// their border / on-top / gutter can be tuned from the sidebar.
   final List<String> balloonIds;
   final List<String> textIds;
+
+  /// child text-field id -> its balloon's id, for sidebar interleaving: each
+  /// balloon row is followed by ITS OWN child rows before the next balloon.
+  final Map<String, String> textParentOf;
 
   /// Ids of the text fields attached to a balloon (`parent` set): their rows
   /// indent so the sidebar shows they belong to a balloon.
@@ -886,8 +891,11 @@ class PageThumbnailCard extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.only(left: 10, top: 4),
                 child: Column(
+                  // Interleaved ownership order: each balloon is followed by
+                  // its own indented children before the next balloon; orphaned
+                  // children and free-standing fields trail behind.
                   children: [
-                    for (final bid in balloonIds)
+                    for (final bid in balloonIds) ...[
                       _TopSidebarRow(
                         rowKey: ValueKey('top-row-$bid'),
                         icon: Icons.chat_bubble_outline,
@@ -904,24 +912,16 @@ class PageThumbnailCard extends StatelessWidget {
                             ? null
                             : () => onDeleteTop!('balloon', bid),
                       ),
+                      for (final tid in textIds)
+                        if (textParentOf[tid] == bid)
+                          _topTextRow(tid, true),
+                    ],
                     for (final tid in textIds)
-                      _TopSidebarRow(
-                        rowKey: ValueKey('top-row-$tid'),
-                        icon: Icons.title,
-                        label: 'Text',
-                        indented: childTextIds.contains(tid),
-                        selected: selected && selectedTopId == tid,
-                        onTap: onSelectTop == null
-                            ? null
-                            : () => onSelectTop!('text', tid),
-                        onHover: onHoverTop,
-                        onStyle: onStyleTop == null
-                            ? null
-                            : () => onStyleTop!('text', tid),
-                        onDelete: onDeleteTop == null
-                            ? null
-                            : () => onDeleteTop!('text', tid),
-                      ),
+                      if (childTextIds.contains(tid) &&
+                          !balloonIds.contains(textParentOf[tid]))
+                        _topTextRow(tid, true),
+                    for (final tid in textIds)
+                      if (!childTextIds.contains(tid)) _topTextRow(tid, false),
                   ],
                 ),
               ),
@@ -929,6 +929,21 @@ class PageThumbnailCard extends StatelessWidget {
       ),
     );
   }
+
+  _TopSidebarRow _topTextRow(String tid, bool indented) => _TopSidebarRow(
+        rowKey: ValueKey('top-row-$tid'),
+        icon: Icons.title,
+        label: 'Text',
+        indented: indented,
+        selected: selected && selectedTopId == tid,
+        onTap:
+            onSelectTop == null ? null : () => onSelectTop!('text', tid),
+        onHover: onHoverTop,
+        onStyle:
+            onStyleTop == null ? null : () => onStyleTop!('text', tid),
+        onDelete:
+            onDeleteTop == null ? null : () => onDeleteTop!('text', tid),
+      );
 }
 
 /// Sidebar row for a top object (balloon / text field): hover highlights its

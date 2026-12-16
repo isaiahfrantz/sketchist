@@ -28,7 +28,8 @@ import 'package:sketchist/providers.dart';
 import 'package:sketchist/raster_pane.dart';
 import 'package:sketchist/bridge/stroke.dart';
 import 'package:sketchist/cell_editor.dart';
-import 'package:sketchist/editor_widgets.dart' show AdaptiveBookTitle, ToolGlyph;
+import 'package:sketchist/editor_widgets.dart'
+    show AdaptiveBookTitle, ToolGlyph, PageThumbnailCard;
 import 'package:sketchist/selection.dart';
 import 'package:sketchist/stamps.dart';
 import 'package:sketchist/viewport.dart';
@@ -4807,7 +4808,8 @@ void main() {
     expect(objCount(), 0, reason: 'redo re-deletes it');
   });
 
-  testWidgets('ctrl+delete with nothing selected asks before deleting page',
+  testWidgets(
+      'ctrl+delete with nothing selected deletes the page without asking',
       (tester) async {
     final lib = FakeLibraryBackend(isConfigured: true);
     const book = BookMetaDto(
@@ -4833,10 +4835,109 @@ void main() {
     await tester.sendKeyUpEvent(LogicalKeyboardKey.delete);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await tester.pumpAndSettle();
-    expect(find.text('Delete page?'), findsOneWidget,
-        reason: 'page-level delete asks first');
-    await tester.tap(find.text('Cancel'));
+    // In-book deletes are confirmation-free by design (undo is the recovery
+    // path) — the last page goes immediately, leaving the book empty.
+    expect(find.text('Delete page?'), findsNothing,
+        reason: 'no confirmation dialog in the editor anymore');
+    expect(lib.pagesByBook['b1'], isEmpty,
+        reason: 'the current page was deleted outright');
+  });
+
+  testWidgets('every page thumbnail offers delete, including the first',
+      (tester) async {
+    final lib = FakeLibraryBackend(isConfigured: true);
+    await lib.addPage('b1'); // two pre-existing pages; boot keeps them
+    await lib.addPage('b1');
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          selectionBackend: FakeSelectionBackend(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(lib.pagesByBook['b1'], hasLength(2));
+
+    // The X must be present on EVERY page card, first included.
+    for (final pid in ['p1', 'p2']) {
+      expect(find.byTooltip('Delete $pid'), findsOneWidget,
+          reason: 'each page thumbnail carries its own delete button');
+    }
+
+    // Deleting the CURRENT (first) page no longer asks and lands on another
+    // page rather than leaving a dead editor.
+    await tester.tap(find.byTooltip('Delete p1'));
     await tester.pumpAndSettle();
     expect(find.text('Delete page?'), findsNothing);
+    expect(lib.pagesByBook['b1']!.map((p) => p.id), ['p2']);
+
+    // ...and deleting down to the LAST page empties the book without a word.
+    await tester.tap(find.byTooltip('Delete p2'));
+    await tester.pumpAndSettle();
+    expect(lib.pagesByBook['b1'], isEmpty,
+        reason: 'deleting all pages is allowed (zero-page book)');
+  });
+
+  testWidgets('sidebar lists each balloon before its own child text',
+      (tester) async {
+    final card = PageThumbnailCard(
+      pageId: 'p1',
+      selected: true,
+      canDelete: true,
+      pageW: 1600,
+      pageH: 2200,
+      tileSize: 256,
+      borders: const [],
+      cellIds: const [],
+      cellsExpanded: false,
+      selectedCellId: null,
+      vertexEdit: false,
+      onSelectPage: () {},
+      onDeletePage: () {},
+      onToggleCells: () {},
+      onSelectCell: (id) {},
+      onToggleVertexEdit: () {},
+      onDeleteCell: (id) {},
+      balloonIds: const ['b1', 'b2'],
+      textIds: const ['t1', 't2', 't3'],
+      childTextIds: const {'t1', 't2'},
+      textParentOf: const {'t1': 'b1', 't2': 'b2'},
+      onSelectTop: (kind, id) {},
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          // Scrollable: the card's column is taller than a test window.
+          body: SingleChildScrollView(child: card),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final ys = <String, double>{};
+    for (var i = 0; i < 2; i++) {
+      ys['balloon$i'] = tester
+          .getTopLeft(find.text('Balloon').at(i))
+          .dy;
+    }
+    for (var i = 0; i < 3; i++) {
+      ys['text$i'] = tester.getTopLeft(find.text('Text').at(i)).dy;
+    }
+    // Required order: b1, t1(child), b2, t2(child), t3(free).
+    expect(ys['balloon0']!, lessThan(ys['text0']!),
+        reason: 'child of balloon 1 follows it');
+    expect(ys['text0']!, lessThan(ys['balloon1']!),
+        reason: 'balloon 2 comes after balloon 1\'s children');
+    expect(ys['balloon1']!, lessThan(ys['text1']!));
+    expect(ys['text1']!, lessThan(ys['text2']!),
+        reason: 'free-standing field trails the balloon-owned ones');
   });
 }

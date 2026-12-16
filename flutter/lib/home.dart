@@ -1737,8 +1737,8 @@ class PageEditorState extends State<PageEditor> {
   }
 
   /// Ctrl+Delete: delete the selected object (cell > balloon > text); with
-  /// nothing selected the object in scope is the page itself, which asks
-  /// first (page ink is purged on delete and cannot be undone).
+  /// nothing selected the object in scope is the page itself. In-book deletes
+  /// never ask for confirmation — undo is the recovery path.
   Future<void> _deleteSelected() async {
     final cid = _selectedCellId;
     if (cid != null) {
@@ -1757,12 +1757,7 @@ class PageEditorState extends State<PageEditor> {
     }
     final pid = _pageId;
     if (pid == null) return;
-    final ok = await _confirmDelete(
-      'Delete page?',
-      'The current page and its ink will be deleted permanently. Page '
-      'deletions cannot be undone.',
-    );
-    if (ok) await _removePage(pid);
+    await _removePage(pid);
   }
 
   // -- slice F: undo / redo ------------------------------------------------
@@ -2053,7 +2048,7 @@ class PageEditorState extends State<PageEditor> {
   }
 
   Future<void> _showPageMenu() async {
-    final canDelete = _pages.length > 1 && _pageId != null;
+    final canDelete = _pageId != null;
     final hasPage = _pageId != null;
     final choice = await showMenu<String>(
       context: context,
@@ -2101,12 +2096,7 @@ class PageEditorState extends State<PageEditor> {
     if (choice == 'new') {
       await _newPage();
     } else if (choice == 'delete' && _pageId != null) {
-      if (await _confirmDelete(
-        'Delete page?',
-        'Page $_pageId and its raster tiles will be deleted permanently.',
-      )) {
-        await _removePage(_pageId!);
-      }
+      await _removePage(_pageId!);
     } else if (choice == 'clear' && _pageId != null) {
       final (ok, removeCells) = await _confirmClearPage();
       if (ok) {
@@ -2687,32 +2677,6 @@ class PageEditorState extends State<PageEditor> {
     super.dispose();
   }
 
-  /// UX-R3-02: confirmation gate for destructive page deletes/clears.
-  Future<bool> _confirmDelete(
-    String title,
-    String body, {
-    String confirmLabel = 'Delete',
-  }) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(title),
-        content: Text(body),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: Text(confirmLabel),
-          ),
-        ],
-      ),
-    );
-    return ok ?? false;
-  }
-
   Future<void> _newPage() async {
     final p = await widget.library.addPage(widget.book.id);
     if (p == null || !mounted) return;
@@ -2720,13 +2684,43 @@ class PageEditorState extends State<PageEditor> {
     await _openPage(p.id);
   }
 
+  /// Deletes any page — including the last one (the book is then empty until
+  /// reopened; `_boot` auto-seeds a fresh first page). In-book deletes are
+  /// confirmation-free by design (user's call: undo is the recovery path).
+  /// When the CURRENT page goes away its live surface is flushed and released
+  /// first, so a later reopen/exit can't race an unawaited save.
   Future<void> _removePage(String id) async {
-    if (_pages.length <= 1) return;
+    final wasCurrent = id == _pageId;
+    if (wasCurrent) {
+      await _feedQ;
+      final c = _ctrl;
+      if (c != null && _drawing) {
+        _drawing = false;
+        _feedQ = _feedQ.then((_) => c.end());
+        await _feedQ;
+      }
+      final s = _surface;
+      _surface = null;
+      _pageId = null;
+      tiles.dispose();
+      tiles = FfiTileImages();
+      if (s != null) {
+        try {
+          await widget.backend.closeSurface(s);
+        } catch (_) {}
+      }
+    }
     await widget.library.deletePage(widget.book.id, id);
     if (!mounted) return;
     final pages = await widget.library.pages(widget.book.id);
     setState(() => _pages = pages);
-    if (id == _pageId && pages.isNotEmpty) {
+    if (pages.isEmpty) {
+      // Zero pages left: hand back to the bookshelf (the caller's onGoHome,
+      // or a plain pop when the editor was launched standalone).
+      widget.onGoHome?.call();
+      return;
+    }
+    if (wasCurrent) {
       await _openPage(pages.first.id);
     }
   }
@@ -5986,7 +5980,7 @@ class PageEditorState extends State<PageEditor> {
                 return PageThumbnailCard(
                   pageId: p.id,
                   selected: isCurrent,
-                  canDelete: _pages.length > 1,
+                  canDelete: true,
                   pageW: pageW,
                   pageH: pageH,
                   tileSize: tileSize,
@@ -5998,15 +5992,7 @@ class PageEditorState extends State<PageEditor> {
                   liveTiles: isCurrent ? tiles : null,
                   cachedThumb: isCurrent ? null : _pageThumbs[p.id],
                   onSelectPage: () => _openPage(p.id),
-                  onDeletePage: () async {
-                    if (await _confirmDelete(
-                      'Delete page?',
-                      'Page ${p.id} and its raster tiles will be '
-                          'deleted permanently.',
-                    )) {
-                      await _removePage(p.id);
-                    }
-                  },
+                  onDeletePage: () => _removePage(p.id),
                   onToggleCells: () => setState(() {
                     if (_expandedCellPages.contains(p.id)) {
                       _expandedCellPages.remove(p.id);
@@ -6069,6 +6055,10 @@ class PageEditorState extends State<PageEditor> {
                   childTextIds: {
                     for (final t in _texts)
                       if (t.parent != null) t.id
+                  },
+                  textParentOf: {
+                    for (final t in _texts)
+                      if (t.parent != null) t.id: t.parent!
                   },
                   selectedTopId: _selectedBalloonId ?? _selectedTextId,
                   onSelectTop: (kind, id) async {
