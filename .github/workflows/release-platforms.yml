@@ -50,7 +50,8 @@ jobs:
         if: steps.guard.outputs.on_main == 'true'
         run: |
           cd flutter && flutter pub get && flutter build apk --release
-          cp flutter/build/app/outputs/flutter-apk/app-release.apk \
+          # Absolute path: this step already cd'd into flutter/.
+          cp "$GITHUB_WORKSPACE/flutter/build/app/outputs/flutter-apk/app-release.apk" \
             "$GITHUB_WORKSPACE/sketchist-android.apk"
       - name: Register the release asset
         if: steps.guard.outputs.on_main == 'true'
@@ -98,7 +99,7 @@ jobs:
           DLL=$(find "$GITHUB_WORKSPACE/rust/target/release" -maxdepth 1 \
             -name '*sketchist_ffi*.dll' | head -1)
           test -n "$DLL"
-          cp "$DLL" flutter/build/windows/x64/runner/Release/
+          cp "$DLL" "$GITHUB_WORKSPACE/flutter/build/windows/x64/runner/Release/"
       - name: Register the release asset
         if: steps.guard.outputs.on_main == 'true'
         shell: bash
