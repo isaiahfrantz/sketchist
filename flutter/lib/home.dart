@@ -928,7 +928,21 @@ class PageEditorState extends State<PageEditor> {
   double _lastVw = -1;
   double _lastVh = -1;
   double _lastScale = 1;
-  double _lastRot = 0;
+  // Two-finger rotate gesture (user spec): rotation requires ONE stationary
+  // finger as the pivot while a second finger/stylus travels up or down
+  // relative to it — a plain pinch (both fingers travelling) must never
+  // rotate the page. Per-pointer start/prev screen positions + local prevs
+  // (for the pivot) of at most two tracked pointers.
+  final Map<int, Offset> _rotAnchorStart = <int, Offset>{};
+  final Map<int, Offset> _rotPrev = <int, Offset>{};
+  final Map<int, Offset> _rotPrevLocal = <int, Offset>{};
+
+  /// Anchor slop: a "stationary" finger may drift up to this many logical px
+  /// from where it landed before the gesture counts as a plain pinch.
+  static const double _kRotateAnchorSlop = 14.0;
+
+  /// Radians of page rotation per logical px of free-finger travel.
+  static const double _kRotateRadPerPx = 0.006;
   // native desktop trackpad pan/zoom state (PointerPanZoomStart/Update/End)
   bool _trackpadPanZoom = false;
   double _lastTrackpadScale = 1;
@@ -4320,6 +4334,46 @@ class PageEditorState extends State<PageEditor> {
     _feedQ = _feedQ.then((_) => c.feed([sample]));
   }
 
+  /// Records pointer-downs for the two-finger rotate gesture (at most two
+  /// anchors are tracked; extra fingers join the pinch only).
+  void _rotatePointerDown(PointerDownEvent e) {
+    if (_rotAnchorStart.length >= 2) return;
+    _rotAnchorStart[e.pointer] = e.position;
+    _rotPrev[e.pointer] = e.position;
+    _rotPrevLocal[e.pointer] = e.localPosition;
+  }
+
+  /// Applies page rotation ONLY for the requested gesture: exactly one
+  /// tracked finger staying put (within [_kRotateAnchorSlop]) while the
+  /// other travels vertically relative to it. The pivot is the midpoint of
+  /// the two fingers' current positions, so the page turns around the
+  /// stationary finger's side of the pair. Both fingers travelling => plain
+  /// pinch/pan, zero rotation.
+  void _rotatePointerMove(PointerMoveEvent e) {
+    final id = e.pointer;
+    if (!_rotAnchorStart.containsKey(id)) return;
+    _rotPrev[id] = e.position;
+    _rotPrevLocal[id] = e.localPosition;
+    if (_rotAnchorStart.length != 2) return;
+    if (_swallowGestureAfterAutoHide || _trackpadPanZoom || _drawing) return;
+    if (_kind != null && _isDrawKind(_kind!)) return;
+    final otherId =
+        _rotAnchorStart.keys.firstWhere((k) => k != id, orElse: () => -1);
+    if (otherId < 0) return;
+    // The pivot finger must still be the stationary one.
+    if ((_rotPrev[otherId]! - _rotAnchorStart[otherId]!).distance >
+        _kRotateAnchorSlop) {
+      return;
+    }
+    final dy = e.position.dy - _rotPrev[id]!.dy;
+    if (dy == 0) return;
+    final a = _rotPrevLocal[otherId]!;
+    final b = e.localPosition;
+    // Down-drag rotates clockwise (negative radians under the viewport's
+    // convention); up-drag mirrors it.
+    vp.rotateAt(-dy * _kRotateRadPerPx, (a.dx + b.dx) / 2, (a.dy + b.dy) / 2);
+  }
+
   bool _isDrawKind(PointerDeviceKind k) =>
       k == PointerDeviceKind.stylus ||
       k == PointerDeviceKind.mouse ||
@@ -4433,6 +4487,7 @@ class PageEditorState extends State<PageEditor> {
                       ),
                       Listener(
                         onPointerDown: (e) {
+                          _rotatePointerDown(e);
                           // The first click while inline-editing only commits
                           // the edit; it does not also act on the canvas.
                           if (_inlineEditTextId != null) {
@@ -4747,6 +4802,7 @@ class PageEditorState extends State<PageEditor> {
                           }
                         },
                         onPointerMove: (e) {
+                          _rotatePointerMove(e);
                           _lastCursorPage = vp.screenToPage(e.localPosition);
                           if (e.kind == PointerDeviceKind.mouse) {
                             _hoverPos.value = e.localPosition;
@@ -4882,7 +4938,10 @@ class PageEditorState extends State<PageEditor> {
                           }
                           if (_drawing) _feedSample(e);
                         },
-                        onPointerUp: (_) {
+                        onPointerUp: (e) {
+                          _rotAnchorStart.remove(e.pointer);
+                          _rotPrev.remove(e.pointer);
+                          _rotPrevLocal.remove(e.pointer);
                           if (_swallowGestureAfterAutoHide) {
                             _swallowGestureAfterAutoHide = false;
                             return;
@@ -4993,7 +5052,10 @@ class PageEditorState extends State<PageEditor> {
                             }
                           }
                         },
-                        onPointerCancel: (_) {
+                        onPointerCancel: (e) {
+                          _rotAnchorStart.remove(e.pointer);
+                          _rotPrev.remove(e.pointer);
+                          _rotPrevLocal.remove(e.pointer);
                           _swallowGestureAfterAutoHide = false;
                           _freehandDrawing = false;
                           if (_activeCellHandle != null) {
@@ -5094,7 +5156,6 @@ class PageEditorState extends State<PageEditor> {
                         child: GestureDetector(
                           onScaleStart: (_) {
                             _lastScale = 1;
-                            _lastRot = 0;
                           },
                           onScaleUpdate: (s) {
                             if (_swallowGestureAfterAutoHide) return;
@@ -5119,12 +5180,10 @@ class PageEditorState extends State<PageEditor> {
                               vp.zoomAt(s.scale / _lastScale,
                                   s.localFocalPoint.dx, s.localFocalPoint.dy);
                             }
-                            if (s.rotation != _lastRot) {
-                              vp.rotateAt(s.rotation - _lastRot,
-                                  s.localFocalPoint.dx, s.localFocalPoint.dy);
-                            }
+                            // No rotation here anymore: pinch is pinch only —
+                            // rotating needs the anchor+free-finger gesture
+                            // (_rotatePointerMove).
                             _lastScale = s.scale > 0 ? s.scale : 1;
-                            _lastRot = s.rotation;
                           },
                           child: RepaintBoundary(
                             child: RasterPane(
