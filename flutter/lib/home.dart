@@ -2846,14 +2846,14 @@ class PageEditorState extends State<PageEditor> {
         ),
       ],
     );
-    if (type != null) {
-      // Selecting a balloon type arms placement: the cursor becomes the
-      // balloon glyph and a canvas click places it (stamp-style).
-      setState(() {
-        _pendingBalloon = type;
-        _mode = 'letter';
-      });
-    }
+    // Selecting a balloon type arms placement: the cursor becomes the
+    // balloon glyph and a canvas click places it (stamp-style). Dismissing
+    // the list without choosing still arms the normal (speech) balloon —
+    // entering the balloon tool always leaves a type selected.
+    setState(() {
+      _pendingBalloon = type ?? BalloonType.speech;
+      _mode = 'letter';
+    });
   }
 
   /// Creates a balloon of [type] centered on page point [p] (tap-to-place).

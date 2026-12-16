@@ -4079,6 +4079,52 @@ void main() {
     );
   });
 
+  testWidgets('dismissing the balloon type list still arms the speech bubble',
+      (tester) async {
+    final lettering = FakeLetteringBackend();
+    final lib = FakeLibraryBackend(isConfigured: true);
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          lettering: lettering,
+          selectionBackend: FakeSelectionBackend(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Open the balloon toolbar menu, then dismiss it WITHOUT choosing.
+    await tester.tap(find.byKey(const Key('balloon-button')));
+    await tester.pumpAndSettle();
+    expect(find.text('Speech bubble'), findsOneWidget);
+    await tester.tapAt(const Offset(5, 400));
+    await tester.pumpAndSettle();
+    expect(find.text('Speech bubble'), findsNothing, reason: 'menu closed');
+
+    // The balloon tool is armed with the normal (speech) type: a canvas
+    // click places a speech balloon + its child lettering.
+    final canvas = tester.getRect(find.byType(RasterPane));
+    final gesture = await tester.startGesture(
+      Offset(canvas.left + 300, canvas.top + 250),
+      kind: PointerDeviceKind.mouse,
+    );
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(lettering.added, hasLength(2),
+        reason: 'speech balloon + child text field are placed');
+    expect(lettering.added.first, contains('"balloonType":"speech"'),
+        reason: 'dismissal without a choice falls back to the speech bubble');
+  });
+
   testWidgets('speech-bubble toolbar adds a balloon top object (letter mode)',
       (tester) async {
     final lettering = FakeLetteringBackend();
