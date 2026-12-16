@@ -6,8 +6,10 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
+import 'balloons.dart';
 import 'bridge/selection.dart';
 import 'raster.dart';
+import 'text_fields.dart';
 import 'viewport.dart';
 
 /// Crisp GIMP-inspired tool icon widget: renders custom vector glyphs for the
@@ -708,6 +710,8 @@ class PageThumbnailCard extends StatelessWidget {
     required this.vertexEdit,
     this.liveTiles,
     this.cachedThumb,
+    this.topBalloons = const [],
+    this.topTexts = const [],
     required this.onSelectPage,
     required this.onDeletePage,
     required this.onToggleCells,
@@ -748,6 +752,11 @@ class PageThumbnailCard extends StatelessWidget {
   final VoidCallback onToggleVertexEdit;
   final ValueChanged<String>? onStyleCell;
   final ValueChanged<String> onDeleteCell;
+
+  /// Lettering top objects on this page (balloons first, then text fields) so
+  /// the thumbnail shows bubbles/text too, not just ink + cell borders.
+  final List<BalloonSpec> topBalloons;
+  final List<TextFieldSpec> topTexts;
 
   /// Top objects (balloons / text fields) on this page, listed like cells so
   /// their border / on-top / gutter can be tuned from the sidebar.
@@ -799,6 +808,8 @@ class PageThumbnailCard extends StatelessWidget {
                       borderRadius: BorderRadius.circular(3),
                       child: CustomPaint(
                         painter: _PageThumbPainter(
+                            topBalloons: topBalloons,
+                            topTexts: topTexts,
                           pageW: pageW,
                           pageH: pageH,
                           tileSize: tileSize,
@@ -1178,7 +1189,13 @@ class _PageThumbPainter extends CustomPainter {
     required this.liveTiles,
     required this.cachedThumb,
     required this.borders,
+    this.topBalloons = const [],
+    this.topTexts = const [],
   }) : super(repaint: liveTiles?.notifier);
+
+  /// Identity viewport: the lettering painters take a vp only for handle
+  /// sizing; unselected drawing uses pure page-space geometry.
+  static final CanvasViewport _thumbVp = CanvasViewport();
 
   final double pageW;
   final double pageH;
@@ -1186,6 +1203,8 @@ class _PageThumbPainter extends CustomPainter {
   final TileImages? liveTiles;
   final ui.Image? cachedThumb;
   final List<List<Offset>> borders;
+  final List<BalloonSpec> topBalloons;
+  final List<TextFieldSpec> topTexts;
 
   static final Paint _imgPaint = Paint()..filterQuality = FilterQuality.low;
 
@@ -1219,6 +1238,17 @@ class _PageThumbPainter extends CustomPainter {
         _imgPaint,
       );
     }
+    if (topBalloons.isNotEmpty || topTexts.isNotEmpty) {
+      canvas.save();
+      canvas.scale(sx, sy);
+      for (final b in topBalloons) {
+        paintBalloonBody(canvas, b, vp: _thumbVp);
+      }
+      for (final t in topTexts) {
+        paintTextFieldBody(canvas, t, vp: _thumbVp);
+      }
+      canvas.restore();
+    }
     if (borders.isNotEmpty) {
       canvas.save();
       canvas.scale(sx, sy);
@@ -1239,7 +1269,9 @@ class _PageThumbPainter extends CustomPainter {
   bool shouldRepaint(_PageThumbPainter old) =>
       old.liveTiles != liveTiles ||
       old.cachedThumb != cachedThumb ||
-      old.borders != borders;
+      old.borders != borders ||
+      old.topBalloons.length != topBalloons.length ||
+      old.topTexts.length != topTexts.length;
 }
 
 /// Snapshot the active page's raster tiles into a small thumbnail [ui.Image]

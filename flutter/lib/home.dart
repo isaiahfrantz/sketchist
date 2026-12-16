@@ -775,6 +775,23 @@ class PageEditorState extends State<PageEditor> {
   bool _swallowGestureAfterAutoHide = false;
   final Map<String, ui.Image> _pageThumbs = <String, ui.Image>{};
   final Map<String, List<String>> _cellsByPage = <String, List<String>>{};
+
+  /// Per-page lettering objects (raw JSON), mirroring `_cellsByPage` so the
+  /// sidebar thumbnails can draw balloons/text fields on NON-current pages
+  /// too — not just ink + cell borders.
+  final Map<String, List<String>> _topsByPage = <String, List<String>>{};
+
+  /// Keeps the thumbnail cache for the current page in sync with what's
+  /// actually placed/edited/deleted there (cheap: re-serializes the parsed
+  /// specs already in memory).
+  void _cacheCurrentTops() {
+    final pid = _pageId;
+    if (pid == null) return;
+    _topsByPage[pid] = [
+      for (final b in _balloons) b.toJson(),
+      for (final t in _texts) t.toJson(),
+    ];
+  }
   final Map<String, List<List<Offset>>> _bordersByPage =
       <String, List<List<Offset>>>{};
   final Set<String> _expandedCellPages = <String>{};
@@ -1803,12 +1820,14 @@ class PageEditorState extends State<PageEditor> {
     if (s == null) return;
     final dirty = await widget.backend.undo(s);
     if (dirty.isNotEmpty) await tiles.uploadDirty(dirty, tileSize);
+    _scheduleThumbRefresh();
     await _refreshHistory();
   }
 
   /// Gutter clip (slice I): ink inside the content box but outside every
   /// cell is cleared in the surface; run after strokes and cell changes.
   Future<void> _clipGutters() async {
+    _scheduleThumbRefresh();
     final s = _surface;
     final pid = _pageId;
     if (s == null || pid == null) return;
@@ -1819,6 +1838,36 @@ class PageEditorState extends State<PageEditor> {
     } catch (_) {
       // native lib absent (widget tests): clipping is a no-op there
     }
+  }
+
+  Timer? _thumbRefreshTimer;
+
+  /// Sidebar thumbnails lagged behind the page whenever marks were made or
+  /// removed between page switches (thumbs were only captured when LEAVING
+  /// a page). Debounce-capture the current page shortly after edits settle
+  /// (~0.6s) so the sidebar stays accurate at a reasonable rate without
+  /// re-rasterizing per stroke event.
+  void _scheduleThumbRefresh() {
+    _thumbRefreshTimer?.cancel();
+    _thumbRefreshTimer = Timer(const Duration(milliseconds: 600), () {
+      _refreshCurrentThumb();
+    });
+  }
+
+  Future<void> _refreshCurrentThumb() async {
+    final pid = _pageId;
+    if (pid == null || !mounted) return;
+    final thumb = await capturePageThumbnail(
+      tiles: tiles,
+      pageW: pageW,
+      pageH: pageH,
+      tileSize: tileSize,
+    );
+    if (!mounted || _pageId != pid || thumb == null) return;
+    setState(() {
+      _pageThumbs[pid]?.dispose();
+      _pageThumbs[pid] = thumb;
+    });
   }
 
   Future<void> _redo() async {
@@ -1837,6 +1886,7 @@ class PageEditorState extends State<PageEditor> {
     if (s == null) return;
     final dirty = await widget.backend.redo(s);
     if (dirty.isNotEmpty) await tiles.uploadDirty(dirty, tileSize);
+    _scheduleThumbRefresh();
     await _refreshHistory();
   }
 
@@ -2454,10 +2504,15 @@ class PageEditorState extends State<PageEditor> {
       if (p.id == first) continue;
       final cj = await widget.library.cells(widget.book.id, p.id);
       final borders = await _bordersFor(cj);
+      List<String> tj = const [];
+      try {
+        tj = await widget.lettering.objects(widget.book.id, p.id);
+      } catch (_) {}
       if (!mounted) return;
       setState(() {
         _cellsByPage[p.id] = cj;
         _bordersByPage[p.id] = borders;
+        _topsByPage[p.id] = tj;
       });
     }
   }
@@ -2661,6 +2716,7 @@ class PageEditorState extends State<PageEditor> {
 
   @override
   void dispose() {
+    _thumbRefreshTimer?.cancel();
     _antsTimer?.cancel();
     _antsTimer = null;
     _keyFocus.dispose();
@@ -2726,6 +2782,9 @@ class PageEditorState extends State<PageEditor> {
     }
     await widget.library.deletePage(widget.book.id, id);
     if (!mounted) return;
+    _pageThumbs[id]?.dispose();
+    _pageThumbs.remove(id);
+    _topsByPage.remove(id);
     final pages = await widget.library.pages(widget.book.id);
     setState(() => _pages = pages);
     if (pages.isEmpty) {
@@ -2764,6 +2823,24 @@ class PageEditorState extends State<PageEditor> {
     await _clipGutters();
   }
 
+  /// Parses a cached per-page tops JSON list into (balloons, text fields);
+  /// null when there is nothing cached for that page.
+  (List<BalloonSpec>, List<TextFieldSpec>)? _parseTopsJson(List<String>? json) {
+    if (json == null || json.isEmpty) return null;
+    final balloons = <BalloonSpec>[];
+    final texts = <TextFieldSpec>[];
+    for (final raw in json) {
+      final b = BalloonSpec.tryParse(raw);
+      if (b != null) {
+        balloons.add(b);
+        continue;
+      }
+      final t = TextFieldSpec.tryParse(raw);
+      if (t != null) texts.add(t);
+    }
+    return (balloons, texts);
+  }
+
   /// Reloads the page's balloon top objects (M5 lettering).
   Future<void> _refreshBalloons() async {
     final pid = _pageId;
@@ -2776,6 +2853,7 @@ class PageEditorState extends State<PageEditor> {
       // no balloons rather than failing the whole page open.
     }
     if (!mounted) return;
+    _topsByPage[pid] = json;
     final balloons = <BalloonSpec>[];
     final texts = <TextFieldSpec>[];
     final order = <String>[];
@@ -2918,6 +2996,7 @@ class PageEditorState extends State<PageEditor> {
 
   /// Persists a balloon move / tail drag (called on pointer release).
   Future<void> _persistBalloon(String id) async {
+    _cacheCurrentTops();
     final pid = _pageId;
     if (pid == null) return;
     final b = _balloons.where((b) => b.id == id).toList();
@@ -3240,6 +3319,7 @@ class PageEditorState extends State<PageEditor> {
   }
 
   Future<void> _persistText(String id) async {
+    _cacheCurrentTops();
     final pid = _pageId;
     if (pid == null) return;
     final t = _texts.where((t) => t.id == id).toList();
@@ -3753,6 +3833,7 @@ class PageEditorState extends State<PageEditor> {
       _topOrder =
           _topOrder.where((i) => i != id && !childIds.contains(i)).toList();
     });
+    _cacheCurrentTops();
   }
 
   /// Select tool as general object interactor: grab a cell gizmo handle, a
@@ -6053,6 +6134,12 @@ class PageEditorState extends State<PageEditor> {
                   vertexEdit: _vertexEdit,
                   liveTiles: isCurrent ? tiles : null,
                   cachedThumb: isCurrent ? null : _pageThumbs[p.id],
+                  topBalloons: isCurrent
+                      ? _balloons
+                      : _parseTopsJson(_topsByPage[p.id])?.$1 ?? const [],
+                  topTexts: isCurrent
+                      ? _texts
+                      : _parseTopsJson(_topsByPage[p.id])?.$2 ?? const [],
                   onSelectPage: () => _openPage(p.id),
                   onDeletePage: () => _removePage(p.id),
                   onToggleCells: () => setState(() {
