@@ -3049,14 +3049,17 @@ class PageEditorState extends State<PageEditor> {
       final ny = center.dy - b.h / 2;
       final dx = nx - b.x;
       final dy = ny - b.y;
-      _balloons[i] = b.copyWith(x: nx, y: ny);
+      if (dx == 0 && dy == 0) return;
+      // Moving the balloon carries its tail along unchanged — the pointer
+      // keeps pointing at the speaker. Elongating/aiming the tail is the
+      // TAIL handle's job (_dragBalloonTail below), not body drags.
+      _balloons[i] = b.copyWith(
+          x: nx, y: ny, tailX: b.tailX + dx, tailY: b.tailY + dy);
       // Attached text fields ride along with their balloon.
-      if (dx != 0 || dy != 0) {
-        for (var j = 0; j < _texts.length; j++) {
-          if (_texts[j].parent == b.id) {
-            _texts[j] = _texts[j].copyWith(
-                x: _texts[j].x + dx, y: _texts[j].y + dy);
-          }
+      for (var j = 0; j < _texts.length; j++) {
+        if (_texts[j].parent == b.id) {
+          _texts[j] = _texts[j].copyWith(
+              x: _texts[j].x + dx, y: _texts[j].y + dy);
         }
       }
     }

@@ -4680,6 +4680,24 @@ void main() {
     expect(lettering.updated, isNotEmpty,
         reason: 'select-mode drag on a balloon grabs and moves it');
     expect(backend.begunTools, isEmpty, reason: 'select must never draw');
+
+    // Moving the balloon carries its tail along UNCHANGED (the pointer keeps
+    // pointing at the speaker); only the tail handle stretches it.
+    final balloonBefore = jsonDecode(lettering.added.first) as Map;
+    final movedBalloonJson = lettering.updated.lastWhere(
+        (u) => u.contains('"kind":"balloon"'));
+    final balloonAfter = jsonDecode(movedBalloonJson) as Map;
+    double tailOffset(Map m, String kx, String ky) =>
+        (m[ky] as num).toDouble() - (m[kx] as num).toDouble();
+    expect(
+        tailOffset(balloonAfter, 'x', 'tailX') -
+            tailOffset(balloonBefore, 'x', 'tailX'),
+        closeTo(0, 0.01),
+        reason: 'body drag translates the tail with the balloon');
+    expect(
+        tailOffset(balloonAfter, 'y', 'tailY') -
+            tailOffset(balloonBefore, 'y', 'tailY'),
+        closeTo(0, 0.01));
   });
 
   testWidgets('cursor active-point dot uses the current tool colour',
