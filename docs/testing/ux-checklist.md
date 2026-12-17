@@ -1,10 +1,10 @@
 # UX checklist (human layer)
 
-Automation (`pnpm test:e2e`, stylus-lab) proves the UI *behaves*; this checklist
+Automation (`just container-test`) proves the UI *behaves*; this checklist
 covers what it cannot judge — *feel, ergonomics, discoverability*. Run it per
-milestone and per real device; record results in `device-matrix.md` and export
-the stylus-lab JSON (`docs/testing/probes/`). A window run: `pnpm dev:web`
-(browser) or `pnpm --filter desktop dev` (desktop shell).
+milestone and per real device; record results in `device-matrix.md`. A window
+run: `just dev` (Linux debug, hot reload) or `just container-run` (relocatable
+release bundle).
 
 ## 1. Drawing feel (per tool — all 10 + any imported pack)
 - [ ] Slow stroke: smooth, no jitter or dabbing artifacts
@@ -38,10 +38,10 @@ the stylus-lab JSON (`docs/testing/probes/`). A window run: `pnpm dev:web`
 - [ ] Exported PNG/CBZ/PDF/webtoon match what was on screen (spot-check one)
 
 ## 6. Performance feel (on target hardware, not just headless)
-- [ ] No visible input→pixel lag on a typical page (stylus-lab: input→frame p50/p95)
+- [ ] No visible input→pixel lag on a typical page (native cap: the 8 ms frame benchmark, HANDOVER Remaining #1)
 - [ ] Long session (30+ min, many pages/cells): no slowdown or memory growth
-- [ ] iPad/WKWebView: the real target — verify early on real hardware (DESIGN §6.19)
+- [ ] iPad (iOS build via rented Mac/CI, DESIGN §8): the real target — verify early on real hardware
 
 ## Recording
-Date · device/OS · browser/shell · session type · notes · stylus-lab export path.
-Failures that are *functional* become E2E checks; *feel* notes stay here + matrix.
+Date · device/OS · build (debug/release) · session type · notes.
+Failures that are *functional* become widget/E2E tests; *feel* notes stay here + matrix.
