@@ -24,18 +24,21 @@ fn push_u32(out: &mut Vec<u8>, v: u32) {
     out.extend_from_slice(&v.to_le_bytes());
 }
 
-/// CRC-32 (IEEE 802.3) — the zip per-entry checksum. The table is rebuilt
-/// per call (2 KiB of work, negligible next to the deflate pass); no globals,
-/// thread-safe by construction.
+/// CRC-32 (IEEE 802.3) — the zip per-entry checksum. The table is built once
+/// per process (`OnceLock`) and shared by every entry/call.
 fn crc32(data: &[u8]) -> u32 {
-    let mut table = [0u32; 256];
-    for (i, slot) in table.iter_mut().enumerate() {
-        let mut c = i as u32;
-        for _ in 0..8 {
-            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+    static TABLE: std::sync::OnceLock<[u32; 256]> = std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let mut t = [0u32; 256];
+        for (i, slot) in t.iter_mut().enumerate() {
+            let mut c = i as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+            *slot = c;
         }
-        *slot = c;
-    }
+        t
+    });
     let mut crc = 0xFFFF_FFFFu32;
     for &b in data {
         crc = table[((crc ^ b as u32) & 0xFF) as usize] ^ (crc >> 8);

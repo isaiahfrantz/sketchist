@@ -25,7 +25,11 @@ use sketchist_storage::PageStore;
 const LEGACY_PROVIDERS_PATH: &str = "settings/providers.json";
 
 fn providers_config_path() -> std::path::PathBuf {
-    crate::library::config_dir().join("providers.json")
+    let dir = crate::library::config_dir();
+    // SEC-TOFU-01: pin SFTP host keys next to the provider credentials
+    // (every provider/sync entry point resolves this path first).
+    sketchist_storage::providers::set_sftp_host_key_file(dir.join("sftp_known_hosts"));
+    dir.join("providers.json")
 }
 
 fn read_providers_file(p: &std::path::Path) -> Option<serde_json::Value> {

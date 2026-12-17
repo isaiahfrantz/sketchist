@@ -1489,29 +1489,159 @@ impl RemoteStore for NullRemote {
     }
 }
 
+// ── SEC-TOFU-01 — SFTP known-hosts pinning ────────────────────────
+/// Pin-file location; overridable once by the app layer (tests / custom
+/// config dirs). Default mirrors `sketchist-ffi`'s XDG config dir choice.
+static HOST_KEY_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+pub fn set_sftp_host_key_file(path: std::path::PathBuf) {
+    let _ = HOST_KEY_FILE.set(path);
+}
+
+fn host_key_file() -> std::path::PathBuf {
+    if let Some(p) = HOST_KEY_FILE.get() {
+        return p.clone();
+    }
+    let base = std::env::var("XDG_CONFIG_HOME")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var("HOME").ok().map(|h| std::path::Path::new(&h).join(".config")))
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    base.join("sketchist").join("sftp_known_hosts")
+}
+
+/// Pinned-key decision (pure; unit-tested).
+pub enum TofuVerdict {
+    /// First contact: accept and pin.
+    AcceptNew,
+    /// Matches the pinned fingerprint.
+    Trust,
+    /// Key changed / duplicated pin — refuse.
+    Reject(String),
+}
+
+fn tofu_verdict(pins: &[(String, String)], hostport: &str, fp_hex: &str) -> TofuVerdict {
+    let matching: Vec<&str> = pins
+        .iter()
+        .filter(|(h, _)| h == hostport)
+        .map(|(_, f)| f.as_str())
+        .collect();
+    match matching.as_slice() {
+        [] => TofuVerdict::AcceptNew,
+        [one] if *one == fp_hex => TofuVerdict::Trust,
+        _ => TofuVerdict::Reject(format!(
+            "SFTP host key for {hostport} CHANGED (possible man-in-the-middle). \n\
+             pinned: {}\n  got: {fp_hex}\n\
+             If this change is legitimate, delete the {hostport} line from {}",
+            matching.join(" | "),
+            host_key_file().display()
+        )),
+    }
+}
+
+/// TOFU handler: compares the server key's SHA-256 fingerprint against the
+/// pin file; pins on first sight, aborts on mismatch. Detailed rejection
+/// reasons are stashed in `reject` (russh's Error enum carries no payload we
+/// can surface) and re-raised by [`SftpStore::run`].
+struct SftpTofu {
+    hostport: String,
+    reject: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl russh::client::Handler for SftpTofu {
+    type Error = russh::Error;
+
+    async fn check_server_key(
+        &mut self,
+        server_public_key: &russh::keys::PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        let fp = server_public_key
+            .public_key()
+            .fingerprint(russh::keys::HashAlg::Sha256)
+            .to_string();
+        let path = host_key_file();
+        let existing = std::fs::read_to_string(&path).unwrap_or_default();
+        let pins: Vec<(String, String)> = existing
+            .lines()
+            .filter_map(|l| l.trim().split_once(' ').map(|(h, f)| (h.to_string(), f.split_whitespace().next().unwrap_or("").to_string())))
+            .collect();
+        match tofu_verdict(&pins, &self.hostport, &fp) {
+            TofuVerdict::Trust => Ok(true),
+            TofuVerdict::AcceptNew => {
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                use std::io::Write;
+                match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                    Ok(mut f) => {
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+                        }
+                        let _ = writeln!(f, "{} {}", self.hostport, fp);
+                        Ok(true)
+                    }
+                    // Cannot persist the pin → do not silently run unpinned.
+                    Err(e) => {
+                        *self.reject.lock().unwrap() = Some(format!(
+                            "cannot write SFTP host-key pins to {}: {e}",
+                            path.display()
+                        ));
+                        Err(russh::Error::Inconsistent)
+                    }
+                }
+            }
+            TofuVerdict::Reject(msg) => {
+                *self.reject.lock().unwrap() = Some(msg);
+                Err(russh::Error::Inconsistent)
+            }
+        }
+    }
+}
 /// SFTP endpoint store — pure-Rust SSH (`russh`) behind a per-operation
 /// blocking bridge: the provider surface is sync (FFI side) and one fresh
 /// session per operation keeps that trivial at comic-library volumes.
-/// Password auth; host keys are accepted unverified (TOFU pinning is a
-/// follow-up — the TS-era Electron SFTP had known-hosts TOFU). The URL's
-/// optional path component scopes every operation under it.
+/// Password auth with **known-hosts TOFU** (SEC-TOFU-01, restoring the
+/// behavior the TS-era Electron SFTP had): the first connection to a host
+/// pins its key fingerprint in the pin file; any later key change aborts
+/// the connection with a remediation message until the stale line is
+/// removed. The URL's optional path component scopes every operation.
 pub struct SftpStore {
     url: String,
     user: String,
     pass: String,
 }
 
-/// Handler accepting any server key (see [`SftpStore`]).
-struct SftpAcceptKeys;
+#[cfg(test)]
+mod tofu_tests {
+    use super::*;
 
-impl russh::client::Handler for SftpAcceptKeys {
-    type Error = russh::Error;
+    #[test]
+    fn first_contact_pins() {
+        assert!(matches!(tofu_verdict(&[], "nas:22", "aa"), TofuVerdict::AcceptNew));
+    }
 
-    async fn check_server_key(
-        &mut self,
-        _server_public_key: &russh::keys::PublicKeyOrCertificate,
-    ) -> Result<bool, Self::Error> {
-        Ok(true)
+    #[test]
+    fn pinned_match_trusts() {
+        let pins = vec![("nas:22".to_string(), "aa".to_string()), ("other:22".to_string(), "bb".to_string())];
+        assert!(matches!(tofu_verdict(&pins, "nas:22", "aa"), TofuVerdict::Trust));
+    }
+
+    #[test]
+    fn changed_key_rejects() {
+        let pins = vec![("nas:22".to_string(), "aa".to_string())];
+        match tofu_verdict(&pins, "nas:22", "zz") {
+            TofuVerdict::Reject(msg) => assert!(msg.contains("CHANGED") && msg.contains("nas:22")),
+            _ => panic!("expected Reject"),
+        }
+    }
+
+    #[test]
+    fn duplicate_pins_reject() {
+        let pins = vec![("nas:22".to_string(), "aa".to_string()), ("nas:22".to_string(), "bb".to_string())];
+        assert!(matches!(tofu_verdict(&pins, "nas:22", "aa"), TofuVerdict::Reject(_)));
     }
 }
 
@@ -1552,14 +1682,28 @@ impl SftpStore {
             .enable_all()
             .build()
             .map_err(|e| format!("sftp runtime: {e}"))?;
+        let reject = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
         rt.block_on(async move {
-            let mut handle = russh::client::connect(
+            let mut handle = match russh::client::connect(
                 std::sync::Arc::new(russh::client::Config::default()),
                 (host.as_str(), port),
-                SftpAcceptKeys,
+                SftpTofu {
+                    hostport: format!("{host}:{port}"),
+                    reject: reject.clone(),
+                },
             )
             .await
-            .map_err(|e| format!("sftp connect {host}:{port}: {e}"))?;
+            {
+                Ok(h) => h,
+                Err(e) => {
+                    // Surface the TOFU verdict (changed key, unwritable pin
+                    // file) verbatim when the handler stashed one.
+                    if let Some(msg) = reject.lock().unwrap().take() {
+                        return Err(msg);
+                    }
+                    return Err(format!("sftp connect {host}:{port}: {e}"));
+                }
+            };
             if !matches!(
                 handle
                     .authenticate_password(&user, &pass)
