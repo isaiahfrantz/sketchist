@@ -8,7 +8,7 @@
 3. **Log real decisions.** Non-obvious technical choices (framework, format, rendering, deps) get a dated entry in DESIGN.md §11 Decision log.
 4. **No scope creep past §6 "non-goals"** without updating DESIGN.md first.
 5. **Flutter desktop (Linux) is the dev/test target; the podman container is the canonical Dart path** (`just container-test`) because host SDK versions drift. Do not add platform-specific behavior without a fallback that works on desktop; mobile (Android/iOS) is a first-class Flutter target — verify with capability probes and real-device runs, not assumptions.
-6. **Commit after every phase/milestone** (and any chunk of work that leaves the gates green) so git history tracks progress. A remote exists (`origin` = `github.com/isaiahfrantz/sketchist`); pushing is outward-facing — confirm with the user first. CI (`.github/workflows/ci.yml`) runs Rust clippy+test and Flutter analyze+test on push.
+6. **Commit after every phase/milestone** (and any chunk of work that leaves the gates green) so git history tracks progress. A remote exists (`origin` = `github.com/isaiahfrantz/sketchist`, public since 2026-12-17); pushing is outward-facing — confirm with the user first. `main` is protected (PR + owner approval + green CI + strict-sync required; owner cannot bypass) — land work via PRs from topic branches, never direct pushes to `main`. CI (`.github/workflows/ci.yml`) runs Rust clippy+test and Flutter analyze+test on push.
 
 ## Repo layout
 - `DESIGN.md` — living plan (scope, architecture, roadmap, decision log)
