@@ -39,9 +39,14 @@ pub struct TileGrid {
 /// Tile before-images / snapshots keyed "tx,ty".
 pub type TileImages = HashMap<String, Vec<u8>>;
 
-/// JS `Math.round` semantics: floor(x + 0.5), clamped to a byte.
+/// JS `Math.round` semantics in f32: floor(x + 0.5), clamped to a byte.
+/// The TS-parity contract died with the TS app (`f005dbe`); pixel math now
+/// runs in f32 for throughput. Determinism is preserved: every operation is
+/// a correctly-rounded IEEE-754 f32 (+ − × ÷ sqrt floor), so identical
+/// inputs still yield identical bytes on every target. Output may differ by
+/// ~1 LSB from the retired f64 blend — goldens were re-baselined.
 #[inline]
-fn js_round(v: f64) -> u8 {
+fn js_round32(v: f32) -> u8 {
     let r = (v + 0.5).floor();
     if r <= 0.0 {
         0
@@ -158,11 +163,17 @@ impl TileGrid {
         self.mark_dirty(i);
     }
 
-    /// PERF-04: zero-allocation source-over / destination-out blend of one dab
-    /// pixel — bit-identical to the TS `blendPixel` (old getPixel+setPixel math).
+    /// PERF-04 + F32-01: zero-allocation source-over / destination-out blend
+    /// of one dab pixel, computed entirely in f32 (see `js_round32`). Kept
+    /// mathematically identical to the `blend_row` fast path: both run this
+    /// exact op sequence, so batch/live outputs match bit-for-bit.
     #[allow(clippy::too_many_arguments)]
     pub fn blend_pixel(&mut self, x: i32, y: i32, r: u8, g: u8, b: u8, a: f64, eraser: bool) {
-        if !self.in_page(x, y) || a <= 0.001 {
+        if !self.in_page(x, y) {
+            return;
+        }
+        let a = a as f32;
+        if a <= 0.001 {
             return;
         }
         let (tx, ty) = self.tile_coords_at(x, y);
@@ -179,16 +190,16 @@ impl TileGrid {
         let lx = (x - tx as i32 * ts) as usize;
         let ly = (y - ty as i32 * ts) as usize;
         let o = (ly * ts as usize + lx) * 4;
-        let da = t[o + 3] as f64 / 255.0;
+        let da = t[o + 3] as f32 / 255.0;
         if eraser {
-            t[o + 3] = js_round(da * (1.0 - a) * 255.0);
+            t[o + 3] = js_round32(da * (1.0 - a) * 255.0);
         } else {
             let na = a + da * (1.0 - a);
             let inv = if na == 0.0 { 1.0 } else { na };
-            t[o] = js_round((r as f64 * a + t[o] as f64 * da * (1.0 - a)) / inv);
-            t[o + 1] = js_round((g as f64 * a + t[o + 1] as f64 * da * (1.0 - a)) / inv);
-            t[o + 2] = js_round((b as f64 * a + t[o + 2] as f64 * da * (1.0 - a)) / inv);
-            t[o + 3] = js_round(na * 255.0);
+            t[o] = js_round32((r as f32 * a + t[o] as f32 * da * (1.0 - a)) / inv);
+            t[o + 1] = js_round32((g as f32 * a + t[o + 1] as f32 * da * (1.0 - a)) / inv);
+            t[o + 2] = js_round32((b as f32 * a + t[o + 2] as f32 * da * (1.0 - a)) / inv);
+            t[o + 3] = js_round32(na * 255.0);
         }
         self.mark_dirty(i);
     }
@@ -220,8 +231,10 @@ impl TileGrid {
 
     /// Row-span blend fast path (frame-budget work): one tile lookup and one
     /// dirty mark per span instead of per pixel, with the EXACT `blend_pixel`
-    /// math so output stays bit-identical. Falls back to per-pixel blending
-    /// while a batch snapshot is active so undo snapshots stay exact.
+    /// f32 math so output stays bit-identical. Falls back to per-pixel
+    /// blending while a batch snapshot is active so undo snapshots stay
+    /// exact (the f32 closure value widens to f64 losslessly and narrows
+    /// back identically inside `blend_pixel`).
     #[allow(clippy::too_many_arguments)]
     pub fn blend_row<F>(
         &mut self,
@@ -234,7 +247,7 @@ impl TileGrid {
         eraser: bool,
         alpha: F,
     ) where
-        F: Fn(i32) -> f64,
+        F: Fn(i32) -> f32,
     {
         if y < 0 || y >= self.size.height as i32 {
             return;
@@ -246,7 +259,7 @@ impl TileGrid {
         }
         if self.batch.is_some() {
             for x in x0..=x1 {
-                self.blend_pixel(x, y, r, g, b, alpha(x), eraser);
+                self.blend_pixel(x, y, r, g, b, alpha(x) as f64, eraser);
             }
             return;
         }
@@ -269,16 +282,16 @@ impl TileGrid {
                     continue;
                 }
                 let o = (base + (px - tx * ts) as usize) * 4;
-                let da = t[o + 3] as f64 / 255.0;
+                let da = t[o + 3] as f32 / 255.0;
                 if eraser {
-                    t[o + 3] = js_round(da * (1.0 - a) * 255.0);
+                    t[o + 3] = js_round32(da * (1.0 - a) * 255.0);
                 } else {
                     let na = a + da * (1.0 - a);
                     let inv = if na == 0.0 { 1.0 } else { na };
-                    t[o] = js_round((r as f64 * a + t[o] as f64 * da * (1.0 - a)) / inv);
-                    t[o + 1] = js_round((g as f64 * a + t[o + 1] as f64 * da * (1.0 - a)) / inv);
-                    t[o + 2] = js_round((b as f64 * a + t[o + 2] as f64 * da * (1.0 - a)) / inv);
-                    t[o + 3] = js_round(na * 255.0);
+                    t[o] = js_round32((r as f32 * a + t[o] as f32 * da * (1.0 - a)) / inv);
+                    t[o + 1] = js_round32((g as f32 * a + t[o + 1] as f32 * da * (1.0 - a)) / inv);
+                    t[o + 2] = js_round32((b as f32 * a + t[o + 2] as f32 * da * (1.0 - a)) / inv);
+                    t[o + 3] = js_round32(na * 255.0);
                 }
                 wrote = true;
                 px += 1;
