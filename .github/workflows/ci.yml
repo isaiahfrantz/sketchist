@@ -3,6 +3,12 @@ on:
   push: {}
   pull_request: {}
 
+# Every push/PR runs the test gates ONLY (2026-12-17 policy): platform
+# package builds (Android/Windows/macOS/iOS) were moved out of automatic CI
+# into the manually-triggered Release workflow (Actions → Release → Run
+# workflow → dev | prod). macOS runners burn minutes at 10x; they now run
+# on demand, never per-push.
+
 jobs:
   rust:
     name: Rust (clippy, test, release FFI)
@@ -36,76 +42,3 @@ jobs:
       - run: cd flutter && flutter pub get
       - run: cd flutter && flutter analyze
       - run: cd flutter && flutter test
-
-  # Platform build stages: compile-verify + artifact for every supported
-  # target. The Rust FFI dylib/dll/.so resolves at runtime (native_lib.dart),
-  # so these stages validate the Flutter/native toolchain per OS; the release
-  # bundles with their FFI binaries ship via `just container-build` / the
-  # release workflow.
-
-  build-android:
-    name: Build (Android APK)
-    needs: flutter
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-      - run: cd flutter && flutter pub get
-      - run: cd flutter && flutter build apk --release
-      - uses: actions/upload-artifact@v4
-        with:
-          name: sketchist-android-release
-          path: flutter/build/app/outputs/flutter-apk/app-release.apk
-
-  build-windows:
-    name: Build (Windows)
-    needs: flutter
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-      - run: cd flutter && flutter pub get
-      - run: cd flutter && flutter build windows --release
-      - uses: actions/upload-artifact@v4
-        with:
-          name: sketchist-windows-release
-          path: flutter/build/windows/x64/runner/Release/**
-
-  build-macosx:
-    name: Build (macOS)
-    needs: flutter
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-      - run: cd flutter && flutter pub get
-      - run: cd flutter && flutter build macos --release
-      - uses: actions/upload-artifact@v4
-        with:
-          name: sketchist-macos-release
-          path: flutter/build/macos/Build/Products/Release/**
-
-  build-ios:
-    name: Build (iOS, simulator unsigned)
-    needs: flutter
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-      - run: cd flutter && flutter pub get
-      # No Apple Developer certificate in CI: an unsigned simulator build
-      # still verifies the iOS toolchain and compilation; TestFlight comes
-      # with the rented-Mac pipeline (DESIGN.md section 8).
-      - run: cd flutter && flutter build ios --simulator --no-codesign
-      - uses: actions/upload-artifact@v4
-        with:
-          name: sketchist-ios-simulator
-          path: flutter/build/ios/iphonesimulator/Runner.app

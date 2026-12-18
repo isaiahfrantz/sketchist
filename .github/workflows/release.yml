@@ -1,0 +1,112 @@
+# Platform package builds — manual only (2026-12-17 policy).
+# Push/PR CI keeps just the Rust + Flutter gates; nothing compiles Android/
+# Windows/macOS/iOS until someone presses the button:
+#   Actions → Release → Run workflow → release_type: dev | prod (+ version for prod)
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_type:
+        description: "Build kind"
+        required: true
+        type: choice
+        options: [dev, prod]
+        default: dev
+      version:
+        description: "prod only: version for the GitHub Release tag (e.g. 1.0.0-dev.3)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.release_type }}
+  cancel-in-progress: false
+
+jobs:
+  build-android:
+    name: Build (Android APK)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: cd flutter && flutter pub get
+      - run: cd flutter && flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sketchist-android-${{ inputs.release_type }}
+          path: flutter/build/app/outputs/flutter-apk/app-release.apk
+
+  build-windows:
+    name: Build (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: cd flutter && flutter pub get
+      - run: cd flutter && flutter build windows --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sketchist-windows-${{ inputs.release_type }}
+          path: flutter/build/windows/x64/runner/Release/**
+
+  build-macosx:
+    name: Build (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: cd flutter && flutter pub get
+      - run: cd flutter && flutter build macos --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sketchist-macos-${{ inputs.release_type }}
+          path: flutter/build/macos/Build/Products/Release/**
+
+  build-ios:
+    name: Build (iOS, simulator unsigned)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: cd flutter && flutter pub get
+      # No Apple Developer certificate in CI: an unsigned simulator build
+      # still verifies the iOS toolchain and compilation; TestFlight comes
+      # with the rented-Mac pipeline (DESIGN.md section 8).
+      - run: cd flutter && flutter build ios --simulator --no-codesign
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sketchist-ios-simulator-${{ inputs.release_type }}
+          path: flutter/build/ios/iphonesimulator/Runner.app
+
+  publish-release:
+    name: Publish GitHub Release (prod)
+    if: inputs.release_type == 'prod' && inputs.version != ''
+    needs: [build-android, build-windows, build-macosx, build-ios]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sketchist-*
+          merge-multiple: false
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ inputs.version }}
+          name: Sketchist ${{ inputs.version }}
+          generate_release_notes: true
+          files: |
+            sketchist-android-prod/**
+            sketchist-windows-prod/**
+            sketchist-macos-prod/**
+            sketchist-ios-simulator-prod/**
