@@ -55,6 +55,9 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+  # Tier B GPU live-preview fragment shader (DESIGN §11 2026-12-18)
+  shaders:
+    - shaders/dab.frag
 
   # M5 lettering: the ten bundled comic faces (OFL; licenses in
   # assets/fonts/OFL-*.txt). Families are registered here so Flutter can

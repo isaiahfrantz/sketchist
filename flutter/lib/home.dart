@@ -31,6 +31,7 @@ import 'library.dart';
 import 'orientation.dart';
 import 'providers.dart';
 import 'export.dart';
+import 'preview_layer.dart';
 import 'raster.dart';
 import 'raster_pane.dart';
 import 'selection.dart';
@@ -760,6 +761,8 @@ class PageEditorState extends State<PageEditor> {
   late final CanvasViewport vp = widget.viewport ?? CanvasViewport();
   FfiTileImages tiles = FfiTileImages();
   StrokeController? _ctrl;
+  // Tier B: GPU live-preview sink shared with the page's StrokeController.
+  final DabPreview _livePreview = DabPreview();
   int? _surface;
   String? _pageId;
   List<PageRefDto> _pages = const [];
@@ -2535,6 +2538,7 @@ class PageEditorState extends State<PageEditor> {
       backend: widget.backend,
       surface: surface,
       images: tiles,
+      preview: _livePreview,
     );
     _surface = surface;
     _pageId = id;
@@ -2745,6 +2749,7 @@ class PageEditorState extends State<PageEditor> {
       });
     }
     tiles.dispose();
+    _livePreview.dispose();
     super.dispose();
   }
 
@@ -4877,6 +4882,16 @@ class PageEditorState extends State<PageEditor> {
                               // taps place a dot.
                               final stampOpts = _activeStampOptions(tool);
                               final cfg = _config(toolId: tool);
+                              // Tier B: plain soft tools preview on the GPU
+                              // (buffered, CPU finalizes at pen-up). Eraser,
+                              // stamps and textured tools keep CPU streaming.
+                              _livePreview.beginStroke(
+                                enabled: e.kind !=
+                                        PointerDeviceKind.invertedStylus &&
+                                    stampOpts == null &&
+                                    (cfg.jitter ?? 0.0) <= 0.0,
+                                baseSize: cfg.size ?? 8.0,
+                              );
                               _feedQ = _feedQ.then(
                                 (_) => c.begin(
                                   tool,
@@ -5273,10 +5288,19 @@ class PageEditorState extends State<PageEditor> {
                             _lastScale = s.scale > 0 ? s.scale : 1;
                           },
                           child: RepaintBoundary(
-                            child: RasterPane(
-                              tiles: tiles,
-                              tileSize: tileSize,
-                              viewport: vp,
+                            child: Stack(
+                              fit: StackFit.passthrough,
+                              children: [
+                                RasterPane(
+                                  tiles: tiles,
+                                  tileSize: tileSize,
+                                  viewport: vp,
+                                ),
+                                LivePreviewOverlay(
+                                  preview: _livePreview,
+                                  viewport: vp,
+                                ),
+                              ],
                             ),
                           ),
                         ),

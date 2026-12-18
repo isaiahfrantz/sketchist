@@ -272,6 +272,17 @@ class FfiTileImages extends ChangeNotifier implements TileImages {
   }
 }
 
+/// Tier B hook: when [active], StrokeController buffers samples instead of
+/// streaming them to the CPU, and the sink renders a GPU preview. The full
+/// sample list is pushed to the backend exactly once at [StrokeController.end]
+/// (CPU stamp_dab stays authoritative; preview pixels never enter document
+/// state — DESIGN §11 2026-12-18).
+abstract class LivePreviewSink {
+  bool get active;
+  void addSamples(List<SampleDto> samples);
+  void clear();
+}
+
 /// Drives a Rust stroke session and tracks its dirty tile keys.
 class StrokeController {
   StrokeController({
@@ -279,6 +290,7 @@ class StrokeController {
     required this.surface,
     this.onDirty,
     this.images,
+    this.preview,
   });
 
   final RasterBackend backend;
@@ -288,8 +300,13 @@ class StrokeController {
   final void Function(int tileKey)? onDirty;
   final TileImages? images;
 
+  /// Optional GPU live-preview sink (Tier B). While it reports active,
+  /// feed() buffers instead of pushing.
+  final LivePreviewSink? preview;
+
   TileCache? cache;
   int? _session;
+  List<SampleDto> _pending = const [];
 
   int get session => _session ?? (throw StateError('stroke session not open'));
 
@@ -323,6 +340,14 @@ class StrokeController {
     final s = _session;
     final c = cache;
     if (s == null || c == null || samples.isEmpty) return;
+    final p = preview;
+    if (p != null && p.active) {
+      // Tier B: buffer for the single authoritative push at end(); the sink
+      // paints approximations on the GPU meanwhile.
+      _pending = [..._pending, ...samples];
+      p.addSamples(samples);
+      return;
+    }
     final dirty = await backend.push(s, samples);
     c.merge(dirty);
     final cb = onDirty;
@@ -342,6 +367,18 @@ class StrokeController {
     final s = _session;
     _session = null;
     cache = null;
-    if (s != null) await backend.endStroke(s);
+    if (s != null) {
+      // Tier B finalize: whatever was buffered during preview goes to the
+      // CPU now — one authoritative pass, identical sample sequence to
+      // streaming (stabilizer state is per-session, batch-boundary free).
+      final pending = _pending;
+      _pending = const [];
+      if (pending.isNotEmpty) await backend.push(s, pending);
+      await backend.endStroke(s);
+      // Clear the sink only when a REAL session finalized: begin() reuses
+      // end() to flush a stale session, and must not wipe the preview
+      // settings armed moments earlier for the incoming stroke.
+      preview?.clear();
+    }
   }
 }
