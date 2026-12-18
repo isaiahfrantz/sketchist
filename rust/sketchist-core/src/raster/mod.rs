@@ -365,18 +365,19 @@ impl TileGrid {
         if x0 > x1 {
             return;
         }
-        if self.batch.is_some() {
-            // Undo snapshots need the first-touch machinery inside blend_pixel.
-            for px in x0..=x1 {
-                let a = if px >= core_lo && px <= core_hi {
-                    ramp.ca
-                } else {
-                    ramp.alpha(px)
-                };
-                self.blend_pixel(px, y, col_r, col_g, col_b, a as f64, eraser);
-            }
-            return;
-        }
+        // TIER-B-CPU (2026-12-18): batch/undo-snapshot mode NO LONGER falls
+        // back to per-pixel blend_pixel. The only per-stroke work the undo
+        // snapshot needs is the tile before-image at FIRST TOUCH — which is
+        // pixel-independent — so it is hoisted to once per tile below and
+        // the span fast path runs for every stroke. Bit-exactness: the
+        // before-image is captured before any pixel of this stroke can have
+        // modified that tile (same guarantee as the retired fallback, which
+        // registered inside blend_pixel at its first painted pixel), and
+        // blend_run mirrors blend_pixel's f32 ops one-for-one. Worst-case
+        // deviation vs the old path: a tile may be snapshotted when a span
+        // touched it but every pixel landed under the alpha guard — undo
+        // then restores identical bytes (wasted 256 KB clone, no visual or
+        // hash effect).
         let ts = self.tile_size as i32;
         let ty = y / ts;
         let ly = (y - ty * ts) as usize;
@@ -385,6 +386,13 @@ impl TileGrid {
             let tx = x / ts;
             let seg_hi = ((tx + 1) * ts - 1).min(x1);
             let i = self.idx(tx as usize, ty as usize);
+            if self.batch.is_some() && !self.batch_seen.contains(&i) {
+                let src = self.flat[i].clone().unwrap_or_default();
+                if let Some(bat) = &mut self.batch {
+                    bat.push((i, src));
+                }
+                self.batch_seen.insert(i);
+            }
             let t = self.get_tile_mut(tx as usize, ty as usize);
             let base = ly * ts as usize;
             let mut wrote = false;
