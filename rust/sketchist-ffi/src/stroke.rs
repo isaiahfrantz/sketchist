@@ -102,7 +102,9 @@ struct Session {
     /// BUG-RUST-01: smoothing state lives for the whole stroke, not per push.
     stabilizer: Stabilizer,
     /// CORR-NEW-07.3: decoded stamp mask for `core.stamp`.
-    stamp_mask: Option<sketchist_core::raster::dab::StampMask>,
+    // Arc'd: stroke_push copies this per frame — cloning a full RGBA mask
+    // (up to 1024² px) every batch was pure boundary waste.
+    stamp_mask: Option<std::sync::Arc<sketchist_core::raster::dab::StampMask>>,
 }
 
 struct Registry {
@@ -218,6 +220,7 @@ pub fn stroke_push(session: u32, samples: Vec<SampleDto>) -> Vec<DirtyTile> {
             // live path: stamp exactly the dabs this batch covered
             dabs.extend(s.dabber.push(*p));
         }
+        // Arc clone: O(1) regardless of mask size (see field comment).
         (s.surface, s.spec.clone(), dabs, inverted, s.stamp_mask.clone())
     };
     // Phase 2: stamp onto the SHARED surface (separate lock; never nested).
@@ -244,7 +247,7 @@ pub fn stroke_push(session: u32, samples: Vec<SampleDto>) -> Vec<DirtyTile> {
                 eraser,
                 stamp_spec.texture_jitter,
                 seed,
-                stamp_mask.as_ref(),
+                stamp_mask.as_deref(),
             );
         }
         drain_dirty(grid)
@@ -345,11 +348,11 @@ pub fn stroke_set_stamp_mask_ex(
     let Some(s) = reg.sessions.get_mut(&session) else {
         return false;
     };
-    s.stamp_mask = Some(sketchist_core::raster::dab::StampMask {
+    s.stamp_mask = Some(std::sync::Arc::new(sketchist_core::raster::dab::StampMask {
         width: out_w,
         height: out_h,
         data,
-    });
+    }));
     true
 }
 

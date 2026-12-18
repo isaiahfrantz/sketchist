@@ -81,10 +81,14 @@ Transport is pure-Rust SSH (`russh` + `russh-sftp`, password auth) — no C
 toolchain anywhere. **Test connection** authenticates and creates the target
 directory, so a passing test proves credentials and write access.
 
-Known limits (documented in `providers.rs`): server host keys are accepted
-unverified (TOFU pinning is a follow-up — the TS-era Electron SFTP had
-known-hosts TOFU), and each operation opens a fresh session (fine at
-comic-library volumes; a long-lived session is a later optimization).
+Known limits (documented in `providers.rs`): host keys use **known-hosts
+TOFU** (SEC-TOFU-01) — the first connection to a host pins its SHA-256
+fingerprint in `<config dir>/sftp_known_hosts` (mode 0600); a later key
+change aborts with a pinned-vs-got diff and remediation hint (delete the
+stale `host:port` line only when the change is legitimate). A confirm
+dialog in the app UI is still a follow-up. Each operation opens a fresh
+session (fine at comic-library volumes; a long-lived session is a later
+optimization).
 
 ## Book sync (`.books/`)
 

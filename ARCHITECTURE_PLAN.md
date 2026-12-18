@@ -1,7 +1,7 @@
 # GutterPen ARCHITECTURE PLAN — Flutter + Rust Migration (Phase 2)
 
-> Input: `SPEC.md` (Phase 1 audit, commit `7cc0615`) + `migration_handoff.md`.
-> Status: **plan only — execution (Phase 3) starts on explicit user approval.**
+> Input (both deleted 2026-12-17 as dead TS-era artifacts — recover via git history, e.g. `git show a036e0c:SPEC.md`): `SPEC.md` (Phase 1 audit, commit `7cc0615`) + `migration_handoff.md`.
+> Status (2026-12-17): migration **executed** (M1a–M7c + gap-fix slices, DESIGN §11). This plan is retained because it documents the current architecture and live code comments cite its sections; superseded parts defer to DESIGN.md.
 > Toolchain reality on the Linux dev host (checked 2026-12-08): **no cargo, no flutter/dart
 > installed** → Milestone 1 begins with toolchain bootstrap; iOS/macOS always via CI macOS runners.
 

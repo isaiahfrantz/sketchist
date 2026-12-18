@@ -23,6 +23,16 @@ use crate::{read_json, valid_id, write_json, BookFile, LibraryStore, PageStore};
 pub const BOOKS_REMOTE_ROOT: &str = ".books";
 const SYNC_STATE_PREFIX: &str = "sync-state";
 
+// SEC-PULL-CAP: a malicious or corrupt remote manifest must not make a pull
+// buffer unbounded data in memory (download-then-write is deliberate — it
+// keeps pulls atomic — so the bounds live here instead). Remote *tiles* are
+// small PNGs and `book.json` is tiny; these caps are orders of magnitude
+// above any legitimate comic book. Limitation enforced post-read: a single
+// huge file is still fully read once before rejection.
+pub const MAX_PULL_FILE_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_PULL_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+pub const MAX_PULL_FILES: usize = 250_000;
+
 /// Pure-Rust FIPS 180-4 SHA-256 returning lowercase 64-char hex.
 pub fn sha256_hex(data: &[u8]) -> String {
     const K: [u32; 64] = [
@@ -361,6 +371,9 @@ fn remote_copy_dir(book_id: &str, copy_id: &str) -> String {
 
 fn read_remote_manifest(remote: &mut dyn RemoteStore, dir: &str) -> Option<BookManifest> {
     let raw = remote.read(&format!("{dir}/manifest.json"))?;
+    if raw.len() as u64 > MAX_PULL_FILE_BYTES {
+        return None; // absurd manifest — treat as missing, never parse
+    }
     serde_json::from_slice(&raw).ok()
 }
 
@@ -853,6 +866,15 @@ pub fn pull_book(
         }
         // Download all files into memory first so a network error never leaves
         // a half-created local book.
+        if remote_manifest.files.len() > MAX_PULL_FILES {
+            rep.errors.push(format!(
+                "Remote manifest lists too many files ({} > {MAX_PULL_FILES})",
+                remote_manifest.files.len()
+            ));
+            rep.trace = remote.take_trace();
+            return rep;
+        }
+        let mut pulled_bytes: u64 = 0;
         let mut downloaded: Vec<(String, Vec<u8>)> = Vec::with_capacity(remote_manifest.files.len());
         for f in &remote_manifest.files {
             let Some(bytes) = remote.read(&format!("{src_dir}/{}", f.path)) else {
@@ -861,6 +883,13 @@ pub fn pull_book(
                 rep.trace = remote.take_trace();
                 return rep;
             };
+            pulled_bytes += bytes.len() as u64;
+            if bytes.len() as u64 > MAX_PULL_FILE_BYTES || pulled_bytes > MAX_PULL_TOTAL_BYTES {
+                rep.errors
+                    .push(format!("Remote file exceeds pull size cap: {}", f.path));
+                rep.trace = remote.take_trace();
+                return rep;
+            }
             if sha256_hex(&bytes) != f.sha256 {
                 rep.errors
                     .push(format!("SHA-256 mismatch while downloading {}", f.path));
@@ -979,6 +1008,15 @@ pub fn pull_book(
         .unwrap_or_default();
 
     // Download every changed/missing file first, verifying SHA-256 before writing.
+    if remote_manifest.files.len() > MAX_PULL_FILES {
+        rep.errors.push(format!(
+            "Remote manifest lists too many files ({} > {MAX_PULL_FILES})",
+            remote_manifest.files.len()
+        ));
+        rep.trace = remote.take_trace();
+        return rep;
+    }
+    let mut pulled_bytes: u64 = 0;
     let mut to_write: Vec<(String, Vec<u8>)> = Vec::new();
     let mut pulled_meta: Option<crate::BookMeta> = None;
     for f in &remote_manifest.files {
@@ -1001,6 +1039,13 @@ pub fn pull_book(
             rep.trace = remote.take_trace();
             return rep;
         };
+        pulled_bytes += bytes.len() as u64;
+        if bytes.len() as u64 > MAX_PULL_FILE_BYTES || pulled_bytes > MAX_PULL_TOTAL_BYTES {
+            rep.errors
+                .push(format!("Remote file exceeds pull size cap: {}", f.path));
+            rep.trace = remote.take_trace();
+            return rep;
+        }
         if sha256_hex(&bytes) != f.sha256 {
             rep.errors
                 .push(format!("SHA-256 mismatch while downloading {}", f.path));

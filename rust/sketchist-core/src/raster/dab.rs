@@ -91,19 +91,22 @@ pub fn stamp_dab(
         // lookup + one dirty mark per span (frame-budget work).
         let dy_sq = dy * dy;
         grid.blend_row(px0, px1, py, color.r, color.g, color.b, eraser, |px| {
-            let dx = px as f64 + 0.5 - x;
-            let d = (dx * dx + dy_sq).sqrt();
-            if d > r {
+            // F32-01: per-pixel falloff in f32 (see js_round32 docs); the
+            // grain hash stays f64 (integer-derived, dab-texture identity).
+            let dx = px as f32 + 0.5 - x as f32;
+            let d = (dx * dx + dy_sq as f32).sqrt();
+            let r32 = r as f32;
+            if d > r32 {
                 return 0.0;
             }
-            let edge = ((r - d) / rim).min(1.0);
-            let mut a = ca * edge;
+            let edge = ((r32 - d) / rim as f32).min(1.0);
+            let mut a = ca as f32 * edge;
             if jitter > 0.0 {
                 let n = hash01(px as f64, py as f64, hash_seed);
                 if n < jitter {
                     return 0.0;
                 }
-                a *= 0.6 + 0.4 * n;
+                a *= 0.6 + 0.4 * n as f32;
             }
             a
         });
