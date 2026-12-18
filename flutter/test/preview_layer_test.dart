@@ -1,4 +1,5 @@
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,6 +12,7 @@ import 'package:sketchist/viewport.dart';
 class _FakeBackend implements RasterBackend {
   final List<List<SampleDto>> pushed = [];
   final List<int> closed = [];
+  bool returnTiles = false;
   int _nextSession = 10;
 
   @override
@@ -32,7 +34,8 @@ class _FakeBackend implements RasterBackend {
   @override
   Future<List<DirtyTile>> push(int session, List<SampleDto> samples) async {
     pushed.add(samples);
-    return const [];
+    if (!returnTiles) return const [];
+    return [DirtyTile(tx: 1, ty: 2, data: Uint8List(0))];
   }
 
   @override
@@ -50,8 +53,25 @@ class _FakeBackend implements RasterBackend {
   @override
   Future<List<DirtyTile>> redo(int surface) async => const [];
   @override
-  Future<HistoryDto> history(int surface) async =>
-      HistoryDto(undo: 0, redo: 0);
+  Future<HistoryDto> history(int surface) async => HistoryDto(undo: 0, redo: 0);
+}
+
+class _RecordingImages implements TileImages {
+  final List<List<DirtyTile>> uploads = [];
+  final ChangeNotifier _n = ChangeNotifier();
+  @override
+  void bind(int surface) {}
+  @override
+  Future<void> uploadDirty(List<DirtyTile> dirty, int tileSize) async {
+    uploads.add(dirty);
+  }
+
+  @override
+  Map<int, ui.Image> get loaded => const {};
+  @override
+  Listenable get notifier => _n;
+  @override
+  void dispose() => _n.dispose();
 }
 
 SampleDto _s(double x, {double pressure = 0.5}) => SampleDto(
@@ -69,8 +89,7 @@ void main() {
   group('Tier B StrokeController buffering', () {
     test('active preview buffers; end() pushes once in order', () async {
       final backend = _FakeBackend();
-      final preview = DabPreview()
-        ..beginStroke(enabled: true, baseSize: 12);
+      final preview = DabPreview()..beginStroke(enabled: true, baseSize: 12);
       final ctrl =
           StrokeController(backend: backend, surface: 1, preview: preview);
 
@@ -90,10 +109,40 @@ void main() {
       expect(preview.dabs, isEmpty);
     });
 
+    test('REGRESSION (AppImage field report): finalize uploads its tiles',
+        () async {
+      // The exact field bug: buffered stroke reaches the CPU at end() but
+      // the returned dirty tiles were dropped — ink stayed invisible until
+      // an unrelated op re-drained those tiles. Finalize MUST upload and
+      // fire onDirty like a live-streamed batch would.
+      final backend = _FakeBackend()..returnTiles = true;
+      final images = _RecordingImages();
+      addTearDown(images.dispose);
+      final dirtyKeys = <int>[];
+      final preview = DabPreview()..beginStroke(enabled: true, baseSize: 12);
+      final ctrl = StrokeController(
+        backend: backend,
+        surface: 1,
+        preview: preview,
+        images: images,
+        onDirty: dirtyKeys.add,
+      );
+
+      await ctrl.begin('core.pen');
+      await ctrl.feed([_s(1)]);
+      await ctrl.feed([_s(2)]);
+      expect(images.uploads, isEmpty, reason: 'buffered during preview');
+
+      await ctrl.end();
+      expect(images.uploads.length, 1,
+          reason: 'finalized tiles must reach the display at pen-up');
+      expect(images.uploads.single.single.tx, 1);
+      expect(dirtyKeys, [tileKey(1, 2)], reason: 'onDirty fires for finalize');
+    });
+
     test('inactive preview keeps the legacy per-batch CPU stream', () async {
       final backend = _FakeBackend();
-      final preview = DabPreview()
-        ..beginStroke(enabled: false, baseSize: 12);
+      final preview = DabPreview()..beginStroke(enabled: false, baseSize: 12);
       final ctrl =
           StrokeController(backend: backend, surface: 1, preview: preview);
 
@@ -139,6 +188,19 @@ void main() {
       expect(p.dabs[1].radius, closeTo(3.5, 1e-9));
       expect(p.dabs[2].radius, closeTo(6.75, 1e-9));
       expect(p.dabs[0].center, const Offset(1, 100));
+    });
+
+    test('far-apart samples interpolate a continuous path', () {
+      // Field report: sparse pointer events rendered as separate dots.
+      final p = DabPreview()..beginStroke(enabled: true, baseSize: 10);
+      p.addSamples([_s(0)]);
+      p.addSamples([_s(100)]); // 100px jump, rad = 5 → step 2 → ~50 dabs
+      expect(p.dabs.length, greaterThan(20));
+      // contiguous and monotonic along x
+      for (var i = 1; i < p.dabs.length; i++) {
+        expect(p.dabs[i].center.dx, greaterThanOrEqualTo(p.dabs[i - 1].center.dx));
+      }
+      expect(p.dabs.last.center.dx, 100);
     });
 
     test('clear deactivates and empties; notifies', () {

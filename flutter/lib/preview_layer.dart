@@ -61,9 +61,12 @@ class DabPreview extends ChangeNotifier implements LivePreviewSink {
   /// tools) keeps the legacy CPU live-stream path untouched.
   void beginStroke({required bool enabled, required double baseSize}) {
     _dabs.clear();
+    _last = null;
     _baseRadius = enabled ? baseSize * 0.5 : null;
     notifyListeners();
   }
+
+  Offset? _last;
 
   @override
   void addSamples(List<SampleDto> samples) {
@@ -74,7 +77,28 @@ class DabPreview extends ChangeNotifier implements LivePreviewSink {
       // pressure response so the preview reads alive. Deviation is
       // documented and vanishes at pen-up when CPU pixels land.
       final p = s.pressure.isFinite ? s.pressure.clamp(0.0, 1.0) : 0.5;
-      _dabs.add(PreviewDab(Offset(s.x, s.y), r * (0.35 + 0.65 * p)));
+      final rad = r * (0.35 + 0.65 * p);
+      final pos = Offset(s.x, s.y);
+      // Field report (AppImage 2026-12-18): raw sample spacing rendered as
+      // separate DOTS on slow-pointer devices. Interpolate along the path
+      // at ~0.4 x radius so the overlay reads as a continuous stroke.
+      final last = _last;
+      _last = pos;
+      if (last == null) {
+        _dabs.add(PreviewDab(pos, rad));
+        continue;
+      }
+      final delta = pos - last;
+      final len = delta.distance;
+      final step = (rad * 0.4).clamp(1.0, double.infinity);
+      if (len <= step) {
+        _dabs.add(PreviewDab(pos, rad));
+        continue;
+      }
+      final n = (len / step).ceil();
+      for (var i = 1; i <= n; i++) {
+        _dabs.add(PreviewDab(last + delta * (i / n), rad));
+      }
     }
     notifyListeners();
   }
@@ -83,6 +107,7 @@ class DabPreview extends ChangeNotifier implements LivePreviewSink {
   void clear() {
     if (_baseRadius == null && _dabs.isEmpty) return;
     _baseRadius = null;
+    _last = null;
     _dabs.clear();
     notifyListeners();
   }

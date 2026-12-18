@@ -365,6 +365,7 @@ class StrokeController {
   /// Close the session; the surface and its pixels survive (BUG-FFI-02).
   Future<void> end() async {
     final s = _session;
+    final c = cache;
     _session = null;
     cache = null;
     if (s != null) {
@@ -373,7 +374,27 @@ class StrokeController {
       // streaming (stabilizer state is per-session, batch-boundary free).
       final pending = _pending;
       _pending = const [];
-      if (pending.isNotEmpty) await backend.push(s, pending);
+      if (pending.isNotEmpty) {
+        // CRITICAL (AppImage field report 2026-12-18): finalized dirty tiles
+        // MUST reach the display exactly like a live-streamed batch would —
+        // dropping them left strokes invisible after pen-up until an
+        // unrelated op (stamp placement, reopen) re-drained those tiles.
+        // The upload completes BEFORE the preview overlay clears (sink
+        // cleared below), so the GPU sketch hands off to real pixels
+        // without a flash.
+        final dirty = await backend.push(s, pending);
+        if (c != null) {
+          c.merge(dirty);
+          final cb = onDirty;
+          if (cb != null) {
+            for (final t in dirty) {
+              cb(tileKey(t.tx, t.ty));
+            }
+          }
+          final imgs = images;
+          if (imgs != null) await imgs.uploadDirty(dirty, c.tileSize);
+        }
+      }
       await backend.endStroke(s);
       // Clear the sink only when a REAL session finalized: begin() reuses
       // end() to flush a stale session, and must not wipe the preview
