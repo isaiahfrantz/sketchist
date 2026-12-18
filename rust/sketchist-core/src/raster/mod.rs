@@ -39,6 +39,9 @@ pub struct TileGrid {
 /// Tile before-images / snapshots keyed "tx,ty".
 pub type TileImages = HashMap<String, Vec<u8>>;
 
+#[cfg(target_arch = "x86_64")]
+mod simd_x86;
+
 /// Per-row parameters for the Tier-A soft-dab rim ramp (`blend_row_soft`).
 /// Every field is f32 (F32-01); `dy2` carries the f64 row offset cast once
 /// per row exactly as the retired closure did, keeping live/batch equality.
@@ -288,12 +291,9 @@ impl TileGrid {
         if x0 > x1 {
             return;
         }
-        if self.batch.is_some() {
-            for x in x0..=x1 {
-                self.blend_pixel(x, y, r, g, b, alpha(x) as f64, eraser);
-            }
-            return;
-        }
+        // TIER-B-CPU (same fix as blend_row_soft): undo-snapshot first-touch
+        // is pixel-independent — register once per tile below and run the
+        // span loop even while batching. Bit-exact for the same reasons.
         let ts = self.tile_size as i32;
         let ty = y / ts;
         let ly = (y - ty * ts) as usize;
@@ -302,6 +302,13 @@ impl TileGrid {
             let tx = x / ts;
             let span_end = ((tx + 1) * ts - 1).min(x1);
             let i = self.idx(tx as usize, ty as usize);
+            if self.batch.is_some() && !self.batch_seen.contains(&i) {
+                let src = self.flat[i].clone().unwrap_or_default();
+                if let Some(bat) = &mut self.batch {
+                    bat.push((i, src));
+                }
+                self.batch_seen.insert(i);
+            }
             let t = self.get_tile_mut(tx as usize, ty as usize);
             let base = ly * ts as usize;
             let mut wrote = false;
@@ -430,9 +437,58 @@ impl TileGrid {
     /// Straight-line inner loop (no closures, no tile lookups, no early
     /// exit other than the alpha guard) so LLVM can vectorize; the blend
     /// expression mirrors `blend_pixel` op-for-op.
+    /// Dispatcher: complete 8-pixel groups go through the runtime-detected
+    /// AVX2 path (paint tools only); the scalar loop keeps textured/eraser
+    /// spans and every remainder. Output is bit-identical across paths —
+    /// see `simd_x86` module docs and the equivalence test.
+    #[allow(clippy::too_many_arguments)]
+    fn blend_run(
+        t: &mut [u8],
+        base: usize,
+        tile_left: i32,
+        xa: i32,
+        xb: i32,
+        constant: Option<f32>,
+        col_r: u8,
+        col_g: u8,
+        col_b: u8,
+        eraser: bool,
+        ramp: &SoftRamp,
+    ) -> bool {
+        if !eraser {
+            #[cfg(target_arch = "x86_64")]
+            {
+                if simd_x86::have_avx2() {
+                    let mut wrote = false;
+                    let mut px = xa;
+                    while px + 8 <= xb + 1 {
+                        let o = (base + (px - tile_left) as usize) * 4;
+                        if o + 32 > t.len() {
+                            break; // row-edge safety; scalar finishes
+                        }
+                        wrote |= unsafe {
+                            simd_x86::blend_run8(t, o, px, constant, col_r, col_g, col_b, ramp)
+                        };
+                        px += 8;
+                    }
+                    if px > xb {
+                        return wrote;
+                    }
+                    let tail = Self::blend_run_scalar(
+                        t, base, tile_left, px, xb, constant, col_r, col_g, col_b, false, ramp,
+                    );
+                    return wrote || tail;
+                }
+            }
+        }
+        Self::blend_run_scalar(
+            t, base, tile_left, xa, xb, constant, col_r, col_g, col_b, eraser, ramp,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     #[inline(always)]
-    fn blend_run(
+    fn blend_run_scalar(
         t: &mut [u8],
         base: usize,
         tile_left: i32,
@@ -717,5 +773,85 @@ impl TileGrid {
                 }
             }
         }
+    }
+}
+#[cfg(test)]
+mod simd_equiv {
+    //! AVX2 span blend must be BIT-identical to the scalar reference on
+    //! randomized tile content, across ramp and constant spans, partial
+    //! groups, full groups and the alpha-guard boundary. The dispatcher's
+    //! chunk+tail split is mirrored here so any mismatch is SIMD vs scalar
+    //! math only. (Whole-pipeline determinism stays guarded by hash01.)
+    use crate::raster::{PageSize, SoftRamp, TileGrid};
+
+    struct Lcg(u32);
+    impl Lcg {
+        fn next(&mut self) -> u8 {
+            self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (self.0 >> 23) as u8
+        }
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn avx2_blend_matches_scalar_bit_exact() {
+        if !super::simd_x86::have_avx2() {
+            eprintln!("no AVX2 on this host; equivalence probe skipped");
+            return;
+        }
+        let ts = 64usize;
+        let mut seed = Lcg(0xC0FFEE);
+        for trial in 0..24 {
+            let mut base_tile = vec![0u8; ts * ts * 4];
+            for b in base_tile.iter_mut() {
+                *b = seed.next();
+            }
+            let row = (trial % 16) + 1;
+            let base = row * ts; // PIXEL offset (o multiplies by 4 downstream)
+            let x0 = ((trial * 7) % 40) as i32;
+            let x1 = x0 + (trial % 30) as i32 + 1; // spans 2..31 px, tails galore
+            let ramp = SoftRamp {
+                xc: 20.5 + trial as f32 * 0.37,
+                dy2: (trial % 9) as f32 * 1.75,
+                r: 6.0 + (trial % 17) as f32,
+                rim: [0.5f32, 1.0, 2.5, 4.0][trial % 4],
+                ca: 0.05 + (trial % 19) as f32 * 0.05, // crosses the 0.001 guard
+            };
+            for constant in [None, Some(0.85f32), Some(0.0009f32)] {
+                let mut a = base_tile.clone();
+                let mut b = base_tile.clone();
+                let w_s = TileGrid::blend_run_scalar(
+                    &mut a, base, 0, x0, x1, constant, 210, 40, 90, false, &ramp,
+                );
+                // dispatcher-mirror: 8-chunks via AVX2 then scalar tail
+                let mut wrote = false;
+                let mut px = x0;
+                while px + 8 <= x1 + 1 {
+                    let o = (base + px as usize) * 4;
+                    if o + 32 > b.len() {
+                        break;
+                    }
+                    wrote |= unsafe {
+                        super::simd_x86::blend_run8(&mut b, o, px, constant, 210, 40, 90, &ramp)
+                    };
+                    px += 8;
+                }
+                if px <= x1 {
+                    wrote |= TileGrid::blend_run_scalar(
+                        &mut b, base, 0, px, x1, constant, 210, 40, 90, false, &ramp,
+                    );
+                }
+                assert_eq!(w_s, wrote, "wrote-flag mismatch trial {trial} c={constant:?}");
+                assert_eq!(a, b, "bytes diverge trial {trial} const={constant:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn grid_smoke_for_simd_page() {
+        // keep PageSize import used on non-x86 too
+        let g = TileGrid::new(PageSize { width: 64, height: 64 }, 64);
+        assert_eq!(g.cols, 1);
+        assert_eq!(g.rows, 1);
     }
 }
