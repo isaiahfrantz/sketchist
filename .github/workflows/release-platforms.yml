@@ -226,7 +226,10 @@ jobs:
           flutter build ipa --release --no-codesign || true
           IPA=$(find build/ios/ipa -name '*.ipa' 2>/dev/null | head -1)
           if [ -z "$IPA" ]; then
-            APP=$(find build/ios/archive -name 'Runner.app' -path '*Release-iphoneos*' | head -1)
+            # Flutter's xcarchive lands at .../Runner.xcarchive/Products/
+            # Applications/Runner.app — there is NO Release-iphoneos dir in
+            # that layout (original pattern matched nothing; test -n exit 1).
+            APP=$(find build/ios/archive -name 'Runner.app' -path '*Products/Applications/*' | head -1)
             test -n "$APP"
             mkdir -p build/ios/Payload && cp -R "$APP" build/ios/Payload/
             (cd build/ios && zip -qry "$GITHUB_WORKSPACE/sketchist-ios-unsigned.ipa" Payload)
