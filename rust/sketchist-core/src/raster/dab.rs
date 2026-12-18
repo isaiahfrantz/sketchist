@@ -1,7 +1,7 @@
 //! Deterministic dab renderers + scanline flood fill — Rust port of
 //! `packages/engine/src/raster/dab.ts`. Every renderer is pure software raster:
 //! same inputs → same bytes, no canvas involvement.
-use super::TileGrid;
+use super::{SoftRamp, TileGrid};
 
 /// Straight-alpha RGBA (a as 0..1 float at the call sites below).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -74,6 +74,50 @@ pub fn stamp_dab(
     let rr = r * r;
     let rim = (r * 0.35).max(0.9);
     let ca = color.a * opacity;
+    // Tier-A band path (untextured tools): per row we hand TileGrid a
+    // constant-alpha CORE span (d <= r - rim, edge clamps to exactly 1)
+    // plus two sqrt-only rim spans, closure-free so it vectorizes. Only
+    // two sqrts per row replace one sqrt + clamp divide per pixel.
+    if jitter <= 0.0 && ca > 0.0 {
+        let (r32, rim32, ca32, xc32) = (r as f32, rim as f32, ca as f32, x as f32);
+        for py in y0..=y1 {
+            let dy = py as f64 + 0.5 - y;
+            let dy2 = rr - dy * dy;
+            if dy2 <= 0.0 {
+                continue;
+            }
+            let half = dy2.sqrt();
+            let px0 = (x - half).ceil() as i32;
+            let px1 = (x + half).floor() as i32;
+            if px0 > px1 {
+                continue;
+            }
+            let ramp = SoftRamp {
+                xc: xc32,
+                dy2: (dy * dy) as f32,
+                r: r32,
+                rim: rim32,
+                ca: ca32,
+            };
+            let (core_lo, core_hi) = if r > rim {
+                let inner = (r - rim) * (r - rim) - dy * dy;
+                if inner > 0.0 {
+                    let ih = inner.sqrt();
+                    // pixels whose center sits within d <= r - rim
+                    ((x - ih - 0.5).ceil() as i32, (x + ih - 0.5).floor() as i32)
+                } else {
+                    (1, 0) // empty core band
+                }
+            } else {
+                (1, 0)
+            };
+            grid.blend_row_soft(
+                px0, px1, core_lo, core_hi, py,
+                color.r, color.g, color.b, eraser, &ramp,
+            );
+        }
+        return;
+    }
     for py in y0..=y1 {
         let dy = py as f64 + 0.5 - y;
         let dy2 = rr - dy * dy;
@@ -87,8 +131,7 @@ pub fn stamp_dab(
         if px0 > px1 {
             continue;
         }
-        // Row-span blend: same math as per-pixel deposit, but one tile
-        // lookup + one dirty mark per span (frame-budget work).
+        // Textured tools keep the per-pixel grain-hash closure path.
         let dy_sq = dy * dy;
         grid.blend_row(px0, px1, py, color.r, color.g, color.b, eraser, |px| {
             // F32-01: per-pixel falloff in f32 (see js_round32 docs); the

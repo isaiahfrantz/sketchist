@@ -39,6 +39,37 @@ pub struct TileGrid {
 /// Tile before-images / snapshots keyed "tx,ty".
 pub type TileImages = HashMap<String, Vec<u8>>;
 
+/// Per-row parameters for the Tier-A soft-dab rim ramp (`blend_row_soft`).
+/// Every field is f32 (F32-01); `dy2` carries the f64 row offset cast once
+/// per row exactly as the retired closure did, keeping live/batch equality.
+#[derive(Clone, Copy, Debug)]
+pub struct SoftRamp {
+    /// dab center x, pixel units
+    pub xc: f32,
+    /// squared vertical distance of the row from the dab center
+    pub dy2: f32,
+    /// dab radius (post-jitter)
+    pub r: f32,
+    /// antialiasing rim width
+    pub rim: f32,
+    /// full core alpha = color.a * opacity
+    pub ca: f32,
+}
+
+impl SoftRamp {
+    /// Identical expression to the retired `stamp_dab` closure:
+    /// `ca * min((r - sqrt(dx^2 + dy^2)) / rim, 1)`, 0 outside the disk.
+    #[inline(always)]
+    pub fn alpha(&self, px: i32) -> f32 {
+        let dx = px as f32 + 0.5 - self.xc;
+        let d = (dx * dx + self.dy2).sqrt();
+        if d > self.r {
+            return 0.0;
+        }
+        self.ca * ((self.r - d) / self.rim).min(1.0)
+    }
+}
+
 /// JS `Math.round` semantics in f32: floor(x + 0.5), clamped to a byte.
 /// The TS-parity contract died with the TS app (`f005dbe`); pixel math now
 /// runs in f32 for throughput. Determinism is preserved: every operation is
@@ -301,6 +332,135 @@ impl TileGrid {
             }
             x = span_end + 1;
         }
+    }
+
+    /// Tier-A fast path for soft dabs (2026-12-18): ONE call per row that
+    /// blends three homogeneous spans — left rim ramp, constant-alpha core,
+    /// right rim ramp. The alpha expression is the same f32 math as the old
+    /// `stamp_dab` closure (`ca * min((r - d)/rim, 1)`, d = sqrt(dx² + dy²)),
+    /// but with no closure indirection the spans auto-vectorize; the core
+    /// span replaces the `min(…, 1)` clamp with geometry, agreeing up to a
+    /// possible ±1 LSB at the exact band boundary (F32-01-class quantization,
+    /// FMA-contraction precedent). Batch/undo-snapshot mode falls back to
+    /// per-pixel `blend_pixel` so undo semantics are untouched.
+    #[allow(clippy::too_many_arguments)]
+    pub fn blend_row_soft(
+        &mut self,
+        x0: i32,
+        x1: i32,
+        core_lo: i32,
+        core_hi: i32,
+        y: i32,
+        col_r: u8,
+        col_g: u8,
+        col_b: u8,
+        eraser: bool,
+        ramp: &SoftRamp,
+    ) {
+        if y < 0 || y >= self.size.height as i32 {
+            return;
+        }
+        let x0 = x0.max(0);
+        let x1 = x1.min(self.size.width as i32 - 1);
+        if x0 > x1 {
+            return;
+        }
+        if self.batch.is_some() {
+            // Undo snapshots need the first-touch machinery inside blend_pixel.
+            for px in x0..=x1 {
+                let a = if px >= core_lo && px <= core_hi {
+                    ramp.ca
+                } else {
+                    ramp.alpha(px)
+                };
+                self.blend_pixel(px, y, col_r, col_g, col_b, a as f64, eraser);
+            }
+            return;
+        }
+        let ts = self.tile_size as i32;
+        let ty = y / ts;
+        let ly = (y - ty * ts) as usize;
+        let mut x = x0;
+        while x <= x1 {
+            let tx = x / ts;
+            let seg_hi = ((tx + 1) * ts - 1).min(x1);
+            let i = self.idx(tx as usize, ty as usize);
+            let t = self.get_tile_mut(tx as usize, ty as usize);
+            let base = ly * ts as usize;
+            let mut wrote = false;
+            // Partition exactly [x..=seg_hi] into ramp/core/ramp runs.
+            // Runs must never cross the tile boundary (index safety) and
+            // an empty core band (core_lo > core_hi) means all-ramp.
+            let has_core = core_lo <= core_hi;
+            let tile_left = tx * ts;
+            if !has_core {
+                wrote |= Self::blend_run(t, base, tile_left, x, seg_hi, None, col_r, col_g, col_b, eraser, ramp);
+            } else {
+                let left_end = (core_lo - 1).min(seg_hi);
+                if x <= left_end {
+                    wrote |= Self::blend_run(t, base, tile_left, x, left_end, None, col_r, col_g, col_b, eraser, ramp);
+                }
+                let a = core_lo.max(x);
+                let b = core_hi.min(seg_hi);
+                if a <= b {
+                    wrote |= Self::blend_run(t, base, tile_left, a, b, Some(ramp.ca), col_r, col_g, col_b, eraser, ramp);
+                }
+                let rstart = (core_hi + 1).max(x);
+                if rstart <= seg_hi {
+                    wrote |= Self::blend_run(t, base, tile_left, rstart, seg_hi, None, col_r, col_g, col_b, eraser, ramp);
+                }
+            }
+            if wrote {
+                self.mark_dirty(i);
+            }
+            x = seg_hi + 1;
+        }
+    }
+
+    /// One homogeneous span within a single tile row. `constant = Some(a)`
+    /// paints every pixel at fixed alpha; `None` evaluates the rim ramp.
+    /// Straight-line inner loop (no closures, no tile lookups, no early
+    /// exit other than the alpha guard) so LLVM can vectorize; the blend
+    /// expression mirrors `blend_pixel` op-for-op.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    fn blend_run(
+        t: &mut [u8],
+        base: usize,
+        tile_left: i32,
+        xa: i32,
+        xb: i32,
+        constant: Option<f32>,
+        col_r: u8,
+        col_g: u8,
+        col_b: u8,
+        eraser: bool,
+        ramp: &SoftRamp,
+    ) -> bool {
+        let mut wrote = false;
+        for px in xa..=xb {
+            let a = match constant {
+                Some(c) => c,
+                None => ramp.alpha(px),
+            };
+            if a <= 0.001 {
+                continue;
+            }
+            let o = (base + (px - tile_left) as usize) * 4;
+            let da = t[o + 3] as f32 / 255.0;
+            if eraser {
+                t[o + 3] = js_round32(da * (1.0 - a) * 255.0);
+            } else {
+                let na = a + da * (1.0 - a);
+                let inv = if na == 0.0 { 1.0 } else { na };
+                t[o] = js_round32((col_r as f32 * a + t[o] as f32 * da * (1.0 - a)) / inv);
+                t[o + 1] = js_round32((col_g as f32 * a + t[o + 1] as f32 * da * (1.0 - a)) / inv);
+                t[o + 2] = js_round32((col_b as f32 * a + t[o + 2] as f32 * da * (1.0 - a)) / inv);
+                t[o + 3] = js_round32(na * 255.0);
+            }
+            wrote = true;
+        }
+        wrote
     }
 
     pub fn mark_all_dirty(&mut self) {
