@@ -4632,7 +4632,8 @@ void main() {
         reason: 'font names render as a visual sample');
   });
 
-  testWidgets('select tool grabs objects instead of drawing a box',
+  testWidgets(
+      '§6.39 select boxes over inactive objects; double press activates',
       (tester) async {
     final backend = FakeRasterBackend();
     final lettering = FakeLetteringBackend();
@@ -4671,15 +4672,57 @@ void main() {
     await tester.tap(find.byTooltip('Select — long-press for shapes'));
     await tester.pumpAndSettle();
 
-    // Drag the balloon body in select mode: it moves (grab), not a box.
+    // Placement leaves the new balloon ACTIVE (active objects take
+    // single-press drags). Deactivate with a zero-travel click on empty
+    // canvas (§6.39 companion deselect).
+    final farPoint = canvas.topLeft + const Offset(60, 60);
+    var idle =
+        await tester.startGesture(farPoint, kind: PointerDeviceKind.mouse);
+    await idle.up();
+    await tester.pumpAndSettle();
+
+    // §6.39 contract flip: a single drag over an INACTIVE balloon no longer
+    // grabs it — it drags a selection box instead. The balloon must not move.
+    // Settle past any deferred placement updates AND past the 300 ms
+    // double-press window so this drag cannot chain onto the placement tap.
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    final updatesBeforeBox = lettering.updated.length;
+    gesture = await tester.startGesture(at, kind: PointerDeviceKind.mouse);
+    await gesture.moveTo(at + const Offset(60, 40));
+    await tester.pump();
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(lettering.updated.length, updatesBeforeBox,
+        reason: 'single drag boxes; inactive objects are never grabbed (§6.39)');
+    expect(backend.begunTools, isEmpty, reason: 'select must never draw');
+
+    // Double press activates — two-stage: the balloon's auto-created child
+    // text field activates first (req 3). Explicit gestures: tester.tap on
+    // RasterPane hit-tests outside the canvas Listener.
+    var dg = await tester.startGesture(at, kind: PointerDeviceKind.mouse);
+    await dg.up();
+    await tester.pump(const Duration(milliseconds: 60));
+    dg = await tester.startGesture(at, kind: PointerDeviceKind.mouse);
+    await dg.up();
+    await tester.pumpAndSettle();
+    // Another double press promotes to the balloon itself, handing over to
+    // letter mode where body drags move it.
+    dg = await tester.startGesture(at, kind: PointerDeviceKind.mouse);
+    await dg.up();
+    await tester.pump(const Duration(milliseconds: 60));
+    dg = await tester.startGesture(at, kind: PointerDeviceKind.mouse);
+    await dg.up();
+    await tester.pumpAndSettle();
+
+    // Now active: dragging the body moves the balloon.
     gesture = await tester.startGesture(at, kind: PointerDeviceKind.mouse);
     await gesture.moveTo(at + const Offset(60, 40));
     await tester.pump();
     await gesture.up();
     await tester.pumpAndSettle();
     expect(lettering.updated, isNotEmpty,
-        reason: 'select-mode drag on a balloon grabs and moves it');
-    expect(backend.begunTools, isEmpty, reason: 'select must never draw');
+        reason: 'activated balloon drags after §6.39 double-press activation');
 
     // Moving the balloon carries its tail along UNCHANGED (the pointer keeps
     // pointing at the speaker); only the tail handle stretches it.
@@ -5003,5 +5046,60 @@ void main() {
     expect(ys['balloon1']!, lessThan(ys['text1']!));
     expect(ys['text1']!, lessThan(ys['text2']!),
         reason: 'free-standing field trails the balloon-owned ones');
+  });
+
+  testWidgets('rotate tool turns the page; undo restores it', (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final lib = FakeLibraryBackend(isConfigured: true);
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    final vp = CanvasViewport();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          lettering: FakeLetteringBackend(),
+          selectionBackend: FakeSelectionBackend(),
+          viewport: vp,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(vp.rotation, 0.0);
+    await tester.tap(find.byKey(const Key('rotate-tool-btn')));
+    await tester.pumpAndSettle();
+
+    // Arc around the assumed page centre. The handler measures against the
+    // TRUE on-screen page centre, so assert the behaviour (a turn happened,
+    // undo reverts it, redo replays it) rather than an exact angle.
+    final c = tester.getRect(find.byType(RasterPane)).center;
+    final g = await tester.startGesture(c + const Offset(260, -40),
+        kind: PointerDeviceKind.mouse);
+    await g.moveTo(c + const Offset(200, 160));
+    await g.moveTo(c + const Offset(40, 260));
+    await g.up();
+    await tester.pumpAndSettle();
+    expect(vp.rotation.abs(), greaterThan(0.05),
+        reason: 'rotate-tool drag turns the page');
+    expect(vp.rotation.abs(), lessThan(3.14159));
+
+    await tester.tap(find.byTooltip('Undo'));
+    await tester.pumpAndSettle();
+    expect(vp.rotation.abs(), lessThan(0.01),
+        reason: 'rotations are recorded in the undo list');
+
+    await tester.tap(find.byTooltip('Redo'));
+    await tester.pumpAndSettle();
+    expect(vp.rotation.abs(), greaterThan(0.05),
+        reason: '...and in the redo list');
   });
 }

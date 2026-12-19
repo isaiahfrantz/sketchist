@@ -36,6 +36,7 @@ import 'raster.dart';
 import 'raster_pane.dart';
 import 'selection.dart';
 import 'shortcuts.dart';
+import 'double_press.dart';
 import 'stamps.dart';
 import 'viewport.dart';
 
@@ -821,6 +822,27 @@ class PageEditorState extends State<PageEditor> {
   List<TextFieldSpec> _texts = const [];
   List<String> _topOrder = const [];
   List<LetterFontDto> _fonts = const [];
+
+  /// Font dropdown paging (first-textbox freeze fix, 2026-12-18).
+  /// Every item renders its name in its OWN face, so opening a fully
+  /// populated list loaded every system font at once and stalled the UI.
+  /// The DEFAULT page always contains every bundled face (ships with the
+  /// app, zero load cost); [_kFontPageSize] counts how many SYSTEM fonts
+  /// are additionally visible, growing via the "More fonts" item.
+  static const int _kFontPageSize = 20;
+  static const String _moreFontsValue = '__sketchist_more_fonts__';
+  int _fontListLimit = _kFontPageSize;
+
+  /// True for the first [_fontListLimit] system families (page state).
+  bool _systemFontSeen(String family) {
+    var seen = 0;
+    for (final f in _fonts) {
+      if (f.bundled) continue;
+      if (f.family == family) return seen < _fontListLimit;
+      seen++;
+    }
+    return false; // not a system entry (bundled or unknown) — caller adds bundled separately
+  }
   String? _selectedTextId;
   String? _dragTextId;
   int? _dragTextCorner;
@@ -898,7 +920,47 @@ class PageEditorState extends State<PageEditor> {
   String _toolId = 'core.pen';
 
   // Select is the initial tool (mouse pointer; never draws marks).
-  String _mode = 'select'; // select | draw | fill | eyedropper | cellEdit | letter | text
+  String _mode = 'select'; // select | draw | fill | eyedropper | cellEdit | letter | text | rotate
+
+  // §6.39: double-press object activation. Window is user-configurable via
+  // the `doubleTapMs` app setting (accessibility); distance gate fixed at the
+  // tracker default (40 px screen-constant). See DESIGN §6.39.
+  final DoublePressTracker _dblPress =
+      DoublePressTracker(window: const Duration(milliseconds: 300));
+
+  /// §6.39 req-4 attribution guard: the raster undo depth measured right
+  /// after a candidate tap that may have left a mark (draw/fill). The
+  /// double-tap cleanup may undo exactly one entry ONLY while this depth is
+  /// unchanged — proving the top of the stack is our own dot, never some
+  /// earlier drawing or stamp. (Field report: a blind undo ate strokes made
+  /// between the taps.)
+  int? _dblTapMarkDepth;
+
+  // -- Rotate tool (user request 2026-12-18) -------------------------------
+  // Dragging with the Rotate tool turns the PAGE around its centre. With an
+  // object selected the tool is deliberately inert for now: balloons, text
+  // fields and cells have no rotation field in the object formats (the Rust
+  // balloon-polygon engine takes none either) — see HANDOVER Remaining.
+  // Rotations land on dedicated undo/redo stacks consulted before the
+  // object/raster history so Ctrl+Z walks them back.
+  bool _rotToolDragging = false;
+  double _rotToolStartAngle = 0;
+  double _rotToolStartRot = 0;
+  final List<double> _viewUndo = [];
+  final List<double> _viewRedo = [];
+
+  Future<void> _loadDoubleTap() async {
+    try {
+      final raw = await appSettingsRead(key: 'doubleTapMs');
+      final ms = raw == null ? null : int.tryParse(raw);
+      if (ms != null) {
+        _dblPress.window =
+            Duration(milliseconds: ms.clamp(150, 1200).toInt());
+      }
+    } catch (_) {
+      // native lib absent (widget tests): keep the default window
+    }
+  }
   String _selShapeTool = 'rect'; // rect | square | ellipse | circle | magic
   SelMaskDto? _selMask;
   ClipDto? _clip;
@@ -967,10 +1029,10 @@ class PageEditorState extends State<PageEditor> {
 
   /// Anchor slop: a "stationary" finger may drift up to this many logical px
   /// from where it landed before the gesture counts as a plain pinch.
-  static const double _kRotateAnchorSlop = 14.0;
+  // (2026-12-18: pinch-to-rotate removed — rotation is a dedicated tool now.)
 
   /// Radians of page rotation per logical px of free-finger travel.
-  static const double _kRotateRadPerPx = 0.006;
+
   // native desktop trackpad pan/zoom state (PointerPanZoomStart/Update/End)
   bool _trackpadPanZoom = false;
   double _lastTrackpadScale = 1;
@@ -991,6 +1053,7 @@ class PageEditorState extends State<PageEditor> {
     _boot();
     _loadTools();
     _loadShortcuts();
+    _loadDoubleTap();
     _loadStamps();
     _prewarmTextEditingOnce();
   }
@@ -1262,6 +1325,18 @@ class PageEditorState extends State<PageEditor> {
     // instead of creating a degenerate 1x1 mask (standard GIMP convention).
     if ((a - b).distance < 3.0) {
       _selClear();
+      // §6.39 companion: a zero-travel click in select mode also deactivates
+      // any active object (active objects keep taking single-press drags,
+      // so "click elsewhere" is the way back to boxing everything).
+      if (_selectedCellId != null ||
+          _selectedBalloonId != null ||
+          _selectedTextId != null) {
+        setState(() {
+          _selectedCellId = null;
+          _selectedBalloonId = null;
+          _selectedTextId = null;
+        });
+      }
       return;
     }
     final s = _surface;
@@ -1827,6 +1902,11 @@ class PageEditorState extends State<PageEditor> {
       if (mounted) setState(() {});
       return;
     }
+    if (_viewUndo.isNotEmpty) {
+      _viewRedo.add(vp.rotation);
+      setState(() => vp.rotation = _viewUndo.removeLast());
+      return;
+    }
     final s = _surface;
     if (s == null) return;
     final dirty = await widget.backend.undo(s);
@@ -1891,6 +1971,11 @@ class PageEditorState extends State<PageEditor> {
         await _applyDeleteOp(payload);
       }
       if (mounted) setState(() {});
+      return;
+    }
+    if (_viewRedo.isNotEmpty) {
+      _viewUndo.add(vp.rotation);
+      setState(() => vp.rotation = _viewRedo.removeLast());
       return;
     }
     final s = _surface;
@@ -3593,10 +3678,20 @@ class PageEditorState extends State<PageEditor> {
             ),
           ),
         );
+    // Paged font list — see _kFontPageSize doc for why loading them all at
+    // once froze the first text box. Bundled faces are ALWAYS on the first
+    // page; system fonts page in through "More fonts…". The CURRENT value
+    // is always included (DropdownButton asserts otherwise), so a deep
+    // selection survives paging and re-opening.
     final families = <String>{
-      for (final f in _fonts) f.family,
+      for (final f in _fonts)
+        if (f.bundled) f.family,
+      for (final f in _fonts)
+        if (!f.bundled && _systemFontSeen(f.family)) f.family,
       t.fontFamily,
     }.toList();
+    final systemTotal = _fonts.where((f) => !f.bundled).length;
+    final moreCount = (systemTotal - _fontListLimit).clamp(0, 1 << 60);
     return Positioned(
       left: 0,
       right: 0,
@@ -3714,9 +3809,23 @@ class PageEditorState extends State<PageEditor> {
                                 style: TextStyle(fontFamily: f),
                               ),
                             ),
+                          if (moreCount > 0)
+                            DropdownMenuItem(
+                              value: _moreFontsValue,
+                              // System-face text on purpose: rendering this
+                              // in a new family would load one too.
+                              child: Text('More fonts (+$moreCount)…'),
+                            ),
                         ],
                         onChanged: (v) {
-                          if (v != null) _setTextFont(t, v);
+                          if (v == null) return;
+                          if (v == _moreFontsValue) {
+                            // Reveal the next page of system fonts; the
+                            // dropdown closes and reopens longer on demand.
+                            setState(() => _fontListLimit += _kFontPageSize);
+                            return;
+                          }
+                          _setTextFont(t, v);
                         },
                       ),
                     ),
@@ -3855,6 +3964,123 @@ class PageEditorState extends State<PageEditor> {
   /// balloon (tail/body), a text field (corner/body), or click-select a cell
   /// and start the matching drag. Returns true when an object took the
   /// gesture (so select mode must not draw a selection box).
+  /// §6.39 lightweight "is there an object here" probe for the double-tap
+  /// empty-space rule; ignores selection state.
+  bool _objectUnderPointer(Offset p) {
+    if (_hitBalloon(p) != null) return true;
+    for (final t in _texts.reversed) {
+      if (textFieldBodyHit(p, t)) return true;
+    }
+    return hitTestCells(p, _parsedCells) != null;
+  }
+
+  /// §6.39 req 2–3: double-press activation mirrors the sidebar row's
+  /// "go edit this" end state (active row + floating bar + object tool).
+  /// Balloons activate in two stages: first their child text field, then the
+  /// balloon itself on the next double press. Returns false when nothing is
+  /// under [p], or that exact object is already active — so the press falls
+  /// through to normal direct manipulation (drag/resize/open editor).
+  bool _activateObjectAt(Offset p) {
+    final bh = _hitBalloon(p);
+    if (bh != null) {
+      final b = bh.balloon;
+      if (_selectedBalloonId == b.id) return _mode == 'select';
+      TextFieldSpec? child;
+      for (final t in _texts.reversed) {
+        if (t.parent == b.id) {
+          child = t;
+          break;
+        }
+      }
+      if (child != null && _selectedTextId != child.id) {
+        _bringTextToFront(child.id);
+        setState(() {
+          _autoToolArmed = true;
+          _selectedTextId = child!.id;
+          _selectedBalloonId = null;
+          _selectedCellId = null;
+          _mode = 'text';
+        });
+        return true;
+      }
+      _bringBalloonToFront(b.id);
+      setState(() {
+        _autoToolArmed = true;
+        _selectedBalloonId = b.id;
+        _selectedTextId = null;
+        _selectedCellId = null;
+        _mode = 'letter';
+      });
+      return true;
+    }
+    for (final t in _texts.reversed) {
+      if (!textFieldBodyHit(p, t)) continue;
+      if (t.id == _selectedTextId) return _mode == 'select';
+      _bringTextToFront(t.id);
+      setState(() {
+        _autoToolArmed = true;
+        _selectedTextId = t.id;
+        _selectedBalloonId = null;
+        _selectedCellId = null;
+        _mode = 'text';
+      });
+      return true;
+    }
+    final hitCell = hitTestCells(p, _parsedCells);
+    if (hitCell != null) {
+      if (hitCell.id == _selectedCellId && _mode == 'cellEdit') {
+        return false;
+      }
+      // Re-double-pressing the active cell under the Select tool consumes
+      // the press (stays active) instead of drawing a stray box.
+      if (hitCell.id == _selectedCellId && _mode == 'select') return true;
+      setState(() {
+        _autoToolArmed = true;
+        _selectedCellId = hitCell.id;
+        _hoveredCellId = hitCell.id;
+        _selectedBalloonId = null;
+        _selectedTextId = null;
+        _mode = 'cellEdit';
+        _vertexEdit = false;
+        _liveBorderWidth = null;
+      });
+      return true;
+    }
+    return false;
+  }
+
+  /// §6.39 req 4: double tap on drawable empty space returns to the Select
+  /// tool without leaving a mark. The first tap may have committed a dot or
+  /// flood (draw/fill modes) — undo exactly that one raster history entry
+  /// (never the object-undo stack, unlike Ctrl+Z's `_undo`).
+  Future<void> _returnToSelectAfterDoubleTap(
+      {required bool undrawMarking}) async {
+    if (undrawMarking) {
+      final s = _surface;
+      final expected = _dblTapMarkDepth;
+      _dblTapMarkDepth = null;
+      if (s != null && expected != null) {
+        try {
+          // Attribution: undo ONLY if nothing else touched the stack since
+          // the first tap — the top entry is provably our own dot/flood.
+          final h = await widget.backend.history(s);
+          if (h.undo == expected) {
+            final dirty = await widget.backend.undo(s);
+            if (dirty.isNotEmpty) await tiles.uploadDirty(dirty, tileSize);
+            _scheduleThumbRefresh();
+          }
+          await _refreshHistory();
+        } catch (_) {
+          // Fake backends may not implement undo; the mode switch still runs.
+        }
+      }
+    } else {
+      _dblTapMarkDepth = null;
+    }
+    if (!mounted) return;
+    setState(() => _mode = 'select');
+  }
+
   bool _grabSelectObject(PointerDownEvent e, Offset p) {
     final selCell = _parsedCellById(_selectedCellId);
     if (selCell != null) {
@@ -3864,7 +4090,10 @@ class PageEditorState extends State<PageEditor> {
         e.localPosition,
         allowTransformBox: true,
       );
-      if (gh != null) {
+      // §6.39: the gizmo's interior MOVE handle must NOT swallow a drag
+      // while the Select tool is active — inside the selection box always
+      // boxes; only corner/rotate handles take the press.
+      if (gh != null && gh.kind != CellHandleKind.move) {
         final bounds = selCell.bounds();
         setState(() {
           _activeCellHandle = gh;
@@ -3898,19 +4127,11 @@ class PageEditorState extends State<PageEditor> {
         return true;
       }
     }
-    final bh = _hitBalloon(p);
-    if (bh != null) {
-      _bringBalloonToFront(bh.balloon.id);
-      setState(() {
-        _selectedBalloonId = bh.balloon.id;
-        _dragBalloonId = bh.balloon.id;
-        _dragBalloonTail = bh.tail;
-        _dragBalloonCorner = null;
-        _balloonDragGrab =
-            p - (bh.tail ? bh.balloon.tailAnchor : bh.balloon.center);
-      });
-      return true;
-    }
+    // §6.39: object BODIES are never grabbed while the Select tool is
+    // active — a body drag always draws a selection box, even over a
+    // previously-selected cell/balloon/text. Moving an object happens in its
+    // own tool mode (double-press activation or the sidebar row switch to
+    // it); only the corner handles above work here.
     final tsel = _texts.where((t) => t.id == _selectedTextId).toList();
     if (tsel.isNotEmpty) {
       final corner = textFieldCornerHit(p, tsel.first, 14 / vp.scale);
@@ -3924,44 +4145,7 @@ class PageEditorState extends State<PageEditor> {
         return true;
       }
     }
-    TextFieldSpec? hitT;
-    for (final t in _texts.reversed) {
-      if (textFieldBodyHit(p, t)) {
-        hitT = t;
-        break;
-      }
-    }
-    final TextFieldSpec? ft = hitT;
-    if (ft != null) {
-      _bringTextToFront(ft.id);
-      setState(() {
-        _selectedTextId = ft.id;
-        _dragTextId = ft.id;
-        _dragTextCorner = null;
-        _textDragGrab = p - ft.center;
-        _textDownLocal = e.localPosition;
-        _textMovedFlag = false;
-      });
-      return true;
-    }
-    final hitCell = hitTestCells(p, _parsedCells);
-    if (hitCell != null) {
-      final bounds = hitCell.bounds();
-      setState(() {
-        _selectedCellId = hitCell.id;
-        _hoveredCellId = hitCell.id;
-        _vertexEdit = false;
-        _liveBorderWidth = null;
-        _activeCellHandle = const CellHandleHit(CellHandleKind.move);
-        _dragStartCell = hitCell;
-        _dragStartBounds = bounds;
-        _dragStartPage = p;
-        _dragStartAngle = 0;
-        _dragStartCellsJson = List<String>.of(_cellJson);
-        _dragLatestShape = null;
-      });
-      return true;
-    }
+    // (§6.39: text-body and cell-body grab blocks removed — see note above.)
     return false;
   }
 
@@ -4442,35 +4626,15 @@ class PageEditorState extends State<PageEditor> {
     _rotPrevLocal[e.pointer] = e.localPosition;
   }
 
-  /// Applies page rotation ONLY for the requested gesture: exactly one
-  /// tracked finger staying put (within [_kRotateAnchorSlop]) while the
-  /// other travels vertically relative to it. The pivot is the midpoint of
-  /// the two fingers' current positions, so the page turns around the
-  /// stationary finger's side of the pair. Both fingers travelling => plain
-  /// pinch/pan, zero rotation.
+  /// RETIRED (user request 2026-12-18): two-finger pinch gestures no longer
+  /// rotate the page — rotation moved to the dedicated Rotate tool (drag),
+  /// zoom stays purely zoom. Per-pointer bookkeeping is kept so the
+  /// pointer-up cleanup stays consistent.
   void _rotatePointerMove(PointerMoveEvent e) {
     final id = e.pointer;
     if (!_rotAnchorStart.containsKey(id)) return;
     _rotPrev[id] = e.position;
     _rotPrevLocal[id] = e.localPosition;
-    if (_rotAnchorStart.length != 2) return;
-    if (_swallowGestureAfterAutoHide || _trackpadPanZoom || _drawing) return;
-    if (_kind != null && _isDrawKind(_kind!)) return;
-    final otherId =
-        _rotAnchorStart.keys.firstWhere((k) => k != id, orElse: () => -1);
-    if (otherId < 0) return;
-    // The pivot finger must still be the stationary one.
-    if ((_rotPrev[otherId]! - _rotAnchorStart[otherId]!).distance >
-        _kRotateAnchorSlop) {
-      return;
-    }
-    final dy = e.position.dy - _rotPrev[id]!.dy;
-    if (dy == 0) return;
-    final a = _rotPrevLocal[otherId]!;
-    final b = e.localPosition;
-    // Down-drag rotates clockwise (negative radians under the viewport's
-    // convention); up-drag mirrors it.
-    vp.rotateAt(-dy * _kRotateRadPerPx, (a.dx + b.dx) / 2, (a.dy + b.dy) / 2);
   }
 
   bool _isDrawKind(PointerDeviceKind k) =>
@@ -4603,6 +4767,11 @@ class PageEditorState extends State<PageEditor> {
                           }
                           _kind = e.kind;
                           _lastCursorPage = vp.screenToPage(e.localPosition);
+                          // §6.39 tap bookkeeping: arm on down, resolve on
+                          // up; a second simultaneous pointer invalidates.
+                          _dblPress.noteDown(e.pointer, e.localPosition,
+                              e.timeStamp,
+                              drawable: _isDrawKind(e.kind));
                           // Autohide toolbar dismissal: initial touch on the
                           // drawing area hides the overlay without marking.
                           if (_toolbarAutoHide &&
@@ -4737,6 +4906,44 @@ class PageEditorState extends State<PageEditor> {
                                 _dragVertex = idx;
                                 _dragPos = vp.screenToPage(e.localPosition);
                               });
+                              return;
+                            }
+                          }
+                          if (_mode == 'rotate') {
+                            if (_selectedBalloonId != null ||
+                                _selectedTextId != null ||
+                                _selectedCellId != null) {
+                              // Object rotation pending format support —
+                              // deliberately inert, see fields above.
+                              return;
+                            }
+                            final c = vp.pageToScreen(
+                                Offset(pageW / 2, pageH / 2));
+                            final st = e.localPosition - c;
+                            if (st.distance < 12) return;
+                            _rotToolDragging = true;
+                            _rotToolStartAngle = math.atan2(st.dy, st.dx);
+                            _rotToolStartRot = vp.rotation;
+                            return;
+                          }
+                          // §6.39 object activation: a DOUBLE press activates
+                          // cell/balloon/text (balloons two-stage: child text
+                          // first). Single presses below only ever box-select,
+                          // even over objects. With any other tool, a double
+                          // tap on empty canvas leaves no mark and returns to
+                          // Select (the first tap's dot/flood is undone).
+                          if (_isDrawKind(e.kind) &&
+                              _dblPress.isDoublePress(
+                                  e.timeStamp, e.localPosition)) {
+                            final dp = vp.screenToPage(e.localPosition);
+                            final activated = _activateObjectAt(dp);
+                            _dblPress.consume();
+                            if (activated) return;
+                            if (_mode != 'select' &&
+                                !_objectUnderPointer(dp)) {
+                              unawaited(_returnToSelectAfterDoubleTap(
+                                  undrawMarking:
+                                      _mode == 'draw' || _mode == 'fill'));
                               return;
                             }
                           }
@@ -4913,6 +5120,17 @@ class PageEditorState extends State<PageEditor> {
                         },
                         onPointerMove: (e) {
                           _rotatePointerMove(e);
+                          if (_rotToolDragging) {
+                            final c = vp.pageToScreen(
+                                Offset(pageW / 2, pageH / 2));
+                            final st = e.localPosition - c;
+                            if (st.distance > 12) {
+                              final ang = math.atan2(st.dy, st.dx);
+                              setState(() => vp.rotation = _rotToolStartRot +
+                                  (ang - _rotToolStartAngle));
+                            }
+                            return;
+                          }
                           _lastCursorPage = vp.screenToPage(e.localPosition);
                           if (e.kind == PointerDeviceKind.mouse) {
                             _hoverPos.value = e.localPosition;
@@ -5052,9 +5270,45 @@ class PageEditorState extends State<PageEditor> {
                           _rotAnchorStart.remove(e.pointer);
                           _rotPrev.remove(e.pointer);
                           _rotPrevLocal.remove(e.pointer);
+                          if (_rotToolDragging) {
+                            _rotToolDragging = false;
+                            if ((vp.rotation - _rotToolStartRot).abs() >
+                                0.002) {
+                              // Rotations show up in the undo/redo list.
+                              _viewUndo.add(_rotToolStartRot);
+                              _viewRedo.clear();
+                            }
+                            return;
+                          }
                           if (_swallowGestureAfterAutoHide) {
                             _swallowGestureAfterAutoHide = false;
                             return;
+                          }
+                          // §6.39 tap bookkeeping (no control flow).
+                          _dblPress.noteUp(
+                              e.pointer, e.localPosition, e.timeStamp);
+                          if (_dblPress.armedTap &&
+                              (_mode == 'draw' || _mode == 'fill')) {
+                            final s = _surface;
+                            if (s != null) {
+                              // Remember the stack depth WITH this tap's mark
+                              // on top; attribution checked at consume time.
+                              unawaited(() async {
+                                try {
+                                  final h = await widget.backend.history(s);
+                                  if (_dblPress.armedTap &&
+                                      _surface == s) {
+                                    _dblTapMarkDepth = h.undo;
+                                  }
+                                } catch (_) {
+                                  _dblTapMarkDepth = null;
+                                }
+                              }());
+                            } else {
+                              _dblTapMarkDepth = null;
+                            }
+                          } else {
+                            _dblTapMarkDepth = null;
                           }
                           if (_panDrag) {
                             _panDrag = false;
@@ -5719,15 +5973,33 @@ class PageEditorState extends State<PageEditor> {
             ),
             const ScreenRotateButton(),
             IconButton(
+              key: const Key('rotate-tool-btn'),
+              tooltip: 'Rotate — drag the page around its centre',
+              onPressed: () => setState(() => _mode =
+                  _mode == 'rotate' ? 'select' : 'rotate'),
+              icon: Icon(
+                Icons.rotate_right,
+                color: _mode == 'rotate'
+                    ? Theme.of(context).colorScheme.primary
+                    : null,
+              ),
+            ),
+            IconButton(
               tooltip: 'Undo',
-              onPressed:
-                  (_histUndo > 0 || _objUndo.isNotEmpty) ? _undo : null,
+              onPressed: (_histUndo > 0 ||
+                      _objUndo.isNotEmpty ||
+                      _viewUndo.isNotEmpty)
+                  ? _undo
+                  : null,
               icon: const Icon(Icons.undo),
             ),
             IconButton(
               tooltip: 'Redo',
-              onPressed:
-                  (_histRedo > 0 || _objRedo.isNotEmpty) ? _redo : null,
+              onPressed: (_histRedo > 0 ||
+                      _objRedo.isNotEmpty ||
+                      _viewRedo.isNotEmpty)
+                  ? _redo
+                  : null,
               icon: const Icon(Icons.redo),
             ),
             IconButton(
