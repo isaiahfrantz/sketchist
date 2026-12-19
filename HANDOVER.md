@@ -33,6 +33,8 @@ Milestone record: DESIGN.md §11 decision log (the TS-era migration docs — `mi
 
 The retired browser app's done-log lived here until 2026-12-17. Anything still relevant is folded into the Flutter-era entries above, DESIGN §11, and Remaining #5 (parity gaps). Full record: `git log --follow HANDOVER.md` (last complete version `a036e0c`~ or earlier).
 
+- 2026-12-18 font-pack branch: 5 new bundled faces + FA icon fonts + dropdown paging fix (see DESIGN addendum; integration docs on the follow-up branch).
+
 ## Remaining (Flutter era, re-derived 2026-12-12)
 | # | Item | Milestone | Who/how |
 |---|---|---|---|

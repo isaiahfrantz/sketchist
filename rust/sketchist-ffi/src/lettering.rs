@@ -449,7 +449,7 @@ pub fn lettering_hit_test(x: f64, y: f64, balloon: LetterBalloonDto) -> bool {
     point_in_balloon(Pt { x, y }, &b)
 }
 
-/// The pickable font list: ten bundled comic faces first, then system fonts
+/// The pickable font list: fifteen bundled comic faces first, then system fonts
 /// (fontconfig; empty inside a container without it).
 #[frb]
 pub fn lettering_fonts() -> Vec<LetterFontDto> {

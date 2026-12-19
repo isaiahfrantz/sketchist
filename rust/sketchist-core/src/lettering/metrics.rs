@@ -2,7 +2,7 @@
 //! source for every engine — Rust computes layout from bundled font metrics,
 //! Flutter renders that layout).
 //!
-//! Bundled fonts: the ten comic lettering faces vendored under
+//! Bundled fonts: the fifteen comic lettering faces vendored under
 //! `flutter/assets/fonts/` are `include_bytes!`-ed so measurement works with
 //! zero filesystem access (deterministic, test-safe, and identical inside the
 //! podman build container). System fonts (fontconfig) are an *extension* for
@@ -15,10 +15,11 @@ use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
 
 use super::types::LetteringStyle;
 
-/// The ten bundled comic lettering faces (vendored OFL fonts, see
-/// `flutter/assets/fonts/OFL-*.txt`). `family` is the canonical name shown in
-/// the UI; `file` is the vendored TTF used for measurement.
-pub const BUNDLED_FONTS: [&BundledFont; 10] = [
+/// The fifteen bundled comic lettering faces (OFL + Apache-2.0, license
+/// texts vendored beside the TTFs in `flutter/assets/fonts/`). `family` is
+/// the canonical name shown in the UI; `file` is the vendored TTF used for
+/// measurement.
+pub const BUNDLED_FONTS: [&BundledFont; 15] = [
     &BundledFont { family: "Comic Neue", file: include_bytes!("../../../../flutter/assets/fonts/ComicNeue-Regular.ttf"), style: "Regular" },
     &BundledFont { family: "Comic Neue", file: include_bytes!("../../../../flutter/assets/fonts/ComicNeue-Bold.ttf"), style: "Bold" },
     &BundledFont { family: "Bangers", file: include_bytes!("../../../../flutter/assets/fonts/Bangers-Regular.ttf"), style: "Regular" },
@@ -29,6 +30,11 @@ pub const BUNDLED_FONTS: [&BundledFont; 10] = [
     &BundledFont { family: "Comic Relief", file: include_bytes!("../../../../flutter/assets/fonts/ComicRelief-Bold.ttf"), style: "Bold" },
     &BundledFont { family: "Croissant One", file: include_bytes!("../../../../flutter/assets/fonts/CroissantOne-Regular.ttf"), style: "Regular" },
     &BundledFont { family: "Kalam", file: include_bytes!("../../../../flutter/assets/fonts/Kalam-Bold.ttf"), style: "Bold" },
+    &BundledFont { family: "Luckiest Guy", file: include_bytes!("../../../../flutter/assets/fonts/LuckiestGuy-Regular.ttf"), style: "Regular" },
+    &BundledFont { family: "Titan One", file: include_bytes!("../../../../flutter/assets/fonts/TitanOne-Regular.ttf"), style: "Regular" },
+    &BundledFont { family: "Rock Salt", file: include_bytes!("../../../../flutter/assets/fonts/RockSalt-Regular.ttf"), style: "Regular" },
+    &BundledFont { family: "Special Elite", file: include_bytes!("../../../../flutter/assets/fonts/SpecialElite-Regular.ttf"), style: "Regular" },
+    &BundledFont { family: "Creepster", file: include_bytes!("../../../../flutter/assets/fonts/Creepster-Regular.ttf"), style: "Regular" },
 ];
 
 /// One vendored font face.
@@ -178,13 +184,19 @@ mod tests {
     }
 
     #[test]
-    fn ten_bundled_faces_are_present() {
-        assert_eq!(BUNDLED_FONTS.len(), 10);
+    fn fifteen_bundled_faces_are_present() {
+        assert_eq!(BUNDLED_FONTS.len(), 15);
         let families: std::collections::HashSet<_> =
             BUNDLED_FONTS.iter().map(|f| f.family).collect();
         assert!(families.contains("Comic Neue"));
         assert!(families.contains("Bangers"));
         assert!(families.contains("Kalam"));
+        // 2026-12-18 pack expansion.
+        assert!(families.contains("Luckiest Guy"));
+        assert!(families.contains("Titan One"));
+        assert!(families.contains("Rock Salt"));
+        assert!(families.contains("Special Elite"));
+        assert!(families.contains("Creepster"));
     }
 
     #[test]

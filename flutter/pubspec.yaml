@@ -98,6 +98,34 @@ flutter:
       fonts:
         - asset: assets/fonts/Kalam-Bold.ttf
           weight: 700
+    # Added 2026-12-18 (font-pack expansion; licenses vendored in assets/fonts/)
+    - family: Luckiest Guy   # Apache-2.0
+      fonts:
+        - asset: assets/fonts/LuckiestGuy-Regular.ttf
+    - family: Titan One      # OFL
+      fonts:
+        - asset: assets/fonts/TitanOne-Regular.ttf
+    - family: Rock Salt      # Apache-2.0
+      fonts:
+        - asset: assets/fonts/RockSalt-Regular.ttf
+    - family: Special Elite  # Apache-2.0
+      fonts:
+        - asset: assets/fonts/SpecialElite-Regular.ttf
+    - family: Creepster      # OFL
+      fonts:
+        - asset: assets/fonts/Creepster-Regular.ttf
+    # Font Awesome Free 6 — ICON fonts (UI symbols, not lettering). Deliberately
+    # NOT registered in the Rust BUNDLED_FONTS lettering list: their A–Z glyphs
+    # are pictographs. Attribution per FA's triple license (see FA-LICENSE.txt).
+    - family: Font Awesome Solid
+      fonts:
+        - asset: assets/fonts/fa-solid-900.ttf
+    - family: Font Awesome Regular
+      fonts:
+        - asset: assets/fonts/fa-regular-400.ttf
+    - family: Font Awesome Brands
+      fonts:
+        - asset: assets/fonts/fa-brands-400.ttf
 
   # To add assets to your application, add an assets section, like this:
   # assets:
