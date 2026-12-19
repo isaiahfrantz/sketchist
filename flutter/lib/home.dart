@@ -763,6 +763,13 @@ class PageEditorState extends State<PageEditor> {
   StrokeController? _ctrl;
   // Tier B: GPU live-preview sink shared with the page's StrokeController.
   final DabPreview _livePreview = DabPreview();
+
+  /// Tier B GPU-preview kill switch (2026-12-18 Linux/touchpad field report):
+  /// active-stroke preview misbehaved on unvalidated hardware, so the proven
+  /// CPU tile-streaming path is the default until the device-matrix pass
+  /// (#3/#10) clears Tier B per DESIGN §11. The overlay + sink stay wired;
+  /// flipping this to true re-arms them with no other code change.
+  static const bool kTierBEnabled = false;
   int? _surface;
   String? _pageId;
   List<PageRefDto> _pages = const [];
@@ -4886,7 +4893,8 @@ class PageEditorState extends State<PageEditor> {
                               // (buffered, CPU finalizes at pen-up). Eraser,
                               // stamps and textured tools keep CPU streaming.
                               _livePreview.beginStroke(
-                                enabled: e.kind !=
+                                enabled: kTierBEnabled &&
+                                    e.kind !=
                                         PointerDeviceKind.invertedStylus &&
                                     stampOpts == null &&
                                     (cfg.jitter ?? 0.0) <= 0.0,
@@ -5147,7 +5155,13 @@ class PageEditorState extends State<PageEditor> {
                             if (c != null) {
                               // undo depth refreshes once the stroke closed,
                               // then the gutter clip trims stray ink
-                              c.end().then((_) async {
+                              // Ordering fix (Linux/touchpad field report):
+                              // end() MUST run after the last queued sample.
+                              // Calling it directly raced the _feedQ chain —
+                              // feed jobs still in flight saw a closed
+                              // session and silently dropped the stroke tail
+                              // ("most of it disappeared on lift").
+                              _feedQ = _feedQ.then((_) => c.end()).then((_) async {
                                 await _refreshHistory();
                                 await _clipGutters();
                               });
