@@ -758,7 +758,8 @@ class PageEditor extends StatefulWidget {
   State<PageEditor> createState() => PageEditorState();
 }
 
-class PageEditorState extends State<PageEditor> {
+class PageEditorState extends State<PageEditor>
+    with WidgetsBindingObserver {
   late final CanvasViewport vp = widget.viewport ?? CanvasViewport();
   FfiTileImages tiles = FfiTileImages();
   StrokeController? _ctrl;
@@ -928,13 +929,15 @@ class PageEditorState extends State<PageEditor> {
   final DoublePressTracker _dblPress =
       DoublePressTracker(window: const Duration(milliseconds: 300));
 
-  /// §6.39 req-4 attribution guard: the raster undo depth measured right
-  /// after a candidate tap that may have left a mark (draw/fill). The
-  /// double-tap cleanup may undo exactly one entry ONLY while this depth is
-  /// unchanged — proving the top of the stack is our own dot, never some
-  /// earlier drawing or stamp. (Field report: a blind undo ate strokes made
-  /// between the taps.)
-  int? _dblTapMarkDepth;
+  /// §6.39 mark-attribution: stroke-history depth measured BEFORE the
+  /// candidate first press may leave a dot/flood (draw/fill). Cleanup may
+  /// undo exactly one entry only when the stack grew from this baseline by
+  /// exactly that tap — proving it is ours, never an earlier drawing or
+  /// stamp. Measuring before the press is essential: measuring after it
+  /// races the stroke-close queue and silently skipped cleanup (live
+  /// report). (Earlier field report: a blind undo ate strokes made between
+  /// the taps.)
+  int? _dblTapMarkBaseline;
 
   // -- Rotate tool (user request 2026-12-18) -------------------------------
   // Dragging with the Rotate tool turns the PAGE around its centre. With an
@@ -948,6 +951,12 @@ class PageEditorState extends State<PageEditor> {
   double _rotToolStartRot = 0;
   final List<double> _viewUndo = [];
   final List<double> _viewRedo = [];
+
+  /// §6.39 balloon two-stage: id of the balloon whose CHILD text was just
+  /// activated by a double press; the next double press on THAT balloon
+  /// promotes it (explicit staging survives zero-travel deselects between
+  /// the pairs, which selection-equality alone did not).
+  String? _dblBalloonStagedId;
 
   Future<void> _loadDoubleTap() async {
     try {
@@ -1256,7 +1265,7 @@ class PageEditorState extends State<PageEditor> {
       book: widget.book.id,
       page: _pageId,
     ));
-    if (dirty.isNotEmpty) await tiles.uploadDirty(dirty, tileSize);
+    if (dirty.isNotEmpty) await _applyInk(dirty, tileSize);
     // Fills join the undo stack; refresh the toolbar Undo/Redo state.
     await _refreshHistory();
   }
@@ -1390,7 +1399,7 @@ class PageEditorState extends State<PageEditor> {
       if (!mounted) return;
       setState(() => _selMask = r.mask);
     }
-    if (r.dirty.isNotEmpty) await tiles.uploadDirty(r.dirty, tileSize);
+    if (r.dirty.isNotEmpty) await _applyInk(r.dirty, tileSize);
   }
 
   Future<void> _selFlip(bool horizontal) async {
@@ -1448,7 +1457,7 @@ class PageEditorState extends State<PageEditor> {
     final m = _selMask;
     if (s == null || m == null) return;
     final dirty = await widget.selectionBackend.erase(s, m);
-    if (dirty.isNotEmpty) await tiles.uploadDirty(dirty, tileSize);
+    if (dirty.isNotEmpty) await _applyInk(dirty, tileSize);
   }
 
   Future<void> _selInvert() async {
@@ -1456,7 +1465,7 @@ class PageEditorState extends State<PageEditor> {
     final m = _selMask;
     if (s == null || m == null) return;
     final dirty = await widget.selectionBackend.invert(s, m);
-    if (dirty.isNotEmpty) await tiles.uploadDirty(dirty, tileSize);
+    if (dirty.isNotEmpty) await _applyInk(dirty, tileSize);
   }
 
   Future<void> _selRecolor() async {
@@ -1469,7 +1478,7 @@ class PageEditorState extends State<PageEditor> {
         (_color.r * 255).round(),
         (_color.g * 255).round(),
         (_color.b * 255).round());
-    if (dirty.isNotEmpty) await tiles.uploadDirty(dirty, tileSize);
+    if (dirty.isNotEmpty) await _applyInk(dirty, tileSize);
   }
 
   Future<void> _selCopy() async {
@@ -1561,7 +1570,7 @@ class PageEditorState extends State<PageEditor> {
     if (s != null) {
       final transformed = resampleFloatingPaste(fp);
       final dirty = await widget.selectionBackend.paste(s, transformed, 0, 0);
-      if (dirty.isNotEmpty) await tiles.uploadDirty(dirty, tileSize);
+      if (dirty.isNotEmpty) await _applyInk(dirty, tileSize);
       await _refreshHistory();
       await _clipGutters();
     }
@@ -1910,7 +1919,7 @@ class PageEditorState extends State<PageEditor> {
     final s = _surface;
     if (s == null) return;
     final dirty = await widget.backend.undo(s);
-    if (dirty.isNotEmpty) await tiles.uploadDirty(dirty, tileSize);
+    if (dirty.isNotEmpty) await _applyInk(dirty, tileSize);
     _scheduleThumbRefresh();
     await _refreshHistory();
   }
@@ -1925,7 +1934,7 @@ class PageEditorState extends State<PageEditor> {
     try {
       final dirty =
           await cellsClipPage(bookId: widget.book.id, pageId: pid, surface: s);
-      if (dirty.isNotEmpty) await tiles.uploadDirty(dirty, tileSize);
+      if (dirty.isNotEmpty) await _applyInk(dirty, tileSize);
     } catch (_) {
       // native lib absent (widget tests): clipping is a no-op there
     }
@@ -1981,7 +1990,7 @@ class PageEditorState extends State<PageEditor> {
     final s = _surface;
     if (s == null) return;
     final dirty = await widget.backend.redo(s);
-    if (dirty.isNotEmpty) await tiles.uploadDirty(dirty, tileSize);
+    if (dirty.isNotEmpty) await _applyInk(dirty, tileSize);
     _scheduleThumbRefresh();
     await _refreshHistory();
   }
@@ -2151,7 +2160,7 @@ class PageEditorState extends State<PageEditor> {
           .shape(s, 'rect', 0, 0, pageW.round() - 1, pageH.round() - 1);
       if (mask != null) {
         final dirty = await widget.selectionBackend.erase(s, mask);
-        if (dirty.isNotEmpty) await tiles.uploadDirty(dirty, tileSize);
+        if (dirty.isNotEmpty) await _applyInk(dirty, tileSize);
       }
       await _refreshHistory();
     }
@@ -2624,7 +2633,7 @@ class PageEditorState extends State<PageEditor> {
     final initial = await widget.backend.surfaceTiles(surface);
     if (!mounted) return;
     if (initial.isNotEmpty) {
-      await tiles.uploadDirty(initial, tileSize);
+      await _applyInk(initial, tileSize);
     }
     _ctrl = StrokeController(
       backend: widget.backend,
@@ -2771,6 +2780,63 @@ class PageEditorState extends State<PageEditor> {
     return [for (final r in renders) ...r.polygons];
   }
 
+  // --- Ink auto-save ------------------------------------------------------
+  // Ink used to reach disk ONLY when leaving the editor (go Home, switch
+  // page, widget dispose). Closing the app straight from a book killed the
+  // unawaited dispose chain and lost every scribble (live report); the
+  // strokes in an OLDER book survived only because navigating away flushed
+  // them earlier. Debounce a page save behind the stroke feed, and flush
+  // whenever the app is backgrounded or torn down.
+
+  Timer? _autosaveTimer;
+  Future<void> _saveChain = Future.value();
+  bool _lifecycleHooked = false;
+
+  /// Upload rendered ink and arm the auto-save debounce. Every paint-level
+  /// change funnels through here (strokes, fills, undo/redo, paste).
+  Future<void> _applyInk(List<DirtyTile> dirty, int tileSize) async {
+    await tiles.uploadDirty(dirty, tileSize);
+    if (_surface != null && _pageId != null) _markInkDirty();
+  }
+
+  void _markInkDirty() {
+    if (!_lifecycleHooked && mounted) {
+      _lifecycleHooked = true;
+      WidgetsBinding.instance.addObserver(this);
+    }
+    _autosaveTimer?.cancel();
+    _autosaveTimer = Timer(const Duration(seconds: 2), _autosaveNow);
+  }
+
+  Future<void> _autosaveNow() async {
+    _autosaveTimer?.cancel();
+    final s = _surface;
+    final pid = _pageId;
+    if (s == null || pid == null) return;
+    _saveChain = _saveChain.then((_) async {
+      // Wait for queued stroke samples, then re-check the page: switching
+      // pages (or exiting) saves through its own path instead.
+      await _feedQ;
+      if (_surface != s || _pageId != pid) return;
+      await widget.library.pageSave(s, widget.book.id, pid);
+    }).catchError((Object e) {
+      debugPrint('autosave failed: $e');
+    });
+    await _saveChain;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Backgrounded/torn down (mobile) or OS teardown signals: flush now.
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached ||
+        state == AppLifecycleState.inactive) {
+      unawaited(_autosaveNow());
+    } else if (state == AppLifecycleState.resumed) {
+      _markInkDirty(); // backstop: schedule anything still pending
+    }
+  }
+
   /// Flush any active paste, queued stroke samples, and raster page save
   /// BEFORE popping back to the bookshelf so the shelf's cover thumbnail
   /// always reads the latest first-page artwork from disk.
@@ -2813,6 +2879,12 @@ class PageEditorState extends State<PageEditor> {
 
   @override
   void dispose() {
+    _autosaveTimer?.cancel();
+    _autosaveTimer = null;
+    if (_lifecycleHooked) {
+      _lifecycleHooked = false;
+      WidgetsBinding.instance.removeObserver(this);
+    }
     _thumbRefreshTimer?.cancel();
     _antsTimer?.cancel();
     _antsTimer = null;
@@ -3984,7 +4056,16 @@ class PageEditorState extends State<PageEditor> {
     final bh = _hitBalloon(p);
     if (bh != null) {
       final b = bh.balloon;
-      if (_selectedBalloonId == b.id) return _mode == 'select';
+      // "Active" means the balloon's OWN tool mode. A residual selection
+      // (fresh placement leaves the new balloon selected, and other modes
+      // show stale ids) must NOT block double-press staging — live report:
+      // D2 on such a balloon did nothing.
+      // Only the balloon's OWN tool mode counts as active. The old
+      // `select`-mode early-return contradicted the comment above and ate
+      // the FIRST double press of the live-report flow (place → Select →
+      // D2 ×2); every path below still consumes the press, so no stray
+      // selection box can leak.
+      if (_selectedBalloonId == b.id && _mode == 'letter') return false;
       TextFieldSpec? child;
       for (final t in _texts.reversed) {
         if (t.parent == b.id) {
@@ -3992,7 +4073,9 @@ class PageEditorState extends State<PageEditor> {
           break;
         }
       }
-      if (child != null && _selectedTextId != child.id) {
+      if (child != null &&
+          _selectedTextId != child.id &&
+          _dblBalloonStagedId != b.id) {
         _bringTextToFront(child.id);
         setState(() {
           _autoToolArmed = true;
@@ -4001,6 +4084,7 @@ class PageEditorState extends State<PageEditor> {
           _selectedCellId = null;
           _mode = 'text';
         });
+        _dblBalloonStagedId = b.id;
         return true;
       }
       _bringBalloonToFront(b.id);
@@ -4011,11 +4095,15 @@ class PageEditorState extends State<PageEditor> {
         _selectedCellId = null;
         _mode = 'letter';
       });
+      _dblBalloonStagedId = null;
       return true;
     }
     for (final t in _texts.reversed) {
       if (!textFieldBodyHit(p, t)) continue;
-      if (t.id == _selectedTextId) return _mode == 'select';
+      if (t.id == _selectedTextId) {
+        if (_mode == 'text') return false; // truly active
+        if (_mode == 'select') return true;
+      }
       _bringTextToFront(t.id);
       setState(() {
         _autoToolArmed = true;
@@ -4024,6 +4112,7 @@ class PageEditorState extends State<PageEditor> {
         _selectedCellId = null;
         _mode = 'text';
       });
+      _dblBalloonStagedId = null;
       return true;
     }
     final hitCell = hitTestCells(p, _parsedCells);
@@ -4044,41 +4133,55 @@ class PageEditorState extends State<PageEditor> {
         _vertexEdit = false;
         _liveBorderWidth = null;
       });
+      _dblBalloonStagedId = null;
       return true;
     }
     return false;
   }
 
-  /// §6.39 req 4: double tap on drawable empty space returns to the Select
-  /// tool without leaving a mark. The first tap may have committed a dot or
-  /// flood (draw/fill modes) — undo exactly that one raster history entry
-  /// (never the object-undo stack, unlike Ctrl+Z's `_undo`).
-  Future<void> _returnToSelectAfterDoubleTap(
-      {required bool undrawMarking}) async {
-    if (undrawMarking) {
-      final s = _surface;
-      final expected = _dblTapMarkDepth;
-      _dblTapMarkDepth = null;
-      if (s != null && expected != null) {
-        try {
-          // Attribution: undo ONLY if nothing else touched the stack since
-          // the first tap — the top entry is provably our own dot/flood.
-          final h = await widget.backend.history(s);
-          if (h.undo == expected) {
-            final dirty = await widget.backend.undo(s);
-            if (dirty.isNotEmpty) await tiles.uploadDirty(dirty, tileSize);
-            _scheduleThumbRefresh();
-          }
-          await _refreshHistory();
-        } catch (_) {
-          // Fake backends may not implement undo; the mode switch still runs.
+  /// The first tap of a double press may have committed a dot or flood
+  /// (draw/fill modes). Remove it ONLY when the stroke history proves the
+  /// top entry is ours — depth unchanged since the tap was recorded — so an
+  /// older stroke is never popped (and never the object-undo stack).
+  Future<void> _clearAttributedTapMark() async {
+    final s = _surface;
+    final base = _dblTapMarkBaseline;
+    _dblTapMarkBaseline = null;
+    if (s == null || base == null) return;
+    try {
+      // The tap's entry lands when the stroke CLOSES, which is queued —
+      // give it a few short beats, but never touch the stack if anything
+      // else touched it (depth other than base or base+1).
+      for (var i = 0; i < 6; i++) {
+        final h = await widget.backend.history(s);
+        if (h.undo == base + 1) {
+          final dirty = await widget.backend.undo(s);
+          if (dirty.isNotEmpty) await _applyInk(dirty, tileSize);
+          _scheduleThumbRefresh();
+          break;
         }
+        if (h.undo != base) break;
+        await Future<void>.delayed(const Duration(milliseconds: 40));
       }
+      await _refreshHistory();
+    } catch (_) {
+      // Fake backends may not implement undo.
+    }
+  }
+
+  /// §6.39 req 4: double tap on drawable empty space returns to the Select
+  /// tool without leaving a mark (attributed first-tap cleanup above).
+  Future<void> _returnToSelectAfterDoubleTap() async {
+    if (_mode == 'draw' || _mode == 'fill') {
+      await _clearAttributedTapMark();
     } else {
-      _dblTapMarkDepth = null;
+      _dblTapMarkBaseline = null;
     }
     if (!mounted) return;
-    setState(() => _mode = 'select');
+    setState(() {
+      _dblBalloonStagedId = null;
+      _mode = 'select';
+    });
   }
 
   bool _grabSelectObject(PointerDownEvent e, Offset p) {
@@ -4772,6 +4875,27 @@ class PageEditorState extends State<PageEditor> {
                           _dblPress.noteDown(e.pointer, e.localPosition,
                               e.timeStamp,
                               drawable: _isDrawKind(e.kind));
+                          // §6.39 mark-attribution baseline BEFORE this press
+                          // may leave a dot/flood. Only for the FIRST press
+                          // of a candidate (a live double's armedTap proves
+                          // this is press #2 — capturing here would clobber
+                          // the baseline the cleanup still needs).
+                          if (!_dblPress.armedTap &&
+                              _isDrawKind(e.kind) &&
+                              (_mode == 'draw' || _mode == 'fill')) {
+                            final s = _surface;
+                            _dblTapMarkBaseline = null;
+                            if (s != null) {
+                              unawaited(() async {
+                                try {
+                                  final h = await widget.backend.history(s);
+                                  if (_surface == s) {
+                                    _dblTapMarkBaseline = h.undo;
+                                  }
+                                } catch (_) {}
+                              }());
+                            }
+                          }
                           // Autohide toolbar dismissal: initial touch on the
                           // drawing area hides the overlay without marking.
                           if (_toolbarAutoHide &&
@@ -4781,6 +4905,53 @@ class PageEditorState extends State<PageEditor> {
                               _sidebarOverlayOpen = false;
                             });
                             _swallowGestureAfterAutoHide = true;
+                            return;
+                          }
+                          // §6.39 object activation runs BEFORE every mode
+                          // branch (a live report: the cellEdit designer and
+                          // text branches used to swallow doubles first).
+                          // A DOUBLE press activates cell/balloon/text
+                          // (balloons two-stage via explicit staging);
+                          // single presses below only ever box-select. With
+                          // any other tool, a double tap on empty canvas
+                          // leaves no mark and returns to Select — and when
+                          // the double lands ON an object, a dot/stamp left
+                          // by the first tap is removed attribution-gated.
+                          if (_isDrawKind(e.kind) &&
+                              _dblPress.isDoublePress(
+                                  e.timeStamp, e.localPosition)) {
+                            final dp = vp.screenToPage(e.localPosition);
+                            final activated = _activateObjectAt(dp);
+                            _dblPress.consume();
+                            if (activated) {
+                              if (_mode == 'draw' || _mode == 'fill') {
+                                unawaited(_clearAttributedTapMark());
+                              } else {
+                                _dblTapMarkBaseline = null;
+                              }
+                              return;
+                            }
+                            if (_mode != 'select' &&
+                                !_objectUnderPointer(dp)) {
+                              unawaited(_returnToSelectAfterDoubleTap());
+                              return;
+                            }
+                          }
+                          if (_mode == 'rotate') {
+                            if (_selectedBalloonId != null ||
+                                _selectedTextId != null ||
+                                _selectedCellId != null) {
+                              // Object rotation pending format support —
+                              // deliberately inert, see fields above.
+                              return;
+                            }
+                            final c = vp.pageToScreen(
+                                Offset(pageW / 2, pageH / 2));
+                            final st = e.localPosition - c;
+                            if (st.distance < 12) return;
+                            _rotToolDragging = true;
+                            _rotToolStartAngle = math.atan2(st.dy, st.dx);
+                            _rotToolStartRot = vp.rotation;
                             return;
                           }
                           if (e.buttons == kMiddleMouseButton) {
@@ -4909,44 +5080,6 @@ class PageEditorState extends State<PageEditor> {
                               return;
                             }
                           }
-                          if (_mode == 'rotate') {
-                            if (_selectedBalloonId != null ||
-                                _selectedTextId != null ||
-                                _selectedCellId != null) {
-                              // Object rotation pending format support —
-                              // deliberately inert, see fields above.
-                              return;
-                            }
-                            final c = vp.pageToScreen(
-                                Offset(pageW / 2, pageH / 2));
-                            final st = e.localPosition - c;
-                            if (st.distance < 12) return;
-                            _rotToolDragging = true;
-                            _rotToolStartAngle = math.atan2(st.dy, st.dx);
-                            _rotToolStartRot = vp.rotation;
-                            return;
-                          }
-                          // §6.39 object activation: a DOUBLE press activates
-                          // cell/balloon/text (balloons two-stage: child text
-                          // first). Single presses below only ever box-select,
-                          // even over objects. With any other tool, a double
-                          // tap on empty canvas leaves no mark and returns to
-                          // Select (the first tap's dot/flood is undone).
-                          if (_isDrawKind(e.kind) &&
-                              _dblPress.isDoublePress(
-                                  e.timeStamp, e.localPosition)) {
-                            final dp = vp.screenToPage(e.localPosition);
-                            final activated = _activateObjectAt(dp);
-                            _dblPress.consume();
-                            if (activated) return;
-                            if (_mode != 'select' &&
-                                !_objectUnderPointer(dp)) {
-                              unawaited(_returnToSelectAfterDoubleTap(
-                                  undrawMarking:
-                                      _mode == 'draw' || _mode == 'fill'));
-                              return;
-                            }
-                          }
                           if (_mode == 'eyedropper') {
                             _pickColorAt(vp.screenToPage(e.localPosition));
                             return;
@@ -5034,7 +5167,12 @@ class PageEditorState extends State<PageEditor> {
                               });
                               return;
                             }
-                            if (_isDrawKind(e.kind)) {
+                            // §6.39: a text-tool press over a BALLOON body
+                            // no longer drops a stray field (the balloon is
+                            // reached by double-press activation); empty
+                            // canvas still places normally.
+                            if (_isDrawKind(e.kind) &&
+                                _hitBalloon(p) == null) {
                               setState(() => _selectedTextId = null);
                               _addTextAt(p);
                             }
@@ -5082,6 +5220,7 @@ class PageEditorState extends State<PageEditor> {
                           }
                           if (_isDrawKind(e.kind)) {
                             _drawing = true;
+                            _markInkDirty(); // arm the safety save even if tiles report no dirty rects
                             _clock
                               ..reset()
                               ..start();
@@ -5284,32 +5423,12 @@ class PageEditorState extends State<PageEditor> {
                             _swallowGestureAfterAutoHide = false;
                             return;
                           }
-                          // §6.39 tap bookkeeping (no control flow).
+                          // §6.39 tap bookkeeping (no control flow). Mark
+                          // attribution baselines are taken on DOWN (an
+                          // after-the-tap capture raced the stroke-close
+                          // queue — see _dblTapMarkBaseline).
                           _dblPress.noteUp(
                               e.pointer, e.localPosition, e.timeStamp);
-                          if (_dblPress.armedTap &&
-                              (_mode == 'draw' || _mode == 'fill')) {
-                            final s = _surface;
-                            if (s != null) {
-                              // Remember the stack depth WITH this tap's mark
-                              // on top; attribution checked at consume time.
-                              unawaited(() async {
-                                try {
-                                  final h = await widget.backend.history(s);
-                                  if (_dblPress.armedTap &&
-                                      _surface == s) {
-                                    _dblTapMarkDepth = h.undo;
-                                  }
-                                } catch (_) {
-                                  _dblTapMarkDepth = null;
-                                }
-                              }());
-                            } else {
-                              _dblTapMarkDepth = null;
-                            }
-                          } else {
-                            _dblTapMarkDepth = null;
-                          }
                           if (_panDrag) {
                             _panDrag = false;
                             _panLast = null;

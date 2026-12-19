@@ -5102,4 +5102,149 @@ void main() {
     expect(vp.rotation.abs(), greaterThan(0.05),
         reason: '...and in the redo list');
   });
+
+
+  Future<void> pumpFakedEditor(WidgetTester tester,
+      FakeLibraryBackend lib) async {
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          lettering: FakeLetteringBackend(),
+          selectionBackend: FakeSelectionBackend(),
+          toolLoader: () async => const [
+            ToolDto(
+              id: 'core.pencil',
+              name: 'Pencil',
+              baseSize: 6,
+              colorR: 16,
+              colorG: 16,
+              colorB: 20,
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> drawInkStroke(WidgetTester tester) async {
+    // Initial tool is Select (never draws — §6.39): arm the pen first.
+    await tester.tap(find.byTooltip('Pencil'));
+    await tester.pumpAndSettle();
+    final c = tester.getRect(find.byType(RasterPane)).center;
+    final g = await tester.startGesture(c, kind: PointerDeviceKind.mouse);
+    await g.moveTo(c + const Offset(40, 24));
+    await g.up();
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('auto-save flushes ink to disk without leaving the editor',
+      (tester) async {
+    final lib = FakeLibraryBackend(isConfigured: true);
+    await pumpFakedEditor(tester, lib);
+
+    await drawInkStroke(tester);
+    expect(lib.savedSurfaces, 0,
+        reason: 'no save may fire inside the debounce window');
+
+    // The debounce elapses -> the page hits disk WITHOUT going Home.
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(lib.savedSurfaces, greaterThan(0),
+        reason: 'ink must auto-save in the background (live-report data loss)');
+  });
+
+  testWidgets('backgrounding the app flushes ink immediately',
+      (tester) async {
+    final lib = FakeLibraryBackend(isConfigured: true);
+    await pumpFakedEditor(tester, lib);
+
+    await drawInkStroke(tester);
+    expect(lib.savedSurfaces, 0);
+
+    // Lifecycle pause (well before the debounce) flushes straight away.
+    tester.binding
+        .handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(lib.savedSurfaces, greaterThan(0),
+        reason: 'paused/detached must flush pending ink (§ reliability)');
+    tester.binding
+        .handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('live-report regression: staged balloon promotion',
+      (tester) async {
+    final lettering = FakeLetteringBackend();
+    final lib = FakeLibraryBackend(isConfigured: true);
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    final vp = CanvasViewport();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: FakeRasterBackend(),
+          library: lib,
+          lettering: lettering,
+          selectionBackend: FakeSelectionBackend(),
+          viewport: vp,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Place one balloon (+ auto child). Placement leaves the balloon
+    // SELECTED but not active — old code treated that as activation and
+    // double presses did nothing (live report).
+    await tester.tap(find.byKey(const Key('balloon-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Speech bubble'));
+    await tester.pumpAndSettle();
+    // A canvas tap drops the armed balloon (+ auto child text).
+    final place = tester.getRect(find.byType(RasterPane)).center;
+    var pg = await tester.startGesture(place, kind: PointerDeviceKind.mouse);
+    await pg.up();
+    await tester.pumpAndSettle();
+    expect(lettering.added, hasLength(2));
+    await tester.tap(find.byTooltip('Select — long-press for shapes'));
+    await tester.pumpAndSettle();
+
+    final at = tester.getRect(find.byType(RasterPane)).center;
+    Future<void> pair() async {
+      var g = await tester.startGesture(at, kind: PointerDeviceKind.mouse);
+      await g.up();
+      await tester.pump(const Duration(milliseconds: 60));
+      g = await tester.startGesture(at, kind: PointerDeviceKind.mouse);
+      await g.up();
+      await tester.pumpAndSettle();
+    }
+
+    await pair(); // -> child text staged
+    await pair(); // -> the balloon itself (letter mode)
+
+    // Balloon truly active in letter mode: a body drag moves it.
+    final updatesBefore = lettering.updated.length;
+    final g =
+        await tester.startGesture(at, kind: PointerDeviceKind.mouse);
+    await g.moveTo(at + const Offset(50, 30));
+    await g.up();
+    await tester.pumpAndSettle();
+    expect(lettering.updated.length, greaterThan(updatesBefore),
+        reason: 'balloon activated by staged double presses (§6.39)');
+  });
 }
