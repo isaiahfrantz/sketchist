@@ -805,6 +805,141 @@ corner-resize scales children's offsets and font sizes by the same no-drift
 ratio. E2E note: with a child mid-bubble a centre pointerdown grabs the *child*
 (topmost wins) — correct UX; the carry check grabs the bubble clear of it.
 
+### 6.39 Object-activation gestures — single vs double click/tap model (2026-12-18, RECORDED, not yet implemented)
+
+User-requested redesign of how the Select tool interacts with objects. Recorded
+verbatim from the user conversation before any implementation work so context
+survives session loss. Current behaviour that motivated it: hovering/clicking a
+cell with the Select tool active picks the cell up and drags it
+(`_grabSelectObject` takes the gesture before the selection-box branch, DESIGN
+§11 2026-12-12 “select tool as general object interactor”), so you cannot box
+a selection over a cell.
+
+**Behavioral requirements (user spec, 2026-12-18):**
+
+1. **Single click/tap + drag with Select active** draws a selection box — including
+   *over cells*. A single press must never pick up and move a cell, balloon, or
+   text field. Single-press behavior = canvas-level work only: box/magic select,
+   and the existing copy/paste/transform bar once a selection exists. Drawing and
+   stamping tools keep their normal single-press behavior (this change is about
+   Select-mode object grabs).
+2. **Double click/tap on an object activates it**: cell, balloon, or text field.
+   Activation means: its row in the left sidebar list becomes active AND the
+   floating action bar for that object type appears — the same end-state today’s
+   single-click produces.
+3. **Balloon two-stage activation**: first double click/tap on a balloon activates
+   its **child text field** (text mode for the child); a further double
+   click/tap — or selecting the balloon’s row in the left sidebar — activates the
+   **balloon itself**.
+4. **Double click/tap on empty drawable space** (any tool active) leaves **no
+   mark** and switches back to the default Select tool. (With a draw tool, the
+   first press may land a dot/stroke-start — see Open questions Q1.)
+5. **Double-press detection**: the second press counts only if it lands within a
+   small distance of the first and within the time limit (standard double-tap
+   semantics).
+6. **Accessibility setting**: the app config gains a **double-click speed slider**
+   (slower ⇄ faster) that adjusts the time window used by rule 5.
+
+**Open questions to settle during eval/implementation:**
+- Q1: double-tap with a draw tool on drawable space — does the first tap leave a
+  dot (tap-to-stamp tools naturally do)? Spec says the gesture “will not leave a
+  mark” → likely need to defer/undo the first press’s mark, or only suppress the
+  second; decide + document.
+- Q2: interaction with hover auto-tool-switch (`_autoToolArmed`, DESIGN §11
+  2026-12-13) — may become redundant or must respect the new model.
+- Q3: where double-tap lives for gizmo handles/vertices (cell vertex editing, balloon
+  tail anchor, text corner handles) — those are direct-manipulation affordances;
+  assume they still take single presses when already active.
+- Q4: sidebar-row single click still activates (“go edit this”) or also double?
+  Assume single stays (list UI, not canvas).
+- Q5: which config surface hosts the slider (no general app-settings dialog
+  exists today — StorageDialog is provider-only); where settings persist
+  (currently no global prefs store found — decision needed, likely a small JSON
+  in the library dir via FFI).
+
+**Eval (2026-12-18, code survey — not yet implemented):**
+
+- *Where object grabs happen*: Select-mode pointer-down runs
+  `_grabSelectObject(e, p)` (`home.dart` ≈ L3903, called ≈ L4823) before the
+  selection-box branch. Its tail blocks — balloon body (`_hitBalloon`), text
+  body (`textFieldBodyHit`), cell (`hitTestCells`) — are exactly what must stop
+  taking single presses. The HEAD blocks (gizmo handles of the ALREADY-selected
+  cell, selected balloon corner handles, selected text corner handles) are
+  direct manipulation of active objects and stay single-press (answers Q3).
+- *No double-press machinery exists*: nothing in `flutter/lib/` uses
+  `onDoubleTap`/timers for the canvas — it is a raw `Listener`
+  (`onPointerDown` ≈ L4633), so recognition is custom in `PageEditorState`: on
+  tap-up (travel ≤ r, duration ≤ t) record {pt, time, target}; second tap-up
+  matching window+distance ⇒ double-press. First press must NOT pre-arm drags.
+- *Activation state already centralised*: sidebar active row + floating bar key
+  off `_selectedCellId` / `_selectedBalloonId` / `_selectedTextId` (+ mode).
+  “Activate” = set those without entering drag state, reusing the existing
+  sidebar `onSelectCell`/`onSelectTop` handlers’ end-state.
+- *Balloon two-stage* (req 3): on balloon double-press, if it has child texts
+  and the balloon is not already activated, select the frontmost child text;
+  track last-activated id+time so a subsequent double-press on the same balloon
+  promotes to the balloon. Sidebar row selection bypasses stage order (already
+  per-object).
+- *Double-tap-empty switches tool* (req 4) with Q1 answer proposal: a draw-tool
+  tap DOES start a stroke (dot). Proposal — recognise on the SECOND tap-up,
+  then remove the first tap’s mark via the existing per-stroke undo
+  (`surface_undo`, history already stores whole-stroke tile pairs) and switch
+  to Select. Misfire risk (rapid intentional dots) bounded by the stillness +
+  short-duration gates; log as decision when implemented (§11).
+- *Q2*: hover auto-tool-switch (`_autoToolArmed`, L891/L3102) conflicts less
+  than feared (it only switches tools on hover) but its “armed by sidebar
+  select” premise survives the new model; keep as-is, re-check after landing.
+- *Q4*: sidebar rows keep single-click activation — list UI, not canvas.
+- *Settings* (req 6, Q5 answered): persisted app-settings store already exists:
+  `app_settings_read/write` FFI over `config_dir()/settings.json`
+  (`rust/sketchist-ffi/src/library.rs` L126–160, Dart `appSettingsWrite` used
+  for shortcuts since slice H). Store e.g. `doubleTapMs` (≈150–900 ms slider,
+  default ≈300) + fixed distance radius (start 40 px screen-constant; could get
+  its own slider later). Needs a host UI — no general settings dialog exists;
+  smallest fit is a new “Interaction” section wherever shortcut settings are
+  edited (see `home.dart` ≈L1939 consumer).
+- *Touch parity*: Flutter `PointerDownEvent.kind`; tablet taps take the same
+  path — verify with a touch-emulated widget test; inverted-stylus eraser path
+  must never enter double-press logic.
+- *Test plan* (rule 2): pure helper `DoublePressTracker` (window/distance
+  gates) unit-tested; widget tests: single drag over cell draws box not move;
+  double-tap cell activates sidebar+bar; balloon two-stage promotion; empty
+  double-tap switches to select + no pixels changed; slider changes recognized
+  window. Update the tests written for §11 2026-12-12 “select-grab” (they lock
+  the OLD contract and will intentionally flip).
+- *Effort*: medium — one state-machine helper, rewire of the select branch, one
+  settings key + slider UI, test updates. No Rust engine change except reusing
+  existing undo; riskiest piece is Q1 mark-removal timing.
+
+**Status (2026-12-18): IMPLEMENTED except the slider UI.** Landed: pure
+`DoublePressTracker` (`flutter/lib/double_press.dart`, own unit tests) wired
+into the canvas Listener (arm on down / resolve on up, multi-pointer
+invalidates); double press activates cell/balloon/text via `_activateObjectAt`
+(mirrors the sidebar “go edit this” end state; balloons two-stage: child text
+first, balloon on the next double press); `_grabSelectObject` body-grabs gated
+to ALREADY-active objects so single presses box over everything; head blocks
+(handles of the active object) stay single-press direct manipulation; double
+tap on empty canvas returns to Select from any tool, undoing exactly the first
+tap’s dot/flood via a raster-only undo (never the object-undo stack). Flood
+fill confirmed undoable (`flood_fill_is_cell_confined_and_undoable`). Timing
+uses `PointerEvent.timestamp` (fake-async-safe), NOT wall clock. Distance gate
+fixed at 40 px. `doubleTapMs` settings key is read live at editor boot
+(`appSettingsRead`, clamped 150–1200 ms, default 300) — **remaining: slider UI
+host** (no general settings dialog exists; needs one, tracked in HANDOVER).
+Q1 resolved as proposed (undo-first-tap-mark), user approved. Old §11
+“select-grab” contract test rewritten to the new model.
+Note: double-click-DRAG no longer moves an inactive object in one motion —
+activate first (two taps), then drag; accepted v1 trade-off.
+
+**Fix (2026-12-18, live user report):** a previously-SELECTED cell still
+hijacked select-mode drags (body-grab "active" gate + gizmo interior move
+handle). Under the Select tool, BODIES are now never grabbed at all — a body
+drag always boxes, even over an active/previously-selected object; corner and
+rotate handles of active objects still take presses; the gizmo's interior move
+kind is ignored while selecting. Direct manipulation of an activated object
+lives in its own tool mode (activation/sidebar switches to it), which keeps
+§6.39 req 1 absolute: *select tool ⇒ drags are selection boxes*.
+
 ## 7. Testing & quality (kept current per AGENTS.md)
 
 | Layer | What | Tooling | Status |
@@ -1044,12 +1179,3 @@ Recorded device traces from the iPad (M6) get committed as regression fixtures.
 - 2026-12-18 (PERF CONTRACT MET — batch-mode bypass was the true root cause) — attribution example against the real primitives: span blend ≈1.3 ms/frame, drain ≈0.14 ms, yet bench read 11.4 ⇒ ~10 ms unaccounted. Cause found in code: `stroke_open` calls `begin_batch()` for every stroke (undo before-images), and BOTH `blend_row_soft` and `blend_row` early-return to per-pixel `blend_pixel` whenever a batch is active — production strokes NEVER took the span fast paths, making TIER-A structurally unreachable (its no-win verdict now fully explained; scalar path + per-pixel HashSet first-touch probe = the missing ~10 ms). Fix (bit-exact): first-touch tile registration is pixel-independent, so it is hoisted once-per-tile into the `blend_row_soft` span loop and batch mode runs the same spans; before-image captured before any stroke pixel touches the tile; `blend_run` mirrors `blend_pixel` f32 ops op-for-op; worst deviation = redundant identical-bytes snapshot clone (undo-safe). Textured tools (jitter>0) keep their grain-hash closure path unchanged. Measurement: hard-contract bench **5.32–5.62 ms/frame** across 4 runs incl. load ~1 — first-ever GREEN on this host (was 11.1–11.6). Gates: cargo workspace 256 ok (undo/parity/hash01 untouched), clippy -D warnings clean; container gate not re-run (no Dart change). Remaining headroom: portable-simd over blend_run + same hoist for `blend_row` (textured) — optional now that the contract holds.
 - 2026-12-18 (SIMD + textured hoist — contract margin doubled) — two follow-ups to the batch-bypass fix. **(a) Textured tools:** `blend_row` carried the same batch-mode per-pixel fallback as `blend_row_soft`; first-touch registration hoisted identically → jittered brushes get the span path too, bit-exact for the same reasons. **(b) AVX2 span blend** (`raster/simd_x86.rs`): `std::simd` remains nightly-only on stable 1.100 and `pulp` would violate the confirmed-libraries rule ⇒ hand `core::arch` AVX2, runtime-detected + cached (relocatable bundle runs on any x86-64; non-AVX2/non-x86/eraser spans keep the untouched scalar loop). Bit-exactness by construction: f32 op association mirrors `blend_pixel`/`SoftRamp` op-for-op (divps/sqrtps correctly-rounded), +0.5→round-down == `js_round32`, inactive lanes byte-preserved via masked blend (mirrors the alpha-guard `continue`); no byte interleave at all (gather dwords → float planes → shift/or re-pack → blendv). Equivalence oracle (`raster::simd_equiv`): 24 randomized trials × ramp/constant/guard-crossing spans vs pure scalar, asserted BYTE-IDENTICAL; pipeline determinism unchanged under hash01. Bench: **5.3–5.6 → 3.62–3.69 ms/frame** (~2× again, ~55% under contract). Gates: cargo 258 ok, clippy -D warnings clean, `just container-test` analyze 0 + 156/156.
 - 2026-12-18 (TIER-B field-bugfix — dropped finalize upload): user testing the v1.0.1-dev AppImage found pen/pencil strokes rendering as stuttering dot paths that VANISH at pen-up until a stamp is placed over the area (stamp placement re-drains the dirty tiles, proving the ink was always in the Rust grid). Root cause: `StrokeController.end()`'s Tier B finalize called `backend.push(pending)` and **discarded the returned DirtyTiles** — nothing uploaded them to `TileImages`, so the display never received the finalized stroke. Fix: finalize now mirrors the live-stream path exactly (merge cache, fire `onDirty`, `await uploadDirty`) BEFORE the preview overlay clears (no handoff flash). Also smoothed the preview itself: dabs interpolate along the pointer path at ~0.4×radius so sparse mouse events read as a continuous line instead of dots (preview-only, CPU unchanged). Regression test pins the upload+onDirty contract; new interpolation test added. Gate: `just container-test` analyze 0 + **158/158**. Lesson recorded: Tier B's unit tests stubbed uploads away — display-refresh must be asserted, not assumed.
-
-## Addendum (2026-12-18) — font-pack expansion [feat branch detail]
-
-Bundled lettering faces 10 → 15 (Luckiest Guy, Titan One, Rock Salt, Special
-Elite, Creepster; licenses vendored in `flutter/assets/fonts/`), Font Awesome
-Free icon fonts vendored for UI symbols (deliberately NOT lettering-listed).
-Fix: font dropdown paged system fonts ("More fonts…") — opening a fully
-populated list loaded every system face at once and froze the first text box.
-Full final documentation lands with the integration branch.
