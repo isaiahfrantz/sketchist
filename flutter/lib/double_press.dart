@@ -81,10 +81,19 @@ class DoublePressTracker {
       (pos - _lastTapPos!).distance <= maxDistance;
 
   /// The candidate was acted on (or deliberately dropped); a third press must
-  /// not chain into another double.
+  /// not chain into another double. The consumed press is STILL armed from
+  /// its own noteDown — if its noteUp were allowed to register, it would
+  /// re-arm a fresh candidate and leave [armedTap] stuck true forever.
+  /// That latch poisoned §6.39 mark attribution upstream (its baseline gate
+  /// is `!armedTap`): every double press AFTER the first lost its baseline,
+  /// cleanup never ran, and the first-tap dot stayed on the page (live
+  /// report: clean only for the first double press of a fresh run).
   void consume() {
     _lastTapTime = null;
     _lastTapPos = null;
+    _armedPointer = null;
+    _downPos = null;
+    _downTime = null;
   }
 
   void invalidate() {
