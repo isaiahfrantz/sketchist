@@ -84,4 +84,23 @@ void main() {
     t.window = const Duration(milliseconds: 900);
     expect(t.isDoublePress(const Duration(milliseconds: 1800), p0), isTrue);
   });
+
+  test('up of a CONSUMED press does not re-arm a candidate', () {
+    // The live bug: the second press stays armed from its own noteDown when
+    // consume() runs, so its noteUp registered a fresh tap candidate and
+    // left armedTap stuck true forever — poisoning §6.39 baseline capture
+    // for every later double press (marks survived cleanup).
+    final t = tracker();
+    tap(t, p0, 1000);
+    t.noteDown(2, p0, const Duration(milliseconds: 1100), drawable: true);
+    expect(t.isDoublePress(const Duration(milliseconds: 1100), p0), isTrue);
+    t.consume();
+    t.noteUp(2, p0, const Duration(milliseconds: 1140));
+    expect(t.armedTap, isFalse,
+        reason: 'a consumed double must leave NO armed candidate');
+    // ...and the next double press recognises normally from scratch.
+    tap(t, p0, 2000);
+    t.noteDown(3, p0, const Duration(milliseconds: 2100), drawable: true);
+    expect(t.isDoublePress(const Duration(milliseconds: 2100), p0), isTrue);
+  });
 }
