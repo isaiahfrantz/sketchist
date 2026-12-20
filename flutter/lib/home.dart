@@ -4038,6 +4038,54 @@ class PageEditorState extends State<PageEditor>
   /// gesture (so select mode must not draw a selection box).
   /// §6.39 lightweight "is there an object here" probe for the double-tap
   /// empty-space rule; ignores selection state.
+  Duration? _promoTs;
+  Offset? _promoPos;
+
+  /// True when this press COMPLETED a staged-balloon promotion (consume it).
+  /// Records candidate presses on a staged balloon even while its child text
+  /// field is being edited, so the second double press promotes the balloon
+  /// instead of dying in the inline-edit guard (§6.39 two-stage contract).
+  bool _handleStagedPromotionPress(PointerDownEvent e) {
+    final stagedId = _dblBalloonStagedId;
+    if (stagedId == null || !_isDrawKind(e.kind)) return false;
+    final p = vp.screenToPage(e.localPosition);
+    final hit = _hitBalloon(p);
+    if (hit == null || hit.balloon.id != stagedId) {
+      _promoTs = null;
+      _promoPos = null;
+      return false;
+    }
+    final last = _promoTs;
+    final pos = _promoPos;
+    if (last != null &&
+        pos != null &&
+        e.timeStamp - last <= _dblPress.window &&
+        (e.localPosition - pos).distance <= 40) {
+      _promoTs = null;
+      _promoPos = null;
+      _dblPress.consume();
+      if (_inlineEditTextId != null) _endInlineTextEditing();
+      final i = _balloons.indexWhere((b) => b.id == stagedId);
+      if (i < 0) {
+        _dblBalloonStagedId = null;
+        return false;
+      }
+      _bringBalloonToFront(stagedId);
+      setState(() {
+        _autoToolArmed = true;
+        _selectedBalloonId = stagedId;
+        _selectedTextId = null;
+        _selectedCellId = null;
+        _mode = 'letter';
+      });
+      _dblBalloonStagedId = null;
+      return true;
+    }
+    _promoTs = e.timeStamp;
+    _promoPos = e.localPosition;
+    return false;
+  }
+
   bool _objectUnderPointer(Offset p) {
     if (_hitBalloon(p) != null) return true;
     for (final t in _texts.reversed) {
@@ -4800,7 +4848,9 @@ class PageEditorState extends State<PageEditor>
                 _lastVw = vw;
                 _lastVh = vh;
               }
-              return ClipRect(
+              return Listener(
+                onPointerDown: _handleStagedPromotionPress,
+                child: ClipRect(
                 child: MouseRegion(
                   cursor: SystemMouseCursors.none,
                   onHover: (e) {
@@ -4921,10 +4971,20 @@ class PageEditorState extends State<PageEditor>
                               _dblPress.isDoublePress(
                                   e.timeStamp, e.localPosition)) {
                             final dp = vp.screenToPage(e.localPosition);
+                            // Read the tool mode BEFORE activation:
+                            // _activateObjectAt setState-rewrites it
+                            // (draw → cellEdit/letter/text), so testing it
+                            // afterwards made every object-activating double
+                            // press take the else-branch and DROP the mark
+                            // baseline — the first tap's dot stayed on the
+                            // page (live report: pen/stamp double-click
+                            // leaves a mark, esp. over cells).
+                            final wasDrawMode =
+                                _mode == 'draw' || _mode == 'fill';
                             final activated = _activateObjectAt(dp);
                             _dblPress.consume();
                             if (activated) {
-                              if (_mode == 'draw' || _mode == 'fill') {
+                              if (wasDrawMode) {
                                 unawaited(_clearAttributedTapMark());
                               } else {
                                 _dblTapMarkBaseline = null;
@@ -6001,6 +6061,7 @@ class PageEditorState extends State<PageEditor>
                     ],
                   ),
                 ),
+              ),
               );
             },
           ),

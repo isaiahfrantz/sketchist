@@ -4706,6 +4706,12 @@ void main() {
     dg = await tester.startGesture(at, kind: PointerDeviceKind.mouse);
     await dg.up();
     await tester.pumpAndSettle();
+    // Commit the auto-opened child-text editor: its field is hit-test-opaque
+    // over the canvas and would swallow everything until then (§6.39).
+    dg = await tester.startGesture(at - const Offset(140, 0),
+        kind: PointerDeviceKind.mouse);
+    await dg.up();
+    await tester.pumpAndSettle();
     // Another double press promotes to the balloon itself, handing over to
     // letter mode where body drags move it.
     dg = await tester.startGesture(at, kind: PointerDeviceKind.mouse);
@@ -4715,12 +4721,10 @@ void main() {
     await dg.up();
     await tester.pumpAndSettle();
 
-    // Now active: dragging the body moves the balloon.
-    gesture = await tester.startGesture(at, kind: PointerDeviceKind.mouse);
-    await gesture.moveTo(at + const Offset(60, 40));
-    await tester.pump();
-    await gesture.up();
-    await tester.pumpAndSettle();
+    // Now active: dragging the body moves the balloon. Explicit timestamps:
+    // harness events are all t=0, which chains every later press into a
+    // phantom double (§6.39 window can never expire a t=0 candidate).
+    await timedBodyDrag(tester, at, at + const Offset(60, 40));
     expect(lettering.updated, isNotEmpty,
         reason: 'activated balloon drags after §6.39 double-press activation');
 
@@ -5234,17 +5238,212 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    await pair(); // -> child text staged
-    await pair(); // -> the balloon itself (letter mode)
+    // A plain click far from the balloon commits the auto-opened child-text
+    // editor (whose field would otherwise swallow every later press from
+    // BOTH canvas listeners). Zero travel, so staging survives (§6.39).
+    Future<void> farCommit() async {
+      final g = await tester.startGesture(place - const Offset(140, 0),
+          kind: PointerDeviceKind.mouse);
+      await g.up();
+      await tester.pumpAndSettle();
+    }
 
-    // Balloon truly active in letter mode: a body drag moves it.
+    await pair(); // -> child text staged
+    await farCommit();
+    await pair(); // -> the balloon itself (letter mode)
+    await farCommit();
+
+    // Balloon truly active in letter mode: a body drag moves it. Stamped
+    // events: at zero timestamps this drag would chain as a phantom third
+    // double press (§6.39 window arithmetic can never expire a t=0 candi-
+    // date), which is an artifact of the fake clock, not real behaviour.
     final updatesBefore = lettering.updated.length;
-    final g =
-        await tester.startGesture(at, kind: PointerDeviceKind.mouse);
-    await g.moveTo(at + const Offset(50, 30));
-    await g.up();
-    await tester.pumpAndSettle();
+    await timedBodyDrag(tester, at, at + const Offset(50, 30));
     expect(lettering.updated.length, greaterThan(updatesBefore),
         reason: 'balloon activated by staged double presses (§6.39)');
   });
+
+
+  testWidgets('double-press activating an object removes the first-tap mark',
+      (tester) async {
+    // live report: pen/stamp selected, double-click over a CELL left the
+    // dot. Activation setState-rewrites _mode before the draw/fill check,
+    // so the attribution baseline was dropped and cleanup never ran.
+    final backend = _TrackedFakeRasterBackend();
+    final lib = FakeLibraryBackend(isConfigured: true);
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: backend,
+          library: lib,
+          lettering: FakeLetteringBackend(),
+          selectionBackend: FakeSelectionBackend(),
+          toolLoader: () async => const [
+            ToolDto(
+              id: 'core.pencil',
+              name: 'Pencil',
+              baseSize: 6,
+              colorR: 16,
+              colorG: 16,
+              colorB: 20,
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // An object under the pointer: default cell covers the page centre.
+    await tester.tap(find.text('Cells'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add cell'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('add-cell-confirm')));
+    await tester.pumpAndSettle();
+
+    // Pen mode (stamps share this pipeline), then ONE double press: the
+    // first tap leaves a dot, the second activates the cell.
+    await tester.tap(find.byTooltip('Pencil'));
+    await tester.pumpAndSettle();
+    final at = tester.getRect(find.byType(RasterPane)).center;
+    var g = await tester.startGesture(at, kind: PointerDeviceKind.mouse);
+    await g.up();
+    await tester.pump(const Duration(milliseconds: 60));
+    g = await tester.startGesture(at, kind: PointerDeviceKind.mouse);
+    await g.up();
+    // Fake time must actually advance for the attributed-cleanup retry loop.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+
+    expect(backend.undoCalls, isNotEmpty,
+        reason: 'D2 cleanup must undo the attributed first-tap dot (§6.39)');
+  });
+
+  testWidgets('consecutive double presses EACH remove their first-tap mark',
+      (tester) async {
+    // Live report: only the FIRST double press of a fresh run cleaned up;
+    // every later one left the dot. Root cause: consume() left the second
+    // press armed, its noteUp re-registered a candidate tap, and the stuck
+    // armedTap flag poisoned the `!armedTap` baseline-capture gate forever.
+    final backend = _TrackedFakeRasterBackend();
+    final lib = FakeLibraryBackend(isConfigured: true);
+    const book = BookMetaDto(
+      id: 'b1',
+      title: 'T',
+      rtl: false,
+      updatedAt: 'n',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EditorShell(
+          book: book,
+          backend: backend,
+          library: lib,
+          lettering: FakeLetteringBackend(),
+          selectionBackend: FakeSelectionBackend(),
+          toolLoader: () async => const [
+            ToolDto(
+              id: 'core.pencil',
+              name: 'Pencil',
+              baseSize: 6,
+              colorR: 16,
+              colorG: 16,
+              colorB: 20,
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final at = tester.getRect(find.byType(RasterPane)).center -
+        const Offset(0, 120); // well clear of any default object
+    Future<void> pair() async {
+      var g = await tester.startGesture(at, kind: PointerDeviceKind.mouse);
+      await g.up();
+      await tester.pump(const Duration(milliseconds: 60));
+      g = await tester.startGesture(at, kind: PointerDeviceKind.mouse);
+      await g.up();
+      // Let the attributed-cleanup retry loop actually advance fake time.
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
+    }
+
+    // Double press #1 (fresh tracker): cleans up — this always worked.
+    await tester.tap(find.byTooltip('Pencil'));
+    await tester.pumpAndSettle();
+    await pair();
+    expect(backend.undoCalls.length, 1,
+        reason: 'first D2 removes its attributed dot');
+
+    // The cleanup returns to Select; pick the pen again like a real user.
+    await tester.tap(find.byTooltip('Pencil'));
+    await tester.pumpAndSettle();
+    await pair();
+    expect(backend.undoCalls.length, 2,
+        reason:
+            'SECOND consecutive D2 must clean up too — the consumed press '
+            'left a stale armed candidate that killed every later baseline');
+  });
+}
+
+/// Raster fake with a stroke-depth journal so mark attribution can be
+/// exercised: every closed stroke grows the undo stack, undo shrinks it.
+class _TrackedFakeRasterBackend extends FakeRasterBackend {
+  int depth = 0;
+  final List<int> undoCalls = [];
+
+  @override
+  Future<bool> endStroke(int session) async {
+    depth++;
+    return true;
+  }
+
+  @override
+  Future<List<DirtyTile>> undo(int surface) async {
+    undoCalls.add(surface);
+    if (depth > 0) depth--;
+    return const [];
+  }
+
+  @override
+  Future<HistoryDto> history(int surface) async =>
+      HistoryDto(undo: depth, redo: 0);
+}
+
+/// A body drag with explicit event timestamps. Harness gestures always
+/// carry timeStamp=0, which chains every later press into a phantom double
+/// (§6.39 window arithmetic can never expire a t=0 candidate) — an artifact
+/// of the fake clock, not real behaviour. Real input is always stamped.
+Future<void> timedBodyDrag(
+    WidgetTester tester, Offset from, Offset to) async {
+  const pid = 1;
+  const t0 = Duration(seconds: 5);
+  await tester.sendEventToBinding(PointerDownEvent(
+      pointer: pid,
+      position: from,
+      timeStamp: t0,
+      kind: PointerDeviceKind.mouse));
+  await tester.pump(const Duration(milliseconds: 40));
+  for (var i = 1; i <= 3; i++) {
+    await tester.sendEventToBinding(PointerMoveEvent(
+        pointer: pid,
+        position: Offset.lerp(from, to, i / 3)!,
+        timeStamp: t0 + Duration(milliseconds: 40 * i)));
+    await tester.pump(const Duration(milliseconds: 40));
+  }
+  await tester.sendEventToBinding(PointerUpEvent(
+      pointer: pid,
+      position: to,
+      timeStamp: t0 + const Duration(milliseconds: 200)));
+  await tester.pumpAndSettle();
 }
