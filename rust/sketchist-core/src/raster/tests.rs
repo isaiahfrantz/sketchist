@@ -375,3 +375,28 @@ fn restore_tiles_returns_unallocated_tiles_to_transparent() {
     assert_eq!(keys.len(), 1);
     assert_eq!(g.get_pixel(3, 3).map(|p| p[3]), Some(0));
 }
+
+#[test]
+fn restore_tiles_rejects_hostile_history_keys() {
+    // Security review H1 (2026-12-19): keys in a page's history.json are
+    // attacker-supplied. Pre-fix: "999,0" panicked flat[idx] on Undo;
+    // near-usize::MAX keys wrapped idx() onto a real tile; malformed keys
+    // aliased to tile (0,0) via the tile_index fallback.
+    let mut g = TileGrid::new(PageSize { width: 300, height: 300 }, 256); // 2x2
+    g.set_pixel(5, 5, 1, 1, 1, 255); // allocate tile (0,0) with a marker
+    let n = (256 * 256 * 4) as usize;
+    let mut snap: std::collections::HashMap<String, Vec<u8>> =
+        std::collections::HashMap::new();
+    snap.insert("999,0".to_string(), vec![7u8; n]);
+    snap.insert(format!("{},{}", usize::MAX, usize::MAX), vec![7u8; n]);
+    snap.insert("bogus".to_string(), vec![9u8; n]);
+    snap.insert(String::new(), vec![9u8; n]);
+    snap.insert("3,1".to_string(), Vec::new()); // out of bounds, unallocated
+    snap.insert("1,1".to_string(), vec![3u8; n]); // the only legitimate key
+    let keys = g.restore_tiles(&snap);
+    assert_eq!(keys, vec!["1,1".to_string()]);
+    // Tile (0,0) never aliased by the malformed/hostile entries…
+    assert_eq!(g.get_pixel(5, 5).map(|p| [p[0], p[1], p[2]]), Some([1, 1, 1]));
+    // …and the valid entry restored exactly.
+    assert_eq!(g.get_pixel(260, 260).map(|p| p[0]), Some(3));
+}

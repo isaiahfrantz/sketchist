@@ -710,7 +710,18 @@ impl TileGrid {
     pub fn restore_tiles(&mut self, snap: &TileImages) -> Vec<String> {
         let mut keys = Vec::new();
         for (k, data) in snap {
-            let (tx, ty) = Self::tile_index(k);
+            // Security review H1 (2026-12-19): snapshot keys arrive from
+            // disk (history.json) and must never index the grid unchecked.
+            // A bogus "999,0" panicked flat[]; near-usize::MAX keys wrapped
+            // idx() and silently aliased a real tile; malformed keys fell
+            // back to (0,0) and overwrote it. Same rule as PagePersistence
+            // ::load: strict parse + in-grid bounds, else skip the entry.
+            let Some((tx, ty)) = Self::parse_tile_index(k) else {
+                continue;
+            };
+            if tx >= self.cols || ty >= self.rows {
+                continue;
+            }
             let i = self.idx(tx, ty);
             if data.is_empty() {
                 // BUG-RUST-03a: the batch captured an unallocated tile;
