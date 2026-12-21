@@ -83,7 +83,7 @@ settings/
 
 Writes use atomic temporary-file-and-rename behavior. Local paths are confined to the library root and symlink-skipping traversal is used for listings. Provider credentials are stored outside the synced library in the configuration directory.
 
-The `.books/<bookId>/` synchronization format uses per-file SHA-256 manifests, conflict copies, and push/pull/offload operations. Remote manifest paths and remote transfers must be validated and bounded before they reach a provider. WebDAV, Google Drive, and SFTP are provider implementations behind the same storage abstraction; capability-specific behavior remains subject to device testing.
+The `.books/<bookId>/` synchronization format uses per-file SHA-256 manifests, conflict copies, and push/pull/offload operations. Remote manifest paths and remote transfers must be validated and bounded before they reach a provider. Pull downloads are staged under `sync-state/pull-staging/` and committed one file at a time, preserving atomicity without retaining a whole book in RAM. WebDAV, Google Drive, and SFTP are provider implementations behind the same storage abstraction; capability-specific behavior remains subject to device testing.
 
 The `.gpen` book archive and `.gtoolkit` tool-pack interchange formats are not yet complete; the current JSON + tile tree is the authoritative local format.
 
@@ -138,3 +138,4 @@ Explicit non-goals include animation, real-time multi-user co-editing, 3D/poseab
 - **2026-12-21 — review hardening phase.** Add shared remote-path validation, bounded SFTP reads/listing, load-side history budgets, defensive export numeric limits, and checked raw RGBA dimensions with regression tests. Larger undo and asynchronous-FFI changes remain explicitly tracked rather than partially hidden.
 - **2026-12-21 — cell deletion snapshot phase.** Retain deleted cell documents and capture their JSON, tiles, and history under the library lock. Native restore preserves cell ID, stacking position, raster, and history; redo deletes cells absent from the target snapshot and ID allocation avoids pending snapshots. Orphan collection runs when no snapshot is pending.
 - **2026-12-21 — input, credential, and UI hardening.** Validate persisted cell/object numbers, reject URL userinfo and unsafe cleartext hostname trust, create credential temporary files with restrictive permissions from creation, and drive selection animation/raster invalidation without full-editor rebuilds.
+- **2026-12-21 — bounded pull staging.** Both regular and pull-as modes now hash-check downloads into disk-backed staging before committing files individually. Success and hash-failure cleanup tests cover the staging lifecycle.

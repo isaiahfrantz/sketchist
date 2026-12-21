@@ -15,7 +15,7 @@ A item is complete only when its code/tests land, affected active documentation 
 
 ## P1 — availability and responsiveness
 
-- [ ] **Load-side resource budgets — partial.** History input/step/tile/decoded-byte limits landed. Bound whole-book pull buffering and review whether the history budgets reject legitimate documents.
+- [ ] **Load-side resource budgets — partial.** History input/step/tile/decoded-byte limits and disk-backed staging for both pull modes landed, with success/failure cleanup tests. Review whether the history budgets reject legitimate documents.
 - [ ] **Validate persisted geometry before rendering/export — partial.** Overlay numeric clamps and renderer guards landed with parser tests. Validate all coordinates/counts at ingestion/export and add prompt-return hostile export tests.
 - [ ] **Move heavy FFI work off the UI isolate.** Migrate network sync, whole-book export, and large library/surface loads to async Rust endpoints or worker isolates while keeping stroke input synchronous.
 - [ ] **Reduce editor rebuild and paint scope — partial.** Marching ants now use a repaint notifier, selection edges are memoized, and raster repaint comparisons are implemented. Remaining god-widget rebuilds and expensive painters still need subtree/memoization work.
@@ -55,6 +55,12 @@ A item is complete only when its code/tests land, affected active documentation 
 - Credential-file, URL-userinfo, cleartext-host, and loaded-config hardening.
 - Persisted cell/top-object numeric validation.
 - Selection repaint notifier, edge memoization, and raster repaint comparisons.
+
+## Phase 4 landed code (pending independent acceptance)
+
+- Disk-backed staging for regular and pull-as synchronization.
+- Per-file hash/size verification and cumulative transfer budget enforcement during download.
+- Staging cleanup after success, download failure, and commit failure; regression coverage for hash mismatch and successful pull-as.
 
 ## Explicitly deferred until design work
 

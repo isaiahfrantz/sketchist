@@ -33,6 +33,82 @@ pub const MAX_PULL_FILE_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_PULL_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub const MAX_PULL_FILES: usize = 250_000;
 
+/// Disk-backed staging for a pull. The manifest is untrusted, so staged paths
+/// use the already validated relative paths and a private sync-state prefix.
+/// Only paths are retained here; file contents are read one at a time during
+/// the commit phase instead of accumulating a whole book in RAM.
+struct PullStage {
+    prefix: String,
+    files: Vec<(String, String)>,
+    bytes: u64,
+}
+
+impl PullStage {
+    fn new(book_id: &str) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let nonce = now_ms();
+        let sequence = SEQ.fetch_add(1, Ordering::Relaxed);
+        Self {
+            prefix: format!("sync-state/pull-staging/{book_id}-{nonce}-{sequence}"),
+            files: Vec::new(),
+            bytes: 0,
+        }
+    }
+
+    fn add(
+        &mut self,
+        local: &mut dyn PageStore,
+        relative_path: &str,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        let staged = format!("{}/{relative_path}", self.prefix);
+        local.write(&staged, bytes)?;
+        self.files
+            .push((relative_path.to_string(), staged));
+        Ok(())
+    }
+
+    fn download(
+        &mut self,
+        local: &mut dyn PageStore,
+        remote: &mut dyn RemoteStore,
+        src_dir: &str,
+        entry: &ManifestFileEntry,
+        relative_path: &str,
+    ) -> Result<Vec<u8>, String> {
+        let result = (|| -> Result<Vec<u8>, String> {
+            let Some(bytes) = remote.read(&format!("{src_dir}/{}", entry.path)) else {
+                return Err(format!("Failed to download remote file: {}", entry.path));
+            };
+            let pulled_bytes = bytes.len() as u64;
+            if pulled_bytes > MAX_PULL_FILE_BYTES {
+                return Err(format!("Remote file exceeds pull size cap: {}", entry.path));
+            }
+            let next_bytes = self.bytes.saturating_add(pulled_bytes);
+            if next_bytes > MAX_PULL_TOTAL_BYTES {
+                return Err(format!("Remote pull exceeds total size cap: {}", entry.path));
+            }
+            if sha256_hex(&bytes) != entry.sha256 {
+                return Err(format!("SHA-256 mismatch while downloading {}", entry.path));
+            }
+            self.add(local, relative_path, &bytes)?;
+            self.bytes = next_bytes;
+            Ok(bytes)
+        })();
+        if result.is_err() {
+            self.cleanup(local);
+        }
+        result
+    }
+
+    fn cleanup(&self, local: &mut dyn PageStore) {
+        for (_, path) in &self.files {
+            local.remove(path);
+        }
+    }
+}
+
 /// Pure-Rust FIPS 180-4 SHA-256 returning lowercase 64-char hex.
 pub fn sha256_hex(data: &[u8]) -> String {
     const K: [u32; 64] = [
@@ -876,8 +952,8 @@ pub fn pull_book(
             rep.trace = remote.take_trace();
             return rep;
         }
-        // Download all files into memory first so a network error never leaves
-        // a half-created local book.
+        // Stage downloads on disk so a network error cannot leave a partial
+        // book and the whole book is never retained in memory.
         if remote_manifest.files.len() > MAX_PULL_FILES {
             rep.errors.push(format!(
                 "Remote manifest lists too many files ({} > {MAX_PULL_FILES})",
@@ -886,35 +962,20 @@ pub fn pull_book(
             rep.trace = remote.take_trace();
             return rep;
         }
-        let mut pulled_bytes: u64 = 0;
-        let mut downloaded: Vec<(String, Vec<u8>)> = Vec::with_capacity(remote_manifest.files.len());
+        let mut stage = PullStage::new(book_id);
         for f in &remote_manifest.files {
-            let Some(bytes) = remote.read(&format!("{src_dir}/{}", f.path)) else {
-                rep.errors
-                    .push(format!("Failed to download remote file: {}", f.path));
-                rep.trace = remote.take_trace();
-                return rep;
-            };
-            pulled_bytes += bytes.len() as u64;
-            if bytes.len() as u64 > MAX_PULL_FILE_BYTES || pulled_bytes > MAX_PULL_TOTAL_BYTES {
-                rep.errors
-                    .push(format!("Remote file exceeds pull size cap: {}", f.path));
+            if let Err(error) = stage.download(local, remote, &src_dir, f, &f.path) {
+                rep.errors.push(error);
                 rep.trace = remote.take_trace();
                 return rep;
             }
-            if sha256_hex(&bytes) != f.sha256 {
-                rep.errors
-                    .push(format!("SHA-256 mismatch while downloading {}", f.path));
-                rep.trace = remote.take_trace();
-                return rep;
-            }
-            downloaded.push((f.path.clone(), bytes));
             rep.files_transferred += 1;
         }
 
         let created = match LibraryStore::new(local).create_book(new_title) {
             Ok(b) => b,
             Err(e) => {
+                stage.cleanup(local);
                 rep.errors.push(e);
                 rep.trace = remote.take_trace();
                 return rep;
@@ -926,7 +987,13 @@ pub fn pull_book(
         let new_doc_prefix = format!("docs/{new_id}--");
         let mut book_file: Option<BookFile> = None;
 
-        for (rel, bytes) in downloaded {
+        for (rel, staged_path) in &stage.files {
+            let Some(bytes) = local.read(staged_path) else {
+                stage.cleanup(local);
+                rep.errors.push(format!("Failed to read staged file: {rel}"));
+                rep.trace = remote.take_trace();
+                return rep;
+            };
             if rel == "book.json" {
                 match serde_json::from_slice::<BookFile>(&bytes) {
                     Ok(mut bf) => {
@@ -935,6 +1002,7 @@ pub fn pull_book(
                         book_file = Some(bf);
                     }
                     Err(e) => {
+                        stage.cleanup(local);
                         rep.errors.push(format!("Corrupt remote book.json: {e}"));
                         LibraryStore::new(local).delete_book(&new_id);
                         rep.trace = remote.take_trace();
@@ -944,6 +1012,7 @@ pub fn pull_book(
             } else if let Some(rest) = rel.strip_prefix(&old_doc_prefix) {
                 let dst = format!("{new_doc_prefix}{rest}");
                 if let Err(e) = local.write(&dst, &bytes) {
+                    stage.cleanup(local);
                     rep.errors.push(e);
                     LibraryStore::new(local).delete_book(&new_id);
                     rep.trace = remote.take_trace();
@@ -954,12 +1023,14 @@ pub fn pull_book(
 
         if let Some(mut bf) = book_file {
             if let Err(e) = LibraryStore::new(local).save_book(&mut bf) {
+                stage.cleanup(local);
                 rep.errors.push(e);
                 LibraryStore::new(local).delete_book(&new_id);
                 rep.trace = remote.take_trace();
                 return rep;
             }
         }
+        stage.cleanup(local);
         rep.ok = true;
         rep.created_book_id = Some(new_id);
         rep.message = format!("Pulled copy as '{new_title}'");
@@ -1028,8 +1099,7 @@ pub fn pull_book(
         rep.trace = remote.take_trace();
         return rep;
     }
-    let mut pulled_bytes: u64 = 0;
-    let mut to_write: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut stage = PullStage::new(book_id);
     let mut pulled_meta: Option<crate::BookMeta> = None;
     for f in &remote_manifest.files {
         let Some(local_path) = bundle_to_local_path(book_id, &f.path) else {
@@ -1045,46 +1115,43 @@ pub fn pull_book(
             }
             continue;
         }
-        let Some(bytes) = remote.read(&format!("{src_dir}/{}", f.path)) else {
-            rep.errors
-                .push(format!("Failed to download remote file: {}", f.path));
-            rep.trace = remote.take_trace();
-            return rep;
+        let bytes = match stage.download(local, remote, &src_dir, f, &local_path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                rep.errors.push(error);
+                rep.trace = remote.take_trace();
+                return rep;
+            }
         };
-        pulled_bytes += bytes.len() as u64;
-        if bytes.len() as u64 > MAX_PULL_FILE_BYTES || pulled_bytes > MAX_PULL_TOTAL_BYTES {
-            rep.errors
-                .push(format!("Remote file exceeds pull size cap: {}", f.path));
-            rep.trace = remote.take_trace();
-            return rep;
-        }
-        if sha256_hex(&bytes) != f.sha256 {
-            rep.errors
-                .push(format!("SHA-256 mismatch while downloading {}", f.path));
-            rep.trace = remote.take_trace();
-            return rep;
-        }
         if f.path == "book.json" {
             match serde_json::from_slice::<BookFile>(&bytes) {
                 Ok(bf) => pulled_meta = Some(bf.meta),
                 Err(e) => {
+                    stage.cleanup(local);
                     rep.errors.push(format!("Corrupt remote book.json: {e}"));
                     rep.trace = remote.take_trace();
                     return rep;
                 }
             }
         }
-        to_write.push((local_path, bytes));
         rep.files_transferred += 1;
     }
 
-    for (dst, bytes) in to_write {
-        if let Err(e) = local.write(&dst, &bytes) {
+    for (dst, staged_path) in &stage.files {
+        let Some(bytes) = local.read(staged_path) else {
+            stage.cleanup(local);
+            rep.errors.push(format!("Failed to read staged file: {dst}"));
+            rep.trace = remote.take_trace();
+            return rep;
+        };
+        if let Err(e) = local.write(dst, &bytes) {
+            stage.cleanup(local);
             rep.errors.push(e);
             rep.trace = remote.take_trace();
             return rep;
         }
     }
+    stage.cleanup(local);
 
     // Remove local doc files not present in the pulled manifest.
     let remote_paths: BTreeSet<&str> =
@@ -1414,6 +1481,7 @@ mod tests {
             local.read(&format!("docs/{new_id}--p1/tiles/0,0.png")).unwrap(),
             b"tile-v2-local"
         );
+        assert!(local.list("sync-state/pull-staging").is_empty());
 
         // Offload original book -> synced to remote and removed locally
         let off = offload_book(&mut local, &mut remote, &id);
@@ -1442,5 +1510,32 @@ mod tests {
         assert!(del_all.ok);
         let (after_all, _) = list_remote_copies(&mut remote, &id).unwrap();
         assert!(after_all.is_empty());
+    }
+
+    #[test]
+    fn failed_pull_cleans_staging_and_creates_no_book() {
+        let mut local = MemoryStore::new();
+        let mut remote = FakeRemote::new();
+        let id = seed_book(&mut local, "Episode", b"tile");
+        assert!(push_book(&mut local, &mut remote, &id, false).ok);
+        let manifest_path = format!(".books/{id}/manifest.json");
+        let mut manifest: BookManifest =
+            serde_json::from_slice(&remote.read(&manifest_path).unwrap()).unwrap();
+        manifest.files[0].sha256 = "0".repeat(64);
+        remote
+            .write(&manifest_path, &serde_json::to_vec(&manifest).unwrap())
+            .unwrap();
+        let before = LibraryStore::new(&mut local).list_books().len();
+        let report = pull_book(
+            &mut local,
+            &mut remote,
+            &id,
+            None,
+            Some("Should not be created"),
+            false,
+        );
+        assert!(!report.ok);
+        assert!(local.list("sync-state/pull-staging").is_empty());
+        assert_eq!(LibraryStore::new(&mut local).list_books().len(), before);
     }
 }

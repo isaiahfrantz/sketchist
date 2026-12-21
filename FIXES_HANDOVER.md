@@ -42,13 +42,13 @@ Changes:
 ## Verification already run
 
 ```text
-just test                         # 265 passed, 1 ignored
+just test                         # 266 passed, 1 ignored
 just lint                         # clean
 just container-test               # analyze clean; 174 tests passed
 cargo test --release -p sketchist-ffi
                                   # 76 passed, 1 ignored
 cargo test --release -p sketchist-ffi stroke_frame_budget_8ms_benchmark -- --ignored --nocapture
-                                  # median 3.53 ms/frame; passed
+                                  # median 3.54 ms/frame; passed
 ```
 
 The working tree was clean before the documentation/handover files were added for this phase. No remote push was made.
@@ -95,6 +95,17 @@ Review these specifically:
 3. Confirm the new geometry limits are appropriate for freehand artwork and older documents.
 4. Verify the ants notifier animates correctly and raster invalidation still updates after tile/viewport changes.
 
+## Phase 4 — disk-backed pull staging
+
+`rust/sketchist-storage/src/book_sync.rs` now uses `PullStage` for both pull modes. Downloads are hash/size checked into `sync-state/pull-staging/`, then read one file at a time during commit. Cumulative transfer limits are enforced during staging, and staged files are removed after success or failure.
+
+Review specifically:
+
+1. Verify staging paths cannot collide with library documents or sync manifests.
+2. Check cleanup on every early return, including corrupt `book.json`, local write failure, and create-book failure.
+3. Confirm the cumulative byte budget remains appropriate for large books and tablet storage.
+4. Run the sync tests with a failing remote/local store if adding further fault-injection coverage.
+
 ## Independent review checklist
 
 Please inspect the actual diff with:
@@ -117,7 +128,7 @@ Prioritize these questions:
 - Cell deletion has native snapshot restore and orphan cleanup; a real-FFI Flutter pixel test and broader cross-session journal semantics remain open.
 - Object, view, and raster undo stacks remain separate and non-chronological; most vector edits are not journaled.
 - Heavy network/export/library FFI calls remain synchronous on the UI isolate.
-- Whole-book pull buffering and comprehensive persisted-coordinate validation remain open.
+- Comprehensive persisted-coordinate validation remains open; whole-book RAM buffering has been replaced by disk staging.
 - Editor rebuild/paint scope, credential handling, and remaining robustness audit remain open.
 - Real stylus/device tests, golden images, integration/E2E coverage, and live provider tests remain open.
 
