@@ -34,6 +34,10 @@ abstract class LibraryBackend {
   Future<List<String>> cells(String bookId, String pageId);
   Future<String?> addCell(String bookId, String pageId);
   Future<bool> deleteCell(String bookId, String pageId, String cellId);
+  /// Restore a cell snapshot captured by the native delete operation.
+  /// Test doubles and older sessions can retain the JSON fallback.
+  Future<bool> restoreDeletedCell(String bookId, String pageId, String cellId) =>
+      Future.value(false);
 
   /// Apply a stock panel-grid template (gpen-core cells templates); returns
   /// the ids of the cells it created.
@@ -171,6 +175,11 @@ class FfiLibraryBackend implements LibraryBackend {
   @override
   Future<bool> deleteCell(String bookId, String pageId, String cellId) =>
       libraryDeleteCell(bookId: bookId, pageId: pageId, cellId: cellId);
+
+  @override
+  Future<bool> restoreDeletedCell(String bookId, String pageId, String cellId) =>
+      libraryRestoreDeletedCell(
+          bookId: bookId, pageId: pageId, cellId: cellId);
 
   @override
   Future<List<String>> applyTemplate(

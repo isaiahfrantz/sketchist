@@ -541,6 +541,14 @@ class FakeLibraryBackend implements LibraryBackend {
   }
 
   @override
+  Future<bool> restoreDeletedCell(
+      String bookId, String pageId, String cellId) async {
+    // The widget fake intentionally exercises the JSON compatibility path.
+    // Native snapshot restoration is covered by the Rust FFI round-trip test.
+    return false;
+  }
+
+  @override
   Future<List<String>> applyTemplate(
     String bookId,
     String pageId,

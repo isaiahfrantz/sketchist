@@ -17,6 +17,7 @@ The first review-hardening phase is implemented on this branch:
 - Export overlay parsing clamps border/font/inset values and rendering guards reject extreme stroke geometry.
 - Raw RGBA stamp loading uses dimension caps and checked size arithmetic.
 - Regression tests cover remote path validation, extreme stamp dimensions, excess history steps, and hostile export numbers.
+- Cell deletion now captures a session snapshot of cell JSON, raster tiles, and history. Native restore preserves ID, order, pixels, and history; redo removes cells absent from the target snapshot, and pending snapshot IDs cannot be reused.
 
 See `FIXES_BURNDOWN.md` for incomplete acceptance work and `FIXES_HANDOVER.md` for independent-review instructions. The unified undo journal, complete cell-deletion restoration, asynchronous heavy FFI migration, and editor rebuild-scope work are **not** complete.
 
@@ -26,7 +27,7 @@ All commands were run on this branch after the hardening patch:
 
 ```text
 just test
-  Rust workspace: 263 passed, 1 ignored
+  Rust workspace: 264 passed, 1 ignored
 
 just lint
   Clippy: clean with warnings denied
@@ -36,10 +37,10 @@ just container-test
   Flutter tests: 174 passed
 
 cargo test --release -p sketchist-ffi
-  Release FFI: 74 passed, 1 ignored
+  Release FFI: 75 passed, 1 ignored
 
 cargo test --release -p sketchist-ffi stroke_frame_budget_8ms_benchmark -- --ignored --nocapture
-  Median: 3.58 ms/frame; assertion <8 ms passed
+  Median: 3.70 ms/frame; assertion <8 ms passed
 ```
 
 These are local verification results, not real-device stylus or live-provider certification. No push has been performed.
@@ -54,7 +55,7 @@ These are local verification results, not real-device stylus or live-provider ce
 
 ## Remaining high-priority work
 
-1. Preserve complete cell documents through deletion undo, including raster/history, IDs, and stacking order.
+1. Finish permanent-delete trash cleanup and cross-session semantics for the new cell snapshots; session undo restoration is implemented, but the broader chronological journal is still open.
 2. Replace independent object/view/raster undo stacks with a unified chronological journal.
 3. Finish hostile-manifest integration tests and live-provider verification for the new path and transfer guards.
 4. Bound whole-book pull buffering and finish load-side resource-policy review.

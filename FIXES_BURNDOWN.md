@@ -8,7 +8,7 @@ A item is complete only when its code/tests land, affected active documentation 
 
 ## P0 — correctness and data loss
 
-- [ ] **Cell deletion undo preserves the complete cell document.** Do not purge a cell canvas until deletion is committed; restore raster/history, ID, and stacking order on undo. Add a real-FFI delete → draw in cell → undo pixel-identity test.
+- [ ] **Cell deletion undo preserves the complete cell document — partial.** Native session snapshots now restore JSON, raster/history, ID, and order, and redo/ID allocation are covered by a Rust round-trip test. Permanent-delete trash cleanup, cross-session semantics, and a Flutter pixel-identity test remain.
 - [ ] **Unified chronological undo/redo journal.** Replace independent object/view/raster stacks with one command journal covering raster strokes, object edits/deletions, page operations, and view operations. Define coalescing and persistence semantics first.
 - [ ] **Remote manifest path confinement — partial.** Shared validation and provider guards landed with a path unit test. Still add hostile-manifest push/pull/delete integration tests and live-provider verification.
 - [ ] **Bounded SFTP transfer and listing — partial.** Capped reads and depth/visited/entry guards landed. Add oversized-file and cyclic-listing tests; verify against a real SFTP server.
@@ -41,6 +41,13 @@ A item is complete only when its code/tests land, affected active documentation 
 - History load budgets and hostile-step regression test.
 - Export numeric clamps/renderer guards and parser regression tests.
 - Checked raw RGBA stamp dimensions and extreme-dimension regression test.
+
+## Phase 2 landed code (pending independent acceptance)
+
+- Session-local deleted-cell snapshots with native exact restore.
+- Redo deletion of cells absent from the target snapshot.
+- ID allocation guards for retained documents and pending snapshots.
+- Generated bridge bindings and a native identity/order/tile/history round-trip test.
 
 ## Explicitly deferred until design work
 

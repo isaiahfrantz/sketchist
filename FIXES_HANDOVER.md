@@ -42,16 +42,42 @@ Changes:
 ## Verification already run
 
 ```text
-just test                         # 263 passed, 1 ignored
+just test                         # 264 passed, 1 ignored
 just lint                         # clean
 just container-test               # analyze clean; 174 tests passed
 cargo test --release -p sketchist-ffi
-                                  # 74 passed, 1 ignored
+                                  # 75 passed, 1 ignored
 cargo test --release -p sketchist-ffi stroke_frame_budget_8ms_benchmark -- --ignored --nocapture
-                                  # median 3.58 ms/frame; passed
+                                  # median 3.70 ms/frame; passed
 ```
 
 The working tree was clean before the documentation/handover files were added for this phase. No remote push was made.
+
+## Phase 2 — cell deletion snapshots
+
+Files:
+
+- `rust/sketchist-ffi/src/library.rs`
+- `rust/sketchist-storage/src/lib.rs`
+- `flutter/lib/home.dart`
+- `flutter/lib/library.dart`
+- `flutter/test/home_test.dart`
+- generated `library` bridge bindings
+
+Changes:
+
+- Deleted cells retain their document tree and a session snapshot of JSON, tile bytes, and history.
+- `library_restore_deleted_cell` restores the original ID, index, tiles, and history under the library lock.
+- Flutter redo now deletes current cells absent from the target snapshot.
+- Cell ID allocation scans retained documents and pending snapshots to prevent reuse.
+- A native round-trip test verifies identity, order, tile bytes, history bytes, and ID non-reuse.
+
+Additional review questions:
+
+1. Permanent deletion currently retains the document tree and session snapshot. Confirm the intended trash lifecycle before calling this item complete; cleanup must not destroy a pending undo snapshot.
+2. Snapshots are session-local. Verify that this matches the desired undo persistence model and that storage-root changes cannot restore stale data.
+3. The Flutter fake intentionally returns `false` for native restore and exercises the JSON fallback; the native Rust round-trip is the document preservation test. Add a real-FFI widget pixel test when the harness supports it.
+4. Code generation was run; unrelated stale generated wrapper edits were reverted. Re-run codegen only if you intend to refresh all generated files and review the resulting diff carefully.
 
 ## Independent review checklist
 
@@ -72,7 +98,7 @@ Prioritize these questions:
 
 ## Not fixed / do not claim complete
 
-- Cell deletion undo can still lose cell raster/history and does not preserve cell identity/order reliably.
+- Cell deletion has session snapshot restore, but permanent-delete trash cleanup and cross-session semantics remain open.
 - Object, view, and raster undo stacks remain separate and non-chronological; most vector edits are not journaled.
 - Heavy network/export/library FFI calls remain synchronous on the UI isolate.
 - Whole-book pull buffering and comprehensive persisted-coordinate validation remain open.

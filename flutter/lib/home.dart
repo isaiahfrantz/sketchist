@@ -1823,7 +1823,16 @@ class PageEditorState extends State<PageEditor>
             widget.book.id, pid, idOf(objs[i]), i);
       }
       final curCells = await widget.library.cells(widget.book.id, pid);
-      final haveCellIds = {for (final c in curCells) idOf(c)};
+      final targetCellIds = {for (final c in cells) idOf(c)};
+      for (final c in curCells) {
+        final cellId = idOf(c);
+        if (!targetCellIds.contains(cellId)) {
+          await widget.library.deleteCell(widget.book.id, pid, cellId);
+        }
+      }
+      final haveCellIds = {
+        for (final c in await widget.library.cells(widget.book.id, pid)) idOf(c)
+      };
       for (final c in cells) {
         final s = c as String;
         Map<String, dynamic> m;
@@ -1839,22 +1848,29 @@ class PageEditorState extends State<PageEditor>
           for (final p in (shape['points'] as List? ?? const []))
             (p as num).toDouble(),
         ];
-        final newId =
-            await widget.library.addShape(widget.book.id, pid, kind, pts);
-        if (newId == null) continue;
-        await widget.library.setCellStyle(
-          widget.book.id,
-          pid,
-          newId,
-          borderWidth: (m['borderWidth'] as num?)?.toDouble(),
-          borderColor: m['borderColor'] as String?,
-          gutterEnabled: m['gutterEnabled'] as bool? ?? true,
-          gutterWidth: (m['gutterWidth'] as num?)?.toDouble(),
-          onTop: m['onTop'] as bool? ?? true,
-          borderStyle: m['borderStyle'] as String?,
-          borderNibAngle: (m['borderNibAngle'] as num?)?.toDouble(),
-          borderTexture: m['borderTexture'] as bool?,
-        );
+        final cellId = idOf(m);
+        final restored = await widget.library.restoreDeletedCell(
+            widget.book.id, pid, cellId);
+        if (!restored) {
+          // Compatibility fallback for test doubles and sessions that predate
+          // native cell snapshots. Native restores preserve ID and raster.
+          final newId =
+              await widget.library.addShape(widget.book.id, pid, kind, pts);
+          if (newId == null) continue;
+          await widget.library.setCellStyle(
+            widget.book.id,
+            pid,
+            newId,
+            borderWidth: (m['borderWidth'] as num?)?.toDouble(),
+            borderColor: m['borderColor'] as String?,
+            gutterEnabled: m['gutterEnabled'] as bool? ?? true,
+            gutterWidth: (m['gutterWidth'] as num?)?.toDouble(),
+            onTop: m['onTop'] as bool? ?? true,
+            borderStyle: m['borderStyle'] as String?,
+            borderNibAngle: (m['borderNibAngle'] as num?)?.toDouble(),
+            borderTexture: m['borderTexture'] as bool?,
+          );
+        }
       }
     } catch (_) {}
     if (!mounted) return;

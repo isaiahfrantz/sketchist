@@ -324,6 +324,12 @@ impl<'a> LibraryStore<'a> {
         Self { store }
     }
 
+    /// Access the underlying store for document-level operations that must
+    /// share the library lock (for example, cell deletion snapshots).
+    pub fn store_mut(&mut self) -> &mut dyn PageStore {
+        self.store
+    }
+
     pub fn list_books(&mut self) -> Vec<BookMeta> {
         read_json::<Vec<BookMeta>>(self.store, LIBRARY_INDEX).unwrap_or_default()
     }
