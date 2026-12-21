@@ -159,6 +159,17 @@ fn clear_grid(grid: &mut sketchist_core::raster::TileGrid) {
     grid.mark_all_dirty();
 }
 
+const MAX_RAW_RGBA_DIM: u32 = 8192;
+
+fn raw_rgba_len(sw: u32, sh: u32) -> Option<usize> {
+    if sw == 0 || sh == 0 || sw > MAX_RAW_RGBA_DIM || sh > MAX_RAW_RGBA_DIM {
+        return None;
+    }
+    (sw as usize)
+        .checked_mul(sh as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+}
+
 /// Blit straight-alpha RGBA (`sw × sh`) centered & aspect-fitted onto `grid`.
 fn blit_rgba_centered(
     grid: &mut sketchist_core::raster::TileGrid,
@@ -166,7 +177,10 @@ fn blit_rgba_centered(
     sw: u32,
     sh: u32,
 ) {
-    if sw == 0 || sh == 0 || rgba.len() != (sw as usize) * (sh as usize) * 4 {
+    let Some(want) = raw_rgba_len(sw, sh) else {
+        return;
+    };
+    if rgba.len() != want {
         return;
     }
     let gw = grid.size.width;
@@ -186,7 +200,7 @@ fn blit_rgba_centered(
         let sy = (((py as f64 / dh as f64) * sh as f64).floor() as u32).min(sh - 1);
         for px in 0..dw {
             let sx = (((px as f64 / dw as f64) * sw as f64).floor() as u32).min(sw - 1);
-            let si = ((sy * sw + sx) * 4) as usize;
+            let si = (sy as usize) * (sw as usize) * 4 + (sx as usize) * 4;
             let a = rgba[si + 3];
             if a == 0 {
                 continue;
@@ -226,7 +240,10 @@ pub fn stamps_load_rgba_surface(
     width: u32,
     height: u32,
 ) -> Vec<DirtyTile> {
-    if width == 0 || height == 0 || rgba.len() != (width as usize) * (height as usize) * 4 {
+    let Some(want) = raw_rgba_len(width, height) else {
+        return Vec::new();
+    };
+    if rgba.len() != want {
         return Vec::new();
     }
     with_grid(surface, |grid| {
@@ -324,6 +341,16 @@ mod tests {
         crate::library::set_config_dir_for_test(root.join("cfg"));
         crate::library::library_configure_storage(root.to_string_lossy().into_owned());
         (root, _g)
+    }
+
+    #[test]
+    fn rgba_loader_rejects_extreme_dimensions_without_panicking() {
+        let (_root, _guard) = setup();
+        let surf = surface_open(256, 256);
+        assert!(surf > 0);
+        assert!(stamps_load_rgba_surface(surf, Vec::new(), u32::MAX, u32::MAX).is_empty());
+        assert!(stamps_load_rgba_surface(surf, Vec::new(), 8193, 1).is_empty());
+        surface_close(surf);
     }
 
     #[test]

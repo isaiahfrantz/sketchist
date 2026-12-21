@@ -234,6 +234,35 @@ pub fn normalize_webdav_url(raw: &str) -> String {
     }
 }
 
+/// Validate a provider-relative path before it reaches a remote transport.
+/// Empty paths are allowed for listing the configured root; manifest callers
+/// additionally reject empty file names. Percent-encoded separators and URL
+/// query/fragment markers are rejected because their interpretation differs
+/// between SFTP and WebDAV servers.
+pub(crate) fn safe_remote_path(path: &str) -> bool {
+    if path.starts_with('/')
+        || path.contains('\\')
+        || path.contains('\0')
+        || path.contains('%')
+        || path.contains('?')
+        || path.contains('#')
+        || path.contains("//")
+    {
+        return false;
+    }
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return path.is_empty();
+    }
+    trimmed
+        .split('/')
+        .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+const MAX_SFTP_READ_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_SFTP_LIST_ENTRIES: usize = 100_000;
+const MAX_SFTP_LIST_DEPTH: usize = 16;
+
 /// True for loopback and private RFC-1918 / link-local / mDNS LAN hosts where
 /// cleartext `http://` / `dav://` is common (e.g. a home NAS on `192.168.x.x`).
 fn is_local_or_lan_host(host: &str) -> bool {
@@ -892,6 +921,9 @@ impl WebDavStore {
                     continue;
                 }
                 let clean = rel.trim_end_matches('/').to_string();
+                if !safe_remote_path(&clean) {
+                    continue;
+                }
                 // the collection's own href (dir or dir/) must not re-push itself
                 if !own.is_empty() && clean == own {
                     continue;
@@ -927,6 +959,9 @@ impl RemoteStore for WebDavStore {
         !self.base.is_empty()
     }
     fn read(&mut self, path: &str) -> Option<Vec<u8>> {
+        if !safe_remote_path(path) {
+            return None;
+        }
         let Ok(r) = self.req("GET", path, &[], Vec::new()) else {
             return None;
         };
@@ -937,6 +972,9 @@ impl RemoteStore for WebDavStore {
         }
     }
     fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        if !safe_remote_path(path) {
+            return Err(format!("unsafe remote path: {path:?}"));
+        }
         self.mkdirs(path)?;
         let r = self.req("PUT", path, &[], bytes.to_vec())?;
         if (200..300).contains(&r.status) {
@@ -948,6 +986,9 @@ impl RemoteStore for WebDavStore {
         }
     }
     fn remove(&mut self, path: &str) {
+        if !safe_remote_path(path) {
+            return;
+        }
         let _ = self.req("DELETE", path, &[], Vec::new());
     }
     fn list(&mut self, prefix: &str) -> Vec<String> {
@@ -1004,7 +1045,7 @@ impl RemoteStore for WebDavStore {
             } else {
                 continue;
             };
-            if child.is_empty() || child.contains('/') {
+            if child.is_empty() || child.contains('/') || !safe_remote_path(child) {
                 continue;
             }
             let is_dir = is_coll || rel.ends_with('/');
@@ -1656,6 +1697,9 @@ impl SftpStore {
 
     /// Resolve the endpoint URL against a sync-relative path.
     fn full_path(&self, path: &str) -> Result<String, String> {
+        if !safe_remote_path(path) {
+            return Err(format!("unsafe SFTP path: {path:?}"));
+        }
         let (_host, _port, base) = normalize_sftp_url(&self.url)
             .ok_or_else(|| "SFTP endpoint has no host URL".to_string())?;
         let p = path.trim_matches('/');
@@ -1741,17 +1785,24 @@ impl RemoteStore for SftpStore {
     fn read(&mut self, path: &str) -> Option<Vec<u8>> {
         use tokio::io::AsyncReadExt;
         let full = self.full_path(path).ok()?;
-        self.run(move |sftp| {
-            Box::pin(async move {
-                let mut file = sftp
-                    .open_with_flags(&full, russh_sftp::protocol::OpenFlags::READ)
-                    .await?;
-                let mut buf = Vec::new();
-                file.read_to_end(&mut buf).await?;
-                Ok(buf)
+        let buf = self
+            .run(move |sftp| {
+                Box::pin(async move {
+                    let file = sftp
+                        .open_with_flags(&full, russh_sftp::protocol::OpenFlags::READ)
+                        .await?;
+                    let mut limited = file.take(MAX_SFTP_READ_BYTES + 1);
+                    let mut buf = Vec::new();
+                    limited.read_to_end(&mut buf).await?;
+                    Ok(buf)
+                })
             })
-        })
-        .ok()
+            .ok()?;
+        if buf.len() as u64 > MAX_SFTP_READ_BYTES {
+            None
+        } else {
+            Some(buf)
+        }
     }
 
     fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
@@ -1797,9 +1848,22 @@ impl RemoteStore for SftpStore {
             let base2 = base.clone();
             Box::pin(async move {
                 let mut out: Vec<String> = Vec::new();
-                let mut stack = vec![start];
-                while let Some(dir) = stack.pop() {
+                let mut stack = vec![(start, 0usize)];
+                let mut visited = std::collections::HashSet::new();
+                let mut entries_seen = 0usize;
+                while let Some((dir, depth)) = stack.pop() {
+                    if depth > MAX_SFTP_LIST_DEPTH || !visited.insert(dir.clone()) {
+                        continue;
+                    }
                     for entry in sftp.read_dir(&dir).await? {
+                        entries_seen += 1;
+                        if entries_seen > MAX_SFTP_LIST_ENTRIES {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "SFTP listing entry cap exceeded",
+                            )
+                            .into());
+                        }
                         let name = entry.file_name().to_string();
                         if name.is_empty() || name == "." || name == ".." {
                             continue;
@@ -1815,12 +1879,16 @@ impl RemoteStore for SftpStore {
                             .map(|m| m.is_dir())
                             .unwrap_or(false);
                         if is_dir {
-                            stack.push(child);
+                            stack.push((child, depth + 1));
                         } else {
                             let rel = child
                                 .strip_prefix(base2.trim_end_matches('/'))
-                                .unwrap_or(&child);
-                            out.push(rel.trim_start_matches('/').to_string());
+                                .unwrap_or(&child)
+                                .trim_start_matches('/')
+                                .to_string();
+                            if safe_remote_path(&rel) {
+                                out.push(rel);
+                            }
                         }
                     }
                 }
@@ -2446,6 +2514,19 @@ mod tests {
         }
         assert_eq!(s.list(""), vec!["books/a b/book.json"]);
         assert_eq!(s.read("books/a b/book.json").as_deref(), Some(&b"{}"[..]));
+    }
+
+    #[test]
+    fn remote_paths_reject_traversal_and_url_tricks() {
+        for valid in ["", "books/a/book.json", ".books/b/docs/x/tiles/0,0.png", "dir/"] {
+            assert!(safe_remote_path(valid), "valid path rejected: {valid}");
+        }
+        for invalid in [
+            "../x", "/absolute", "a/../b", "a//b", "a/%2e%2e/b", "a\\b",
+            "a?query", "a#fragment", ".",
+        ] {
+            assert!(!safe_remote_path(invalid), "unsafe path accepted: {invalid}");
+        }
     }
 
     #[test]

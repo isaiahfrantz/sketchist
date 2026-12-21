@@ -670,6 +670,9 @@ pub mod history {
 
     /// Bounded history depth per stack (undo / redo) to keep synced bundles lean.
     pub const MAX_HISTORY_STEPS: usize = 40;
+    const MAX_HISTORY_FILE_BYTES: usize = 64 * 1024 * 1024;
+    const MAX_HISTORY_TILES_PER_STEP: usize = 256;
+    const MAX_HISTORY_DECODED_BYTES: usize = 128 * 1024 * 1024;
 
     /// One tile snapshot in a history step: `(tile_key "tx,ty", straight RGBA bytes or empty)`.
     pub type RawHistoryStep = (Vec<(String, Vec<u8>)>, Vec<(String, Vec<u8>)>);
@@ -863,10 +866,45 @@ pub mod history {
         if !crate::valid_id(doc_id) {
             return (Vec::new(), Vec::new());
         }
-        let Some(doc) = crate::read_json::<StoredHistory>(store, &history_path(doc_id)) else {
+        let Some(raw) = store.read(&history_path(doc_id)) else {
             return (Vec::new(), Vec::new());
         };
-        if doc.version != 1 || doc.tile_size != expected_tile_size {
+        if raw.len() > MAX_HISTORY_FILE_BYTES {
+            return (Vec::new(), Vec::new());
+        }
+        let Ok(doc) = serde_json::from_slice::<StoredHistory>(&raw) else {
+            return (Vec::new(), Vec::new());
+        };
+        if doc.version != 1
+            || doc.tile_size != expected_tile_size
+            || doc.undo.len() > MAX_HISTORY_STEPS
+            || doc.redo.len() > MAX_HISTORY_STEPS
+        {
+            return (Vec::new(), Vec::new());
+        }
+        let Some(tile_bytes) = (expected_tile_size as usize)
+            .checked_mul(expected_tile_size as usize)
+            .and_then(|n| n.checked_mul(4))
+            .filter(|n| *n > 0)
+        else {
+            return (Vec::new(), Vec::new());
+        };
+        let mut decoded_tiles = 0usize;
+        for step in doc.undo.iter().chain(doc.redo.iter()) {
+            if step.before.len() > MAX_HISTORY_TILES_PER_STEP
+                || step.after.len() > MAX_HISTORY_TILES_PER_STEP
+            {
+                return (Vec::new(), Vec::new());
+            }
+            let Some(next) = decoded_tiles.checked_add(step.before.len() + step.after.len()) else {
+                return (Vec::new(), Vec::new());
+            };
+            decoded_tiles = next;
+        }
+        if decoded_tiles
+            .checked_mul(tile_bytes)
+            .is_none_or(|bytes| bytes > MAX_HISTORY_DECODED_BYTES)
+        {
             return (Vec::new(), Vec::new());
         }
         let undo = doc
@@ -979,6 +1017,25 @@ mod persistence_tests {
         assert_eq!(&rgba[o1..o1 + 4], &[10, 10, 10, 255]);
         let o2 = (5 * 64 + 5) * 4;
         assert_eq!(&rgba[o2..o2 + 4], &[0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn history_loader_rejects_excess_steps_before_decoding() {
+        use super::history::{load_history, history_path};
+
+        let mut store = MemoryStore::new();
+        let steps = vec![serde_json::json!({"before": [], "after": []}); 41];
+        let raw = serde_json::to_vec(&serde_json::json!({
+            "version": 1,
+            "tileSize": 256,
+            "undo": steps,
+            "redo": []
+        }))
+        .unwrap();
+        store.write(&history_path("history-cap"), &raw).unwrap();
+        let (undo, redo) = load_history(&store, "history-cap", 256);
+        assert!(undo.is_empty());
+        assert!(redo.is_empty());
     }
 
     #[test]

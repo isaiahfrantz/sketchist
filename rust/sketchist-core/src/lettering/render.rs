@@ -272,7 +272,7 @@ impl Canvas {
 
     /// Stamp one hard-edged disc (round join/stamp convention).
     fn stamp_disc(&mut self, cx: f64, cy: f64, r: f64, c: Rgb) {
-        if r <= 0.0 {
+        if !r.is_finite() || r <= 0.0 || r > 512.0 {
             return;
         }
         let ri = r.ceil() as i64;
@@ -292,7 +292,7 @@ impl Canvas {
     /// Stroke a closed polyline by walking its perimeter at half-pixel steps
     /// and stamping discs (approximates Flutter's round-join center stroke).
     fn stroke_closed(&mut self, pts: &[(f64, f64)], width: f64, c: Rgb) {
-        if pts.len() < 2 || width <= 0.0 {
+        if pts.len() < 2 || !width.is_finite() || width <= 0.0 || width > 64.0 {
             return;
         }
         let r = width / 2.0;
@@ -301,7 +301,7 @@ impl Canvas {
             let a = pts[i];
             let b = pts[(i + 1) % n];
             let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
-            if len < 1e-9 {
+            if !len.is_finite() || len < 1e-9 || len > 10_000.0 {
                 continue;
             }
             let steps = (len / 0.5).ceil() as i64;
@@ -403,7 +403,7 @@ fn paint_trail(canvas: &mut Canvas, b: &OverlayBalloon, cx: f64, cy: f64, rx: f6
 /// True union outline of the cloud ellipses: rasterize the union mask,
 /// dilate by the border half-width, paint the ring (dilated − mask).
 fn stroke_union(canvas: &mut Canvas, ellipses: &[(f64, f64, f64, f64)], width: f64, c: Rgb) {
-    if width <= 0.0 {
+    if !width.is_finite() || width <= 0.0 || width > 64.0 {
         return;
     }
     let mut x0 = f64::MAX;

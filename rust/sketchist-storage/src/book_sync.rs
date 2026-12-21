@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use crate::providers::RemoteStore;
+use crate::providers::{safe_remote_path, RemoteStore};
 use crate::{read_json, valid_id, write_json, BookFile, LibraryStore, PageStore};
 
 pub const BOOKS_REMOTE_ROOT: &str = ".books";
@@ -374,7 +374,19 @@ fn read_remote_manifest(remote: &mut dyn RemoteStore, dir: &str) -> Option<BookM
     if raw.len() as u64 > MAX_PULL_FILE_BYTES {
         return None; // absurd manifest — treat as missing, never parse
     }
-    serde_json::from_slice(&raw).ok()
+    let manifest: BookManifest = match serde_json::from_slice(&raw) {
+        Ok(manifest) => manifest,
+        Err(_) => return None,
+    };
+    if !valid_id(&manifest.book_id)
+        || manifest
+            .files
+            .iter()
+            .any(|f| f.path.is_empty() || !safe_remote_path(&f.path))
+    {
+        return None;
+    }
+    Some(manifest)
 }
 
 fn count_changed_files(a: &BookManifest, b: &BookManifest) -> usize {

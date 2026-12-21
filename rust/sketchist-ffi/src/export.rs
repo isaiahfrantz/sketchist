@@ -149,7 +149,10 @@ fn styled_cell_borders(
 fn parse_overlay_object(v: &serde_json::Value) -> Option<OverlayObject> {
     let kind = v.get("kind").and_then(|k| k.as_str())?;
     let num = |key: &str, def: f64| -> f64 {
-        v.get(key).and_then(|x| x.as_f64()).unwrap_or(def)
+        v.get(key)
+            .and_then(|x| x.as_f64())
+            .filter(|n| n.is_finite())
+            .unwrap_or(def)
     };
     let boolean = |key: &str, def: bool| -> bool {
         v.get(key).and_then(|x| x.as_bool()).unwrap_or(def)
@@ -192,7 +195,7 @@ fn parse_overlay_object(v: &serde_json::Value) -> Option<OverlayObject> {
                 trail_count: v.get("trailCount").and_then(|t| t.as_i64()).unwrap_or(3) as i32,
                 fill: rgb_of("fill", "#FFFFFF"),
                 border: rgb_of("border", "#101014"),
-                border_width: num("borderWidth", 4.0),
+                border_width: num("borderWidth", 4.0).clamp(0.0, 24.0),
                 on_top: boolean("onTop", true),
             }))
         }
@@ -216,13 +219,17 @@ fn parse_overlay_object(v: &serde_json::Value) -> Option<OverlayObject> {
                     .and_then(|f| f.as_str())
                     .unwrap_or("Comic Neue")
                     .to_string(),
-                font_size: num("fontSize", 32.0),
+                font_size: num("fontSize", 32.0).clamp(1.0, 512.0),
                 align,
                 color: rgb_of("color", "#101014"),
                 bold: boolean("bold", false),
                 border_color: rgb_of("border", "#101014"),
-                border_width: num("borderWidth", 2.0),
-                inset: if gutter { num("gutterWidth", 0.0) } else { 0.0 },
+                border_width: num("borderWidth", 2.0).clamp(0.0, 24.0),
+                inset: if gutter {
+                    num("gutterWidth", 0.0).clamp(0.0, 200.0)
+                } else {
+                    0.0
+                },
                 on_top: boolean("onTop", true),
             }))
         }
@@ -742,6 +749,28 @@ mod tests {
         assert_eq!(w, 1080);
         assert_eq!(h, 2970);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn overlay_parser_bounds_untrusted_numeric_values() {
+        let value = serde_json::json!({
+            "kind": "balloon", "borderWidth": 1e300,
+            "x": 0.0, "y": 0.0, "w": 100.0, "h": 100.0
+        });
+        let Some(OverlayObject::Balloon(balloon)) = parse_overlay_object(&value) else {
+            panic!("balloon should parse");
+        };
+        assert_eq!(balloon.border_width, 24.0);
+
+        let value = serde_json::json!({
+            "kind": "text", "fontSize": 1e300, "borderWidth": 1e300,
+            "x": 0.0, "y": 0.0, "w": 100.0, "h": 100.0
+        });
+        let Some(OverlayObject::Text(text)) = parse_overlay_object(&value) else {
+            panic!("text should parse");
+        };
+        assert_eq!(text.font_size, 512.0);
+        assert_eq!(text.border_width, 24.0);
     }
 
     /// Lettering reaches the exports (the FLUTTER_REVIEW Phase P hole): a
