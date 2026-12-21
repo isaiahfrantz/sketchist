@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -1468,14 +1469,18 @@ Future<ui.Image?> decodeClipImage(ClipDto clip) async {
   final w = clip.width;
   final h = clip.height;
   if (w <= 0 || h <= 0 || clip.data.length != w * h * 4) return null;
-  final premul = Uint8List(clip.data.length);
-  for (var i = 0; i < clip.data.length; i += 4) {
-    final a = clip.data[i + 3];
-    premul[i] = (clip.data[i] * a + 127) ~/ 255;
-    premul[i + 1] = (clip.data[i + 1] * a + 127) ~/ 255;
-    premul[i + 2] = (clip.data[i + 2] * a + 127) ~/ 255;
-    premul[i + 3] = a;
-  }
+  final data = clip.data;
+  final premul = await Isolate.run(() {
+    final out = Uint8List(data.length);
+    for (var i = 0; i < data.length; i += 4) {
+      final a = data[i + 3];
+      out[i] = (data[i] * a + 127) ~/ 255;
+      out[i + 1] = (data[i + 1] * a + 127) ~/ 255;
+      out[i + 2] = (data[i + 2] * a + 127) ~/ 255;
+      out[i + 3] = a;
+    }
+    return out;
+  }, debugName: 'sketchist-clip-premultiply');
   final c = Completer<ui.Image>();
   ui.decodeImageFromPixels(
     premul,
@@ -1664,6 +1669,47 @@ class FloatingPastePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(FloatingPastePainter old) => true;
+}
+
+/// Offload the floating-paste pixel loop without sending a [ui.Image] or any
+/// other native-resource object between isolates. The closure captures only
+/// typed pixel data and primitive transform values.
+Future<ClipDto> resampleFloatingPasteAsync(FloatingPaste fp) async {
+  final clip = fp.clip;
+  // Avoid isolate startup overhead for small clips; large pixel loops are the
+  // ones that benefit from moving off the UI isolate.
+  if (clip.width * clip.height <= 262144 &&
+      fp.rect.width * fp.rect.height <= 1048576) {
+    return resampleFloatingPaste(fp);
+  }
+  final data = clip.data;
+  final width = clip.width;
+  final height = clip.height;
+  final ox = clip.ox;
+  final oy = clip.oy;
+  final left = fp.rect.left;
+  final top = fp.rect.top;
+  final right = fp.rect.right;
+  final bottom = fp.rect.bottom;
+  final rotation = fp.rotation;
+  final flipH = fp.flipH;
+  final flipV = fp.flipV;
+  return Isolate.run(() {
+    final snapshot = FloatingPaste(
+      clip: ClipDto(
+        data: data,
+        width: width,
+        height: height,
+        ox: ox,
+        oy: oy,
+      ),
+      rect: Rect.fromLTRB(left, top, right, bottom),
+      rotation: rotation,
+      flipH: flipH,
+      flipV: flipV,
+    );
+    return resampleFloatingPaste(snapshot);
+  }, debugName: 'sketchist-floating-paste-resample');
 }
 
 /// Resample [fp]'s original straight-alpha [ClipDto] into a page-aligned

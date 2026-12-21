@@ -44,7 +44,7 @@ Changes:
 ```text
 just test                         # 266 passed, 1 ignored
 just lint                         # clean
-just container-test               # analyze clean; 175 tests passed
+just container-test               # analyze clean; 176 tests passed
 cargo test --release -p sketchist-ffi
                                   # 76 passed, 1 ignored
 cargo test --release -p sketchist-ffi stroke_frame_budget_8ms_benchmark -- --ignored --nocapture
@@ -118,6 +118,16 @@ Review specifically:
 2. Check that replacing balloon objects, rather than mutating them, is preserved throughout the editor.
 3. Continue with Dart-side floating-paste/resampling CPU work rather than an unnecessary FFI rewrite.
 
+## Phase 6 — floating-paste isolate offload
+
+`flutter/lib/editor_widgets.dart` now offloads clip premultiplication and large floating-paste resampling with `Isolate.run`. The closure captures typed pixel data and primitive transform values, never a `ui.Image`. Small clips retain the synchronous path to avoid startup overhead. `flutter/test/floating_paste_test.dart` compares isolate and synchronous output byte-for-byte.
+
+Review specifically:
+
+1. Confirm large transforms still produce identical pixels and small-paste behavior remains responsive.
+2. Check isolate error handling and disposal when an edit is committed while another paste is active.
+3. Continue with remaining widget rebuild scope rather than changing the verified FFI threading model.
+
 ## Independent review checklist
 
 Please inspect the actual diff with:
@@ -139,7 +149,7 @@ Prioritize these questions:
 
 - Cell deletion has native snapshot restore and orphan cleanup; a real-FFI Flutter pixel test and broader cross-session journal semantics remain open.
 - Object, view, and raster undo stacks remain separate and non-chronological; most vector edits are not journaled.
-- Normal FFI endpoints use the bridge Rust thread pool; remaining UI-isolate CPU hotspots are primarily Dart-side paste/resampling and widget rebuild work.
+- Normal FFI endpoints use the bridge Rust thread pool; large paste/resampling loops are offloaded, with remaining UI-isolate work concentrated in widget rebuilds and expensive painters.
 - Comprehensive persisted-coordinate validation remains open; whole-book RAM buffering has been replaced by disk staging.
 - Editor rebuild/paint scope, credential handling, and remaining robustness audit remain open.
 - Real stylus/device tests, golden images, integration/E2E coverage, and live provider tests remain open.

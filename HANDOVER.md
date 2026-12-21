@@ -21,6 +21,7 @@ The first review-hardening phase is implemented on this branch:
 - Persisted cell/object numeric validation and provider credential hardening are implemented. Selection animation now uses a repaint notifier, selection edges are memoized, and raster repaint comparisons no longer force every ancestor rebuild.
 - Regular and pull-as synchronization now stage downloads on disk and commit them one file at a time, avoiding whole-book RAM accumulation while preserving verify-before-write behavior.
 - Verified against the pinned bridge documentation that normal Rust FFI endpoints already use the Rust thread pool with asynchronous Dart bindings; no blanket async migration is needed. Balloon painting now uses model comparisons and viewport-driven invalidation instead of always repainting.
+- Floating-paste premultiplication and large resampling jobs now run in worker isolates with sendable data only; small pastes keep the low-overhead synchronous path.
 
 See `FIXES_BURNDOWN.md` for incomplete acceptance work and `FIXES_HANDOVER.md` for independent-review instructions. The unified undo journal, complete cell-deletion restoration, asynchronous heavy FFI migration, and editor rebuild-scope work are **not** complete.
 
@@ -37,7 +38,7 @@ just lint
 
 just container-test
   Flutter analyze: no issues
-  Flutter tests: 175 passed
+  Flutter tests: 176 passed
 
 cargo test --release -p sketchist-ffi
   Release FFI: 76 passed, 1 ignored
@@ -63,7 +64,7 @@ These are local verification results, not real-device stylus or live-provider ce
 3. Finish hostile-manifest integration tests and live-provider verification for the new path and transfer guards.
 4. Review whether the history load budgets reject legitimate documents; disk-backed pull staging is implemented.
 5. Validate all persisted geometry at ingestion/export, not only the currently guarded overlay fields.
-6. Keep the verified bridge thread-pool execution model; focus remaining performance work on Dart-side paste/resampling loops and other UI-isolate CPU work rather than migrating all normal FFI endpoints.
+6. Keep the verified bridge thread-pool execution model. Large floating-paste/resampling loops are now offloaded; remaining performance work is god-widget rebuild scope and other expensive painters.
 7. Reduce selection/editor rebuilds and painter invalidation scope.
 8. Complete credential-file/URL hardening and remaining robustness audit.
 

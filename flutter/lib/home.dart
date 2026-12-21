@@ -1222,7 +1222,7 @@ class PageEditorState extends State<PageEditor>
   Future<void> _selectionToStamp() async {
     ClipDto? clip;
     if (_floatingPaste != null) {
-      clip = resampleFloatingPaste(_floatingPaste!);
+      clip = await resampleFloatingPasteAsync(_floatingPaste!);
     } else if (_surface != null && _selMask != null) {
       clip = await widget.selectionBackend.extract(_surface!, _selMask!);
     }
@@ -1494,7 +1494,7 @@ class PageEditorState extends State<PageEditor>
   Future<void> _selCopy() async {
     final fp = _floatingPaste;
     if (fp != null) {
-      _clip = resampleFloatingPaste(fp);
+      _clip = await resampleFloatingPasteAsync(fp);
       _hasNewSelSinceCopy = false;
       return;
     }
@@ -1578,7 +1578,7 @@ class PageEditorState extends State<PageEditor>
       _floatingHandle = null;
     });
     if (s != null) {
-      final transformed = resampleFloatingPaste(fp);
+      final transformed = await resampleFloatingPasteAsync(fp);
       final dirty = await widget.selectionBackend.paste(s, transformed, 0, 0);
       if (dirty.isNotEmpty) await _applyInk(dirty, tileSize);
       await _refreshHistory();

@@ -18,7 +18,7 @@ A item is complete only when its code/tests land, affected active documentation 
 - [ ] **Load-side resource budgets — partial.** History input/step/tile/decoded-byte limits and disk-backed staging for both pull modes landed, with success/failure cleanup tests. Review whether the history budgets reject legitimate documents.
 - [ ] **Validate persisted geometry before rendering/export — partial.** Overlay numeric clamps and renderer guards landed with parser tests. Validate all coordinates/counts at ingestion/export and add prompt-return hostile export tests.
 - [x] **Heavy FFI execution model verified.** The pinned Flutter Rust Bridge 2.13 documentation confirms normal non-`async` Rust endpoints use its Rust thread pool with asynchronous Dart bindings. No blanket async migration is required; keep the synchronous stroke hot path unchanged.
-- [ ] **Reduce editor rebuild and paint scope — partial.** Marching ants, raster comparisons, and balloon model/viewport invalidation are implemented with regression coverage. Remaining god-widget rebuilds, floating-paste pixel loops, and expensive painters still need work.
+- [ ] **Reduce editor rebuild and paint scope — partial.** Marching ants, raster comparisons, balloon invalidation, and large floating-paste/premultiply isolate offload are implemented with regression coverage. Remaining god-widget rebuilds and expensive painters still need work.
 
 ## P2 — hardening and robustness
 
@@ -66,6 +66,12 @@ A item is complete only when its code/tests land, affected active documentation 
 
 - Corrected the stale assumption that all normal FFI endpoints block the UI isolate.
 - Balloon painter field comparisons, viewport repaint notifier, hoisted color regex, and a shouldRepaint regression test.
+
+## Phase 6 landed code (pending independent acceptance)
+
+- `Isolate.run` offload for clip premultiplication and large floating-paste resampling.
+- Primitive/typed-data snapshots only; no `ui.Image` crosses isolate boundaries.
+- Small-paste synchronous fast path and cross-isolate pixel-equivalence regression test.
 
 ## Explicitly deferred until design work
 
