@@ -310,9 +310,11 @@ BalloonSpec balloonResize(
   return b.copyWith(x: left, y: top, w: w, h: h);
 }
 
+final _balloonHexPattern = RegExp(r'^#([0-9a-fA-F]{6})$');
+
 /// Parses `#RRGGBB` (falls back to [fallback] on anything else).
 Color balloonHexColor(String s, Color fallback) {
-  final m = RegExp(r'^#([0-9a-fA-F]{6})$').firstMatch(s.trim());
+  final m = _balloonHexPattern.firstMatch(s.trim());
   if (m == null) return fallback;
   final v = int.tryParse(m.group(1)!, radix: 16);
   return v == null ? fallback : Color(0xFF000000 | v);
@@ -331,7 +333,7 @@ class BalloonsPainter extends CustomPainter {
     required this.vp,
     this.selectedId,
     this.showHandles = false,
-  });
+  }) : super(repaint: vp);
 
   final List<BalloonSpec> balloons;
   final CanvasViewport vp;
@@ -495,11 +497,34 @@ class BalloonsPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant BalloonsPainter old) =>
-      old.showHandles != showHandles ||
-      old.selectedId != selectedId ||
-      old.balloons.length != balloons.length ||
-      true; // balloon geometry mutates in place; repaint conservatively.
+  bool shouldRepaint(covariant BalloonsPainter old) {
+    if (old.showHandles != showHandles ||
+        old.selectedId != selectedId ||
+        old.balloons.length != balloons.length) {
+      return true;
+    }
+    for (var i = 0; i < balloons.length; i++) {
+      final a = old.balloons[i];
+      final b = balloons[i];
+      if (a.id != b.id ||
+          a.type != b.type ||
+          a.x != b.x ||
+          a.y != b.y ||
+          a.w != b.w ||
+          a.h != b.h ||
+          a.tailX != b.tailX ||
+          a.tailY != b.tailY ||
+          a.tailWidth != b.tailWidth ||
+          a.onTop != b.onTop ||
+          a.trailCount != b.trailCount ||
+          a.fillHex != b.fillHex ||
+          a.borderHex != b.borderHex ||
+          a.borderWidth != b.borderWidth) {
+        return true;
+      }
+    }
+    return false;
+  }
 }
 
 /// Paints one balloon (body + tail + selection handles) in **page space**

@@ -17,8 +17,8 @@ A item is complete only when its code/tests land, affected active documentation 
 
 - [ ] **Load-side resource budgets — partial.** History input/step/tile/decoded-byte limits and disk-backed staging for both pull modes landed, with success/failure cleanup tests. Review whether the history budgets reject legitimate documents.
 - [ ] **Validate persisted geometry before rendering/export — partial.** Overlay numeric clamps and renderer guards landed with parser tests. Validate all coordinates/counts at ingestion/export and add prompt-return hostile export tests.
-- [ ] **Move heavy FFI work off the UI isolate.** Migrate network sync, whole-book export, and large library/surface loads to async Rust endpoints or worker isolates while keeping stroke input synchronous.
-- [ ] **Reduce editor rebuild and paint scope — partial.** Marching ants now use a repaint notifier, selection edges are memoized, and raster repaint comparisons are implemented. Remaining god-widget rebuilds and expensive painters still need subtree/memoization work.
+- [x] **Heavy FFI execution model verified.** The pinned Flutter Rust Bridge 2.13 documentation confirms normal non-`async` Rust endpoints use its Rust thread pool with asynchronous Dart bindings. No blanket async migration is required; keep the synchronous stroke hot path unchanged.
+- [ ] **Reduce editor rebuild and paint scope — partial.** Marching ants, raster comparisons, and balloon model/viewport invalidation are implemented with regression coverage. Remaining god-widget rebuilds, floating-paste pixel loops, and expensive painters still need work.
 
 ## P2 — hardening and robustness
 
@@ -61,6 +61,11 @@ A item is complete only when its code/tests land, affected active documentation 
 - Disk-backed staging for regular and pull-as synchronization.
 - Per-file hash/size verification and cumulative transfer budget enforcement during download.
 - Staging cleanup after success, download failure, and commit failure; regression coverage for hash mismatch and successful pull-as.
+
+## Phase 5 landed code (pending independent acceptance)
+
+- Corrected the stale assumption that all normal FFI endpoints block the UI isolate.
+- Balloon painter field comparisons, viewport repaint notifier, hoisted color regex, and a shouldRepaint regression test.
 
 ## Explicitly deferred until design work
 

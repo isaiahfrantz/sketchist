@@ -44,7 +44,7 @@ Changes:
 ```text
 just test                         # 266 passed, 1 ignored
 just lint                         # clean
-just container-test               # analyze clean; 174 tests passed
+just container-test               # analyze clean; 175 tests passed
 cargo test --release -p sketchist-ffi
                                   # 76 passed, 1 ignored
 cargo test --release -p sketchist-ffi stroke_frame_budget_8ms_benchmark -- --ignored --nocapture
@@ -106,6 +106,18 @@ Review specifically:
 3. Confirm the cumulative byte budget remains appropriate for large books and tablet storage.
 4. Run the sync tests with a failing remote/local store if adding further fault-injection coverage.
 
+## Phase 5 — bridge verification and balloon repaint
+
+The pinned Flutter Rust Bridge 2.13 concurrency documentation was checked before changing FFI code. It specifies async Dart + sync Rust as non-blocking Dart with Rust thread-pool execution. Therefore the earlier blanket statement that every normal endpoint runs inline on the UI isolate was incorrect and has been removed from the active burndown.
+
+`flutter/lib/balloons.dart` now listens to `CanvasViewport`, compares all final `BalloonSpec` render fields in `shouldRepaint`, and reuses one color regex. `flutter/test/balloons_test.dart` verifies identical content does not repaint while changed geometry does.
+
+Review specifically:
+
+1. Confirm viewport notifications still repaint after pan/zoom/rotate.
+2. Check that replacing balloon objects, rather than mutating them, is preserved throughout the editor.
+3. Continue with Dart-side floating-paste/resampling CPU work rather than an unnecessary FFI rewrite.
+
 ## Independent review checklist
 
 Please inspect the actual diff with:
@@ -127,7 +139,7 @@ Prioritize these questions:
 
 - Cell deletion has native snapshot restore and orphan cleanup; a real-FFI Flutter pixel test and broader cross-session journal semantics remain open.
 - Object, view, and raster undo stacks remain separate and non-chronological; most vector edits are not journaled.
-- Heavy network/export/library FFI calls remain synchronous on the UI isolate.
+- Normal FFI endpoints use the bridge Rust thread pool; remaining UI-isolate CPU hotspots are primarily Dart-side paste/resampling and widget rebuild work.
 - Comprehensive persisted-coordinate validation remains open; whole-book RAM buffering has been replaced by disk staging.
 - Editor rebuild/paint scope, credential handling, and remaining robustness audit remain open.
 - Real stylus/device tests, golden images, integration/E2E coverage, and live provider tests remain open.
