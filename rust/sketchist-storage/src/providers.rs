@@ -263,15 +263,11 @@ const MAX_SFTP_READ_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_SFTP_LIST_ENTRIES: usize = 100_000;
 const MAX_SFTP_LIST_DEPTH: usize = 16;
 
-/// True for loopback and private RFC-1918 / link-local / mDNS LAN hosts where
-/// cleartext `http://` / `dav://` is common (e.g. a home NAS on `192.168.x.x`).
+/// True only for literal loopback/private/link-local addresses or localhost.
+/// Hostname suffixes such as `.local` are not proof of a private network.
 fn is_local_or_lan_host(host: &str) -> bool {
     let h = host.trim_matches(['[', ']']).to_ascii_lowercase();
-    if matches!(h.as_str(), "localhost" | "127.0.0.1" | "::1")
-        || h.ends_with(".local")
-        || h.ends_with(".lan")
-        || h.ends_with(".home")
-    {
+    if matches!(h.as_str(), "localhost" | "127.0.0.1" | "::1") {
         return true;
     }
     if let Ok(ip) = h.parse::<std::net::Ipv4Addr>() {
@@ -318,8 +314,30 @@ impl ProviderConfig {
         }
     }
 
+    /// URL suitable for display/logging without embedded userinfo.
+    pub fn sanitized_url(&self) -> String {
+        let Some((scheme, rest)) = self.url.split_once("://") else {
+            return self.url.clone();
+        };
+        let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (authority, suffix) = rest.split_at(authority_end);
+        let Some((_, host)) = authority.rsplit_once('@') else {
+            return self.url.clone();
+        };
+        format!("{scheme}://{host}{suffix}")
+    }
+
     /// Validation gate before a config can be persisted/used.
     pub fn validate(&self) -> Result<(), String> {
+        let has_url_userinfo = self.url.split_once("://").is_some_and(|(_, rest)| {
+            rest.split(['/', '?', '#'])
+                .next()
+                .unwrap_or("")
+                .contains('@')
+        });
+        if has_url_userinfo || (self.kind == ProviderKind::Sftp && self.url.contains('@')) {
+            return Err("credentials must not be embedded in the provider URL".into());
+        }
         match self.kind {
             ProviderKind::Local => Ok(()),
             ProviderKind::Sftp => {
@@ -1933,6 +1951,11 @@ pub fn build_remote(
     cfg: &ProviderConfig,
     t: Box<dyn Transport>,
 ) -> Box<dyn RemoteStore> {
+    // Loaded JSON is untrusted input. Never construct a network client for an
+    // invalid legacy/edited configuration, even if a caller forgot to validate.
+    if cfg.validate().is_err() {
+        return Box::new(NullRemote);
+    }
     match cfg.kind {
         ProviderKind::WebDav => {
             Box::new(WebDavStore::new(cfg.url.clone(), cfg.user.clone(), cfg.pass.clone(), t))
@@ -2546,6 +2569,11 @@ mod tests {
         assert!(c.validate().is_ok(), "davs:// maps to https://");
         c.url = "https://x.example/dav".into();
         assert!(c.validate().is_ok());
+        c.url = "http://nas.home/dav".into();
+        assert!(c.validate().is_err(), "hostname suffix is not LAN proof");
+        c.url = "https://user:pass@cloud.example/dav".into();
+        assert!(c.validate().is_err(), "URL userinfo is forbidden");
+        assert_eq!(c.sanitized_url(), "https://cloud.example/dav");
         c.url = "ftp://x.example".into();
         assert!(c.validate().is_err(), "scheme required");
         let mut d = ProviderConfig::blank(ProviderKind::GoogleDrive);

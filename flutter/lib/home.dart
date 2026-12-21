@@ -972,6 +972,8 @@ class PageEditorState extends State<PageEditor>
   }
   String _selShapeTool = 'rect'; // rect | square | ellipse | circle | magic
   SelMaskDto? _selMask;
+  SelMaskDto? _antsEdgesMask;
+  List<Offset> _antsEdges = const [];
   ClipDto? _clip;
   bool _hasNewSelSinceCopy = false;
   FloatingPaste? _floatingPaste;
@@ -982,7 +984,7 @@ class PageEditorState extends State<PageEditor>
   double _floatingStartAngle = 0;
   Offset? _selDragStart;
   Offset? _selDragNow;
-  int _antsPhase = 0;
+  final ValueNotifier<int> _antsPhase = ValueNotifier(0);
   Timer? _antsTimer;
   final GlobalKey _selectKey = GlobalKey();
   final GlobalKey _stampBtnKey = GlobalKey();
@@ -1382,6 +1384,14 @@ class PageEditorState extends State<PageEditor>
     if (m != null) _startAnts();
   }
 
+  List<Offset> _selectionEdges() {
+    if (!identical(_antsEdgesMask, _selMask)) {
+      _antsEdgesMask = _selMask;
+      _antsEdges = _selMask == null ? const [] : maskEdgeOffsets(_selMask!);
+    }
+    return _antsEdges;
+  }
+
   void _startAnts() {
     _antsTimer ??= Timer.periodic(const Duration(milliseconds: 180), (t) {
       if (!mounted || _selMask == null) {
@@ -1389,7 +1399,7 @@ class PageEditorState extends State<PageEditor>
         _antsTimer = null;
         return;
       }
-      setState(() => _antsPhase = (_antsPhase + 1) % 4);
+      _antsPhase.value = (_antsPhase.value + 1) % 4;
     });
   }
 
@@ -2904,6 +2914,7 @@ class PageEditorState extends State<PageEditor>
     _thumbRefreshTimer?.cancel();
     _antsTimer?.cancel();
     _antsTimer = null;
+    _antsPhase.dispose();
     _keyFocus.dispose();
     _hoverPos.dispose();
     _floatingPaste?.dispose();
@@ -5941,10 +5952,9 @@ class PageEditorState extends State<PageEditor>
                             painter: _AntsHostPainter(
                               vp,
                               AntsPainter(
-                                edges: _selMask == null
-                                    ? const []
-                                    : maskEdgeOffsets(_selMask!),
-                                phase: _antsPhase,
+                                edges: _selectionEdges(),
+                                phase: _antsPhase.value,
+                                phaseNotifier: _antsPhase,
                                 scale: vp.scale,
                               ),
                             ),
@@ -7626,7 +7636,13 @@ class _CellOverlayPainter extends CustomPainter {
 /// Draws an [AntsPainter] under the viewport transform so marching ants track
 /// the page like every other overlay (stroke widths stay screen-constant).
 class _AntsHostPainter extends CustomPainter {
-  _AntsHostPainter(this.vp, this.ants) : super(repaint: vp);
+  _AntsHostPainter(this.vp, this.ants)
+      : super(
+          repaint: Listenable.merge([
+            vp,
+            if (ants.phaseNotifier != null) ants.phaseNotifier!,
+          ]),
+        );
 
   final CanvasViewport vp;
   final AntsPainter ants;

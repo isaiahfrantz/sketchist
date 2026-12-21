@@ -74,5 +74,8 @@ class RasterPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(RasterPainter oldDelegate) => true; // tiles load async
+  bool shouldRepaint(RasterPainter oldDelegate) =>
+      oldDelegate.tiles != tiles ||
+      oldDelegate.tileSize != tileSize ||
+      oldDelegate.viewport != viewport;
 }

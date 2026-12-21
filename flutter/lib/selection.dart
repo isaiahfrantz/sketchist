@@ -135,6 +135,7 @@ class AntsPainter extends CustomPainter {
   AntsPainter({
     required this.edges,
     this.phase = 0,
+    this.phaseNotifier,
     this.scale = 1,
     this.halo = const Color(0xFFFFFFFF),
     this.color = const Color(0xFF3B82F6),
@@ -142,6 +143,7 @@ class AntsPainter extends CustomPainter {
 
   final List<Offset> edges;
   final int phase;
+  final ValueNotifier<int>? phaseNotifier;
 
   /// Current view zoom: ants stay ~1.5 screen px regardless of zoom.
   final double scale;
@@ -151,6 +153,7 @@ class AntsPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (edges.isEmpty) return;
+    final currentPhase = phaseNotifier?.value ?? phase;
     final s = scale <= 0 ? 1.0 : scale;
     final haloSize = 3.0 / s;
     final blueSize = 1.5 / s;
@@ -163,7 +166,7 @@ class AntsPainter extends CustomPainter {
       final e = edges[i];
       haloPts[i * 2] = e.dx;
       haloPts[i * 2 + 1] = e.dy;
-      if (((e.dx + e.dy + phase) % 2).round() == 0) {
+      if (((e.dx + e.dy + currentPhase) % 2).round() == 0) {
         bluePts[blue * 2] = e.dx;
         bluePts[blue * 2 + 1] = e.dy;
         blue++;
@@ -193,6 +196,7 @@ class AntsPainter extends CustomPainter {
   bool shouldRepaint(AntsPainter old) =>
       old.edges != edges ||
       old.phase != phase ||
+      old.phaseNotifier != phaseNotifier ||
       old.scale != scale ||
       old.halo != halo ||
       old.color != color;

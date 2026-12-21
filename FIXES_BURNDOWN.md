@@ -8,7 +8,7 @@ A item is complete only when its code/tests land, affected active documentation 
 
 ## P0 — correctness and data loss
 
-- [ ] **Cell deletion undo preserves the complete cell document — partial.** Native session snapshots now restore JSON, raster/history, ID, and order, and redo/ID allocation are covered by a Rust round-trip test. Permanent-delete trash cleanup, cross-session semantics, and a Flutter pixel-identity test remain.
+- [ ] **Cell deletion undo preserves the complete cell document — partial.** Native session snapshots restore JSON, raster/history, ID, and order; redo/ID allocation and orphan cleanup after restart are covered by Rust tests. A real-FFI Flutter pixel-identity test and broader cross-session journal semantics remain.
 - [ ] **Unified chronological undo/redo journal.** Replace independent object/view/raster stacks with one command journal covering raster strokes, object edits/deletions, page operations, and view operations. Define coalescing and persistence semantics first.
 - [ ] **Remote manifest path confinement — partial.** Shared validation and provider guards landed with a path unit test. Still add hostile-manifest push/pull/delete integration tests and live-provider verification.
 - [ ] **Bounded SFTP transfer and listing — partial.** Capped reads and depth/visited/entry guards landed. Add oversized-file and cyclic-listing tests; verify against a real SFTP server.
@@ -18,11 +18,11 @@ A item is complete only when its code/tests land, affected active documentation 
 - [ ] **Load-side resource budgets — partial.** History input/step/tile/decoded-byte limits landed. Bound whole-book pull buffering and review whether the history budgets reject legitimate documents.
 - [ ] **Validate persisted geometry before rendering/export — partial.** Overlay numeric clamps and renderer guards landed with parser tests. Validate all coordinates/counts at ingestion/export and add prompt-return hostile export tests.
 - [ ] **Move heavy FFI work off the UI isolate.** Migrate network sync, whole-book export, and large library/surface loads to async Rust endpoints or worker isolates while keeping stroke input synchronous.
-- [ ] **Reduce editor rebuild and paint scope.** Drive marching ants with a notifier, memoize selection edge data, implement painter repaint comparisons, and extract smaller stateful subtrees.
+- [ ] **Reduce editor rebuild and paint scope — partial.** Marching ants now use a repaint notifier, selection edges are memoized, and raster repaint comparisons are implemented. Remaining god-widget rebuilds and expensive painters still need subtree/memoization work.
 
 ## P2 — hardening and robustness
 
-- [ ] **Credential-file and URL hardening.** Create secret files with restrictive permissions atomically, reject/redact URL userinfo, verify LAN trust, and revalidate loaded configs before use.
+- [x] **Credential-file and URL hardening.** Secret temporary files are created with restrictive permissions, URL userinfo is rejected/redacted, cleartext hostname-suffix trust was removed, and invalid loaded configs cannot build remote clients.
 - [x] **Checked FFI buffer arithmetic.** Raw RGBA stamp loading now has dimension caps, checked size calculations, and extreme-dimension regression coverage.
 - [ ] **Remaining robustness audit.** Review lock poisoning, serialization failure handling, archive offsets, and other panic/data-loss edges identified in the review.
 
@@ -48,6 +48,13 @@ A item is complete only when its code/tests land, affected active documentation 
 - Redo deletion of cells absent from the target snapshot.
 - ID allocation guards for retained documents and pending snapshots.
 - Generated bridge bindings and a native identity/order/tile/history round-trip test.
+
+## Phase 3 landed code (pending independent acceptance)
+
+- Orphaned cell-document collection when no undo snapshot is pending.
+- Credential-file, URL-userinfo, cleartext-host, and loaded-config hardening.
+- Persisted cell/top-object numeric validation.
+- Selection repaint notifier, edge memoization, and raster repaint comparisons.
 
 ## Explicitly deferred until design work
 

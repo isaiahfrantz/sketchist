@@ -6,7 +6,7 @@
 //! plus the first-run storage configuration the welcome screen needs. The full
 //! document open/save flow lands with the authoring-shell milestone.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
@@ -288,7 +288,13 @@ fn is_dangerous_root(path: &std::path::Path) -> bool {
 /// Books on the shelf (LibraryStore index order).
 #[frb]
 pub fn library_list() -> Vec<BookMetaDto> {
-    library(|l| l.list_books()).iter().map(to_dto).collect()
+    library(|l| {
+        collect_orphaned_cell_documents(l);
+        l.list_books()
+    })
+    .iter()
+    .map(to_dto)
+    .collect()
 }
 
 /// Create an empty book; empty titles are refused.
@@ -441,10 +447,62 @@ pub fn library_delete_page(book_id: String, page_id: String) -> bool {
 }
 
 /// BUG-R3-06: remove every key under `docs/<doc_id>/` (page/cell rasters).
-fn purge_doc_tree(store: &mut LocalFsStore, doc_id: &str) {
+fn purge_doc_tree(store: &mut dyn PageStore, doc_id: &str) {
     let prefix = format!("docs/{doc_id}/");
     for key in store.list(&prefix) {
         store.remove(&key);
+    }
+}
+
+/// Remove orphaned cell documents when no session snapshot needs them.
+/// During an active undo session this is deliberately a no-op; after a process
+/// restart the registry is empty and stale deleted-cell trees are collected.
+fn collect_orphaned_cell_documents(l: &mut LibraryStore) {
+    if !deleted_cell_snapshots()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_empty()
+    {
+        return;
+    }
+    let books = l.list_books();
+    let mut active_pages = HashSet::new();
+    let mut active_cells = HashSet::new();
+    let mut cell_prefixes = Vec::new();
+    for meta in &books {
+        let Some(file) = l.load_book(&meta.id) else {
+            continue;
+        };
+        for page in file.pages.values() {
+            active_pages.insert(page_doc_id(&meta.id, &page.id));
+            cell_prefixes.push(format!("{}--{}--", meta.id, page.id));
+            for cell in &page.cells {
+                if let Some(cell_id) = cell.get("id").and_then(|v| v.as_str()) {
+                    active_cells.insert(cell_doc_id(&meta.id, &page.id, cell_id));
+                }
+            }
+        }
+    }
+    let mut orphans = HashSet::new();
+    for path in l.store_mut().list("docs/") {
+        let Some(doc_id) = path
+            .strip_prefix("docs/")
+            .and_then(|rest| rest.split('/').next())
+        else {
+            continue;
+        };
+        if active_pages.contains(doc_id) || active_cells.contains(doc_id) {
+            continue;
+        }
+        if cell_prefixes
+            .iter()
+            .any(|prefix| doc_id.starts_with(prefix))
+        {
+            orphans.insert(doc_id.to_string());
+        }
+    }
+    for doc_id in orphans {
+        purge_doc_tree(l.store_mut(), &doc_id);
     }
 }
 
@@ -964,6 +1022,34 @@ pub fn library_objects(book_id: String, page_id: String) -> Vec<String> {
     })
 }
 
+fn valid_top_object_numbers(value: &serde_json::Value) -> bool {
+    const MAX_NUMBER: f64 = 100_000.0;
+    for key in [
+        "x", "y", "w", "h", "tailX", "tailY", "tailWidth", "fontSize",
+        "gutterWidth", "borderWidth",
+    ] {
+        if let Some(number) = value.get(key).and_then(|v| v.as_f64()) {
+            if !number.is_finite() || number.abs() > MAX_NUMBER {
+                return false;
+            }
+        }
+    }
+    if let Some(width) = value.get("borderWidth").and_then(|v| v.as_f64()) {
+        if !(0.0..=24.0).contains(&width) {
+            return false;
+        }
+    }
+    if let Some(size) = value.get("fontSize").and_then(|v| v.as_f64()) {
+        if !(1.0..=512.0).contains(&size) {
+            return false;
+        }
+    }
+    value
+        .get("content")
+        .and_then(|v| v.as_str())
+        .is_none_or(|text| text.len() <= 1_000_000)
+}
+
 /// Add a top object (balloon or text) to a page; returns its id.
 /// `json` must carry an `"id"` and a `"kind"` ("balloon" | "text").
 #[frb]
@@ -974,6 +1060,9 @@ pub fn page_add_object(book_id: String, page_id: String, json: String) -> Option
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) else {
         return None;
     };
+    if !valid_top_object_numbers(&value) {
+        return None;
+    }
     let id = value.get("id")?.as_str()?.to_string();
     if value.get("kind").and_then(|k| k.as_str()) != Some("balloon")
         && value.get("kind").and_then(|k| k.as_str()) != Some("text")
@@ -999,6 +1088,9 @@ pub fn page_update_object(book_id: String, page_id: String, json: String) -> boo
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) else {
         return false;
     };
+    if !valid_top_object_numbers(&value) {
+        return false;
+    }
     let Some(id) = value.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()) else {
         return false;
     };
@@ -1328,6 +1420,48 @@ mod tests {
             page.id.clone(),
             c2.clone()
         ));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn orphan_cell_documents_are_collected_only_without_pending_snapshots() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("gpen-cell-cleanup-{nanos}"));
+        set_config_dir_for_test(root.join("cfg"));
+        library_configure_storage(root.to_string_lossy().into_owned());
+        let book = library_create_book("B".into()).unwrap();
+        let page = library_add_page(book.id.clone()).unwrap();
+        let cell = library_add_cell(book.id.clone(), page.id.clone()).unwrap();
+        let doc_id = cell_doc_id(&book.id, &page.id, &cell);
+        let tile_path = format!("docs/{doc_id}/tiles/0,0.png");
+        crate::library::with_local_store(|s| {
+            s.write(&tile_path, b"tile").unwrap();
+        });
+        assert!(library_delete_cell(
+            book.id.clone(),
+            page.id.clone(),
+            cell.clone()
+        ));
+        library_list();
+        assert!(
+            crate::library::with_local_store(|s| s.read(&tile_path).is_some()),
+            "pending undo must protect the document"
+        );
+        // Simulate a process restart: the Dart undo stack and Rust registry
+        // are both gone, so stale deleted-cell documents can be reclaimed.
+        deleted_cell_snapshots()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        library_list();
+        assert!(
+            crate::library::with_local_store(|s| s.read(&tile_path).is_none()),
+            "orphaned document should be collected after restart"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -38,21 +38,44 @@ fn read_providers_file(p: &std::path::Path) -> Option<serde_json::Value> {
 }
 
 fn write_providers_file(v: &serde_json::Value) -> Result<(), String> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
     let path = providers_config_path();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    // atomic temp + rename so a crash never leaves half-written credentials
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(v).map_err(|e| e.to_string())?)
+    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let tmp = path.with_extension(format!(
+        "json.{}.{}.tmp",
+        std::process::id(),
+        TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let write_result = (|| -> Result<(), String> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp).map_err(|e| e.to_string())?;
+        file.write_all(
+            &serde_json::to_vec_pretty(v).map_err(|e| e.to_string())?,
+        )
         .map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if let Err(error) = write_result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
     }
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    if let Err(error) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error.to_string());
+    }
+    Ok(())
 }
 
 fn migrate_legacy_providers_file() {
@@ -280,7 +303,7 @@ pub fn providers_list() -> Vec<ProviderInfoDto> {
             label,
             configured: cfg.validate().is_ok(),
             available: platform_available(cfg.kind),
-            url: cfg.url.clone(),
+            url: cfg.sanitized_url(),
             user: cfg.user.clone(),
             folder: cfg.folder.clone(),
             is_sync_target: sync_target.as_deref() == Some(id.as_str()),

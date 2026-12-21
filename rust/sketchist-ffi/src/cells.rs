@@ -348,8 +348,16 @@ pub(crate) fn parse_cell_shape(v: &serde_json::Value) -> Option<CellShape> {
         "freehand" => CellShapeKind::Freehand,
         _ => CellShapeKind::Rect,
     };
+    const MAX_POINTS: usize = 4096;
+    const MAX_COORD: f64 = 100_000.0;
     let pts: Vec<Pt> = if let Some(flat) = v.get("points").and_then(|p| p.as_array()) {
-        let nums: Vec<f64> = flat.iter().map(|n| n.as_f64().unwrap_or(0.0)).collect();
+        if flat.len() % 2 != 0 || flat.len() / 2 > MAX_POINTS {
+            return None;
+        }
+        let nums: Vec<f64> = flat.iter().map(|n| n.as_f64().unwrap_or(f64::NAN)).collect();
+        if nums.iter().any(|n| !n.is_finite() || n.abs() > MAX_COORD) {
+            return None;
+        }
         nums.as_chunks::<2>().0.iter().map(|p| Pt { x: p[0], y: p[1] }).collect()
     } else if let (Some(x), Some(y), Some(w), Some(h)) = (
         v.get("x").and_then(|n| n.as_f64()),
@@ -361,7 +369,15 @@ pub(crate) fn parse_cell_shape(v: &serde_json::Value) -> Option<CellShape> {
     } else {
         return None;
     };
-    if pts.len() < 2 {
+    if pts.len() < 2
+        || pts.len() > MAX_POINTS
+        || pts.iter().any(|p| {
+            !p.x.is_finite()
+                || !p.y.is_finite()
+                || p.x.abs() > MAX_COORD
+                || p.y.abs() > MAX_COORD
+        })
+    {
         return None;
     }
     Some(CellShape { kind, points: pts })

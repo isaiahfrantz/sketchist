@@ -3,7 +3,7 @@
 **Branch:** `fix/flutter-rust-review-burndown`
 **Base for diff:** `4aad2e4`
 **Date:** 2026-12-21
-**Purpose:** give another agent a precise review of the first hardening phase and a clear list of unfinished work.
+**Purpose:** give another agent a precise review of the landed hardening phases and a clear list of unfinished work.
 
 ## Landed in this phase
 
@@ -42,13 +42,13 @@ Changes:
 ## Verification already run
 
 ```text
-just test                         # 264 passed, 1 ignored
+just test                         # 265 passed, 1 ignored
 just lint                         # clean
 just container-test               # analyze clean; 174 tests passed
 cargo test --release -p sketchist-ffi
-                                  # 75 passed, 1 ignored
+                                  # 76 passed, 1 ignored
 cargo test --release -p sketchist-ffi stroke_frame_budget_8ms_benchmark -- --ignored --nocapture
-                                  # median 3.70 ms/frame; passed
+                                  # median 3.53 ms/frame; passed
 ```
 
 The working tree was clean before the documentation/handover files were added for this phase. No remote push was made.
@@ -79,6 +79,22 @@ Additional review questions:
 3. The Flutter fake intentionally returns `false` for native restore and exercises the JSON fallback; the native Rust round-trip is the document preservation test. Add a real-FFI widget pixel test when the harness supports it.
 4. Code generation was run; unrelated stale generated wrapper edits were reverted. Re-run codegen only if you intend to refresh all generated files and review the resulting diff carefully.
 
+## Phase 3 — lifecycle, credentials, validation, and UI
+
+Additional landed changes:
+
+- Orphaned cell documents are collected only when no deleted-cell snapshot is pending; a restart regression test covers collection.
+- Provider temporary files use unique `create_new` files with Unix mode `0600`; URL userinfo is rejected and sanitized for display; invalid loaded configs cannot build remote clients; cleartext hostname-suffix trust was removed.
+- Cell shapes reject odd/excess/non-finite/out-of-range points, and top objects reject unsafe numeric ranges/content sizes.
+- Marching ants use a `ValueNotifier`, selection edges are memoized, and `RasterPainter.shouldRepaint` compares inputs.
+
+Review these specifically:
+
+1. Confirm orphan collection cannot delete a document needed by a pending snapshot or an active page/cell.
+2. Check credential compatibility with existing local configurations, especially mDNS/LAN hostnames and URL userinfo.
+3. Confirm the new geometry limits are appropriate for freehand artwork and older documents.
+4. Verify the ants notifier animates correctly and raster invalidation still updates after tile/viewport changes.
+
 ## Independent review checklist
 
 Please inspect the actual diff with:
@@ -98,7 +114,7 @@ Prioritize these questions:
 
 ## Not fixed / do not claim complete
 
-- Cell deletion has session snapshot restore, but permanent-delete trash cleanup and cross-session semantics remain open.
+- Cell deletion has native snapshot restore and orphan cleanup; a real-FFI Flutter pixel test and broader cross-session journal semantics remain open.
 - Object, view, and raster undo stacks remain separate and non-chronological; most vector edits are not journaled.
 - Heavy network/export/library FFI calls remain synchronous on the UI isolate.
 - Whole-book pull buffering and comprehensive persisted-coordinate validation remain open.
