@@ -9,7 +9,7 @@ A item is complete only when its code/tests land, affected active documentation 
 ## P0 — correctness and data loss
 
 - [ ] **Cell deletion undo preserves the complete cell document — partial.** Native session snapshots restore JSON, raster/history, ID, and order; redo/ID allocation and orphan cleanup after restart are covered by Rust tests. A real-FFI Flutter pixel-identity test and broader cross-session journal semantics remain.
-- [ ] **Unified chronological undo/redo journal.** Replace independent object/view/raster stacks with one command journal covering raster strokes, object edits/deletions, page operations, and view operations. Define coalescing and persistence semantics first.
+- [ ] **Unified chronological undo/redo journal — partial.** Raster strokes, vector-deletion snapshots, and view rotations now share one page-aware dispatcher with attribution-safe cleanup and a delete → draw regression test. Non-deletion vector edits, page operations, coalescing, and persistence remain.
 - [ ] **Remote manifest path confinement — partial.** Shared validation and provider guards landed with a path unit test. Still add hostile-manifest push/pull/delete integration tests and live-provider verification.
 - [ ] **Bounded SFTP transfer and listing — partial.** Capped reads and depth/visited/entry guards landed. Add oversized-file and cyclic-listing tests; verify against a real SFTP server.
 
@@ -72,6 +72,13 @@ A item is complete only when its code/tests land, affected active documentation 
 - `Isolate.run` offload for clip premultiplication and large floating-paste resampling.
 - Primitive/typed-data snapshots only; no `ui.Image` crosses isolate boundaries.
 - Small-paste synchronous fast path and cross-isolate pixel-equivalence regression test.
+
+## Phase 7 landed code (pending independent acceptance)
+
+- Typed chronological journal commands and single undo/redo dispatcher.
+- Raster-end recording exactly once per real stroke session.
+- Page-aware vector/raster dispatch and attribution-safe tap cleanup.
+- Delete → draw → double-undo widget regression coverage.
 
 ## Explicitly deferred until design work
 

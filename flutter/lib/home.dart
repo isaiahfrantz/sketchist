@@ -26,6 +26,7 @@ import 'cell_editor.dart';
 import 'lettering.dart';
 import 'text_fields.dart';
 import 'top_objects.dart';
+import 'undo_journal.dart';
 import 'editor_widgets.dart';
 import 'library.dart';
 import 'orientation.dart';
@@ -944,13 +945,13 @@ class PageEditorState extends State<PageEditor>
   // object selected the tool is deliberately inert for now: balloons, text
   // fields and cells have no rotation field in the object formats (the Rust
   // balloon-polygon engine takes none either) — see HANDOVER Remaining.
-  // Rotations land on dedicated undo/redo stacks consulted before the
-  // object/raster history so Ctrl+Z walks them back.
+  // Rotations, vector snapshots, and raster strokes share one chronological
+  // journal so Ctrl+Z always reverses the most recent operation.
   bool _rotToolDragging = false;
   double _rotToolStartAngle = 0;
   double _rotToolStartRot = 0;
-  final List<double> _viewUndo = [];
-  final List<double> _viewRedo = [];
+  final List<JournalCommand> _undoJournal = [];
+  final List<JournalCommand> _redoJournal = [];
 
   /// §6.39 balloon two-stage: id of the balloon whose CHILD text was just
   /// activated by a double press; the next double press on THAT balloon
@@ -1005,13 +1006,8 @@ class PageEditorState extends State<PageEditor>
   // Undo/redo stack depths (slice F).
   int _histUndo = 0;
   int _histRedo = 0;
-  // Undo/redo for vector deletions (cells + top objects). One payload holds
-  // the page's object list AND cell list so a single snapshot restores the
-  // vector layer; objects diff-restore exactly, cells re-create via
-  // addShape + setCellStyle (new id, top of stack). Raster stroke history
-  // stays in the Rust surface and is consulted when these are empty.
-  final List<String> _objUndo = [];
-  final List<String> _objRedo = [];
+  // Vector deletion snapshots use the same chronological journal as raster
+  // strokes and view rotations. Raster pixels remain in Rust surface history.
 
   // Slice H: configurable keyboard shortcuts + the focus that receives keys.
   final FocusNode _keyFocus = FocusNode(debugLabel: 'editor');
@@ -1774,6 +1770,11 @@ class PageEditorState extends State<PageEditor>
 
   /// Snapshot of the page's vector layer (top objects + cells) as one JSON
   /// payload; null when the backends are unavailable.
+  void _recordEdit(JournalCommand command) {
+    _undoJournal.add(command);
+    _redoJournal.clear();
+  }
+
   Future<String?> _captureDeleteOp(String pageId) async {
     try {
       final objs = await widget.lettering.objects(widget.book.id, pageId);
@@ -1787,16 +1788,21 @@ class PageEditorState extends State<PageEditor>
   Future<void> _pushDeleteUndo(String pageId) async {
     final payload = await _captureDeleteOp(pageId);
     if (payload != null) {
-      _objUndo.add(payload);
-      _objRedo.clear();
+      _recordEdit(
+        JournalCommand(
+          JournalKind.vector,
+          pageId: pageId,
+          payload: payload,
+        ),
+      );
     }
   }
 
   /// Restores a captured vector-layer payload: objects diff-restore exactly
   /// (z-order included); cells missing from the page are re-created via
   /// addShape + setCellStyle (new id, appended on top).
-  Future<void> _applyDeleteOp(String payload) async {
-    final pid = _pageId;
+  Future<void> _applyDeleteOp(String payload, {String? pageId}) async {
+    final pid = pageId ?? _pageId;
     if (pid == null) return;
     List<dynamic> objs = const [];
     List<dynamic> cells = const [];
@@ -1925,25 +1931,56 @@ class PageEditorState extends State<PageEditor>
     });
   }
 
+  Future<void> _prepareJournalPage(JournalCommand command) async {
+    final pid = command.pageId;
+    if (pid != null && pid != _pageId) {
+      await _openPage(pid);
+    }
+  }
+
   Future<void> _undo() async {
-    if (_objUndo.isNotEmpty) {
-      final payload = _objUndo.removeLast();
-      final pid = _pageId;
-      if (pid != null) {
-        final cur = await _captureDeleteOp(pid);
-        if (cur != null) _objRedo.add(cur);
-        await _applyDeleteOp(payload);
-      }
-      if (mounted) setState(() {});
+    // Surfaces opened before the journal existed retain a legacy raster-only
+    // fallback. New operations always use the chronological command list.
+    if (_undoJournal.isEmpty) {
+      final s = _surface;
+      if (s == null) return;
+      final dirty = await widget.backend.undo(s);
+      if (dirty.isNotEmpty) await _applyInk(dirty, tileSize);
+      _scheduleThumbRefresh();
+      await _refreshHistory();
       return;
     }
-    if (_viewUndo.isNotEmpty) {
-      _viewRedo.add(vp.rotation);
-      setState(() => vp.rotation = _viewUndo.removeLast());
+    final command = _undoJournal.removeLast();
+    if (command.kind == JournalKind.view) {
+      _redoJournal.add(
+        JournalCommand(JournalKind.view, rotation: vp.rotation),
+      );
+      setState(() => vp.rotation = command.rotation ?? vp.rotation);
+      return;
+    }
+    await _prepareJournalPage(command);
+    final pid = _pageId;
+    if (pid == null) return;
+    if (command.kind == JournalKind.vector) {
+      final payload = command.payload;
+      if (payload == null) return;
+      final current = await _captureDeleteOp(pid);
+      if (current != null) {
+        _redoJournal.add(
+          JournalCommand(
+            JournalKind.vector,
+            pageId: pid,
+            payload: current,
+          ),
+        );
+      }
+      await _applyDeleteOp(payload, pageId: pid);
+      if (mounted) setState(() {});
       return;
     }
     final s = _surface;
     if (s == null) return;
+    _redoJournal.add(JournalCommand(JournalKind.raster, pageId: pid));
     final dirty = await widget.backend.undo(s);
     if (dirty.isNotEmpty) await _applyInk(dirty, tileSize);
     _scheduleThumbRefresh();
@@ -1997,24 +2034,46 @@ class PageEditorState extends State<PageEditor>
   }
 
   Future<void> _redo() async {
-    if (_objRedo.isNotEmpty) {
-      final payload = _objRedo.removeLast();
-      final pid = _pageId;
-      if (pid != null) {
-        final cur = await _captureDeleteOp(pid);
-        if (cur != null) _objUndo.add(cur);
-        await _applyDeleteOp(payload);
-      }
-      if (mounted) setState(() {});
+    if (_redoJournal.isEmpty) {
+      final s = _surface;
+      if (s == null) return;
+      final dirty = await widget.backend.redo(s);
+      if (dirty.isNotEmpty) await _applyInk(dirty, tileSize);
+      _scheduleThumbRefresh();
+      await _refreshHistory();
       return;
     }
-    if (_viewRedo.isNotEmpty) {
-      _viewUndo.add(vp.rotation);
-      setState(() => vp.rotation = _viewRedo.removeLast());
+    final command = _redoJournal.removeLast();
+    if (command.kind == JournalKind.view) {
+      _undoJournal.add(
+        JournalCommand(JournalKind.view, rotation: vp.rotation),
+      );
+      setState(() => vp.rotation = command.rotation ?? vp.rotation);
+      return;
+    }
+    await _prepareJournalPage(command);
+    final pid = _pageId;
+    if (pid == null) return;
+    if (command.kind == JournalKind.vector) {
+      final payload = command.payload;
+      if (payload == null) return;
+      final current = await _captureDeleteOp(pid);
+      if (current != null) {
+        _undoJournal.add(
+          JournalCommand(
+            JournalKind.vector,
+            pageId: pid,
+            payload: current,
+          ),
+        );
+      }
+      await _applyDeleteOp(payload, pageId: pid);
+      if (mounted) setState(() {});
       return;
     }
     final s = _surface;
     if (s == null) return;
+    _undoJournal.add(JournalCommand(JournalKind.raster, pageId: pid));
     final dirty = await widget.backend.redo(s);
     if (dirty.isNotEmpty) await _applyInk(dirty, tileSize);
     _scheduleThumbRefresh();
@@ -2666,6 +2725,9 @@ class PageEditorState extends State<PageEditor>
       surface: surface,
       images: tiles,
       preview: _livePreview,
+      onEnd: () => _recordEdit(
+        JournalCommand(JournalKind.raster, pageId: id),
+      ),
     );
     _surface = surface;
     _pageId = id;
@@ -4229,7 +4291,12 @@ class PageEditorState extends State<PageEditor>
       // else touched it (depth other than base or base+1).
       for (var i = 0; i < 6; i++) {
         final h = await widget.backend.history(s);
-        if (h.undo == base + 1) {
+        final journalAllows =
+            _undoJournal.isEmpty ||
+            (_undoJournal.last.kind == JournalKind.raster &&
+                _undoJournal.last.pageId == _pageId);
+        if (h.undo == base + 1 && journalAllows) {
+          if (_undoJournal.isNotEmpty) _undoJournal.removeLast();
           final dirty = await widget.backend.undo(s);
           if (dirty.isNotEmpty) await _applyInk(dirty, tileSize);
           _scheduleThumbRefresh();
@@ -5501,8 +5568,12 @@ class PageEditorState extends State<PageEditor>
                             if ((vp.rotation - _rotToolStartRot).abs() >
                                 0.002) {
                               // Rotations show up in the undo/redo list.
-                              _viewUndo.add(_rotToolStartRot);
-                              _viewRedo.clear();
+                              _recordEdit(
+                                JournalCommand(
+                                  JournalKind.view,
+                                  rotation: _rotToolStartRot,
+                                ),
+                              );
                             }
                             return;
                           }
@@ -6192,18 +6263,14 @@ class PageEditorState extends State<PageEditor>
             ),
             IconButton(
               tooltip: 'Undo',
-              onPressed: (_histUndo > 0 ||
-                      _objUndo.isNotEmpty ||
-                      _viewUndo.isNotEmpty)
+              onPressed: (_histUndo > 0 || _undoJournal.isNotEmpty)
                   ? _undo
                   : null,
               icon: const Icon(Icons.undo),
             ),
             IconButton(
               tooltip: 'Redo',
-              onPressed: (_histRedo > 0 ||
-                      _objRedo.isNotEmpty ||
-                      _viewRedo.isNotEmpty)
+              onPressed: (_histRedo > 0 || _redoJournal.isNotEmpty)
                   ? _redo
                   : null,
               icon: const Icon(Icons.redo),

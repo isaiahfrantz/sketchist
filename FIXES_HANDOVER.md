@@ -128,6 +128,18 @@ Review specifically:
 2. Check isolate error handling and disposal when an edit is committed while another paste is active.
 3. Continue with remaining widget rebuild scope rather than changing the verified FFI threading model.
 
+## Phase 7 — chronological undo journal milestone
+
+Added `flutter/lib/undo_journal.dart`, a raster `onEnd` callback, and a single journal dispatcher in `home.dart`. Raster strokes, vector-deletion snapshots, and view rotations now share chronological order. The attribution-gated tap cleanup removes only a matching raster journal entry.
+
+`home_test.dart` now covers delete → draw → Undo (stroke removed first) → second Undo (deletion restored).
+
+Review specifically:
+
+1. Verify every stroke close/cancel/page-close path records exactly once.
+2. Check page-switching during undo/redo and legacy raster-history fallback.
+3. Non-deletion vector edits, page operations, coalescing, and persistence are not complete; do not mark the full journal item done.
+
 ## Independent review checklist
 
 Please inspect the actual diff with:
@@ -148,7 +160,7 @@ Prioritize these questions:
 ## Not fixed / do not claim complete
 
 - Cell deletion has native snapshot restore and orphan cleanup; a real-FFI Flutter pixel test and broader cross-session journal semantics remain open.
-- Object, view, and raster undo stacks remain separate and non-chronological; most vector edits are not journaled.
+- Raster, deletion snapshots, and rotation now share a chronological journal; other vector/page edits and persistence remain outside it.
 - Normal FFI endpoints use the bridge Rust thread pool; large paste/resampling loops are offloaded, with remaining UI-isolate work concentrated in widget rebuilds and expensive painters.
 - Comprehensive persisted-coordinate validation remains open; whole-book RAM buffering has been replaced by disk staging.
 - Editor rebuild/paint scope, credential handling, and remaining robustness audit remain open.

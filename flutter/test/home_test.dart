@@ -4861,6 +4861,7 @@ void main() {
   testWidgets('ctrl+delete removes selected balloon; undo/redo restores',
       (tester) async {
     final lettering = FakeLetteringBackend();
+    final backend = _TrackedFakeRasterBackend();
     final lib = FakeLibraryBackend(isConfigured: true);
     const book = BookMetaDto(
       id: 'b1',
@@ -4872,7 +4873,7 @@ void main() {
       MaterialApp(
         home: EditorShell(
           book: book,
-          backend: FakeRasterBackend(),
+          backend: backend,
           library: lib,
           lettering: lettering,
           selectionBackend: FakeSelectionBackend(),
@@ -4913,11 +4914,32 @@ void main() {
     await tester.pumpAndSettle();
     expect(objCount(), 0, reason: 'ctrl+delete removes the selection');
 
-    // Ctrl+Z restores it exactly; Ctrl+Shift+Z re-deletes.
+    // Draw after the deletion. The newest operation is raster, so the first
+    // undo must remove that stroke rather than restore the older deletion.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyB);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyB);
+    await tester.pumpAndSettle();
+    final drawCanvas = tester.getRect(find.byType(RasterPane));
+    final stroke = await tester.startGesture(
+      drawCanvas.center + const Offset(80, 60),
+      kind: PointerDeviceKind.mouse,
+    );
+    await stroke.moveTo(drawCanvas.center + const Offset(130, 100));
+    await stroke.up();
+    await tester.pumpAndSettle();
+    expect(backend.begunTools, contains('core.pen'));
+
+    await chord([LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyZ]);
+    await tester.pumpAndSettle();
+    expect(backend.undoCalls, hasLength(1));
+    expect(objCount(), 0,
+        reason: 'the raster stroke is undone before the older deletion');
+
+    // A second undo reaches the vector deletion and restores balloon + child.
     await chord([LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyZ]);
     await tester.pumpAndSettle();
     expect(objCount(), 2,
-        reason: 'undo restores the deleted balloon + its child lettering');
+        reason: 'the second undo restores the deleted balloon + its child lettering');
     await chord([
       LogicalKeyboardKey.controlLeft,
       LogicalKeyboardKey.shiftLeft,

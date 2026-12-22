@@ -289,6 +289,7 @@ class StrokeController {
     required this.backend,
     required this.surface,
     this.onDirty,
+    this.onEnd,
     this.images,
     this.preview,
   });
@@ -298,6 +299,7 @@ class StrokeController {
   /// The persistent surface strokes draw onto (BUG-FFI-02).
   final int surface;
   final void Function(int tileKey)? onDirty;
+  final void Function()? onEnd;
   final TileImages? images;
 
   /// Optional GPU live-preview sink (Tier B). While it reports active,
@@ -396,6 +398,7 @@ class StrokeController {
         }
       }
       await backend.endStroke(s);
+      onEnd?.call();
       // Clear the sink only when a REAL session finalized: begin() reuses
       // end() to flush a stale session, and must not wipe the preview
       // settings armed moments earlier for the incoming stroke.

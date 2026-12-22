@@ -22,6 +22,7 @@ The first review-hardening phase is implemented on this branch:
 - Regular and pull-as synchronization now stage downloads on disk and commit them one file at a time, avoiding whole-book RAM accumulation while preserving verify-before-write behavior.
 - Verified against the pinned bridge documentation that normal Rust FFI endpoints already use the Rust thread pool with asynchronous Dart bindings; no blanket async migration is needed. Balloon painting now uses model comparisons and viewport-driven invalidation instead of always repainting.
 - Floating-paste premultiplication and large resampling jobs now run in worker isolates with sendable data only; small pastes keep the low-overhead synchronous path.
+- A chronological journal now covers raster strokes, vector-deletion snapshots, and view rotations. A delete → draw → double-undo regression verifies that the newest operation is reversed first.
 
 See `FIXES_BURNDOWN.md` for incomplete acceptance work and `FIXES_HANDOVER.md` for independent-review instructions. The unified undo journal, complete cell-deletion restoration, asynchronous heavy FFI migration, and editor rebuild-scope work are **not** complete.
 
@@ -59,7 +60,7 @@ These are local verification results, not real-device stylus or live-provider ce
 
 ## Remaining high-priority work
 
-1. Add a real-FFI Flutter pixel-identity test for cell deletion undo and finish the broader chronological journal; native snapshot restore and orphan cleanup are implemented.
+1. Extend the chronological journal to non-deletion vector/page edits and persistence, and add a real-FFI Flutter pixel-identity test for cell deletion undo. Raster/deletion/rotation ordering and orphan cleanup are implemented.
 2. Replace independent object/view/raster undo stacks with a unified chronological journal.
 3. Finish hostile-manifest integration tests and live-provider verification for the new path and transfer guards.
 4. Review whether the history load budgets reject legitimate documents; disk-backed pull staging is implemented.
