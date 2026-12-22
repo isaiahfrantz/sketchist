@@ -1721,8 +1721,11 @@ impl SftpStore {
         let (_host, _port, base) = normalize_sftp_url(&self.url)
             .ok_or_else(|| "SFTP endpoint has no host URL".to_string())?;
         let p = path.trim_matches('/');
-        if base == "/" || p.is_empty() {
+        if p.is_empty() {
             return Ok(base);
+        }
+        if base == "/" {
+            return Ok(format!("/{p}"));
         }
         Ok(format!("{}/{p}", base.trim_end_matches('/')))
     }
@@ -1825,6 +1828,11 @@ impl RemoteStore for SftpStore {
 
     fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
         use tokio::io::AsyncWriteExt;
+        if let Some((parent, _)) = path.rsplit_once('/') {
+            if !parent.is_empty() {
+                self.ensure_dir(parent)?;
+            }
+        }
         let full = self.full_path(path)?;
         let data = bytes.to_vec();
         self.run(move |sftp| {
@@ -2537,6 +2545,17 @@ mod tests {
         }
         assert_eq!(s.list(""), vec!["books/a b/book.json"]);
         assert_eq!(s.read("books/a b/book.json").as_deref(), Some(&b"{}"[..]));
+    }
+
+    #[test]
+    fn sftp_root_endpoint_preserves_relative_paths() {
+        let cfg = ProviderConfig {
+            url: "sftp://example.test/".into(),
+            ..ProviderConfig::blank(ProviderKind::Sftp)
+        };
+        let store = SftpStore::new(&cfg);
+        assert_eq!(store.full_path("books/a/book.json").unwrap(), "/books/a/book.json");
+        assert_eq!(store.full_path("").unwrap(), "/");
     }
 
     #[test]

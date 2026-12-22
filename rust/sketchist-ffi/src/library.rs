@@ -331,7 +331,17 @@ pub fn library_rename_book(id: String, title: String) -> Option<BookMetaDto> {
 /// Remove a book from the shelf (and its raster docs).
 #[frb]
 pub fn library_delete_book(id: String) -> bool {
-    library(|l| l.delete_book(&id));
+    if !sketchist_storage::valid_id(&id) {
+        return false;
+    }
+    library(|l| {
+        l.delete_book(&id);
+        let prefix = format!("{id}/");
+        deleted_cell_snapshots()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|key, _| !key.starts_with(&prefix));
+    });
     true
 }
 
@@ -436,6 +446,11 @@ pub fn library_delete_page(book_id: String, page_id: String) -> bool {
         l.save_book(&mut file).is_ok()
     });
     if ok {
+        let prefix = format!("{book_id}/{page_id}/");
+        deleted_cell_snapshots()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|key, _| !key.starts_with(&prefix));
         with_local_store(|s| {
             purge_doc_tree(s, &page_doc_id(&book_id, &page_id));
             for c in &cell_ids {
@@ -703,6 +718,37 @@ pub(crate) fn next_cell_index(cells: &[serde_json::Value]) -> usize {
         }
     }
     n
+}
+
+/// Allocate an ID without reusing retained documents or pending undo snapshots.
+pub(crate) fn allocate_cell_id(
+    l: &mut LibraryStore,
+    book_id: &str,
+    page_id: &str,
+    cells: &[serde_json::Value],
+) -> String {
+    let mut next = next_cell_index(cells);
+    let prefix = format!("docs/{book_id}--{page_id}--cell-");
+    for path in l.store_mut().list("docs/") {
+        if let Some(rest) = path.strip_prefix(&prefix) {
+            if let Ok(value) = rest.split('/').next().unwrap_or("").parse::<usize>() {
+                next = next.max(value);
+            }
+        }
+    }
+    let snapshot_prefix = format!("{book_id}/{page_id}/cell-");
+    for key in deleted_cell_snapshots()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .keys()
+    {
+        if let Some(rest) = key.strip_prefix(&snapshot_prefix) {
+            if let Ok(value) = rest.parse::<usize>() {
+                next = next.max(value);
+            }
+        }
+    }
+    format!("cell-{}", next + 1)
 }
 
 /// Place a default rectangular cell on a page; returns its id.
@@ -1064,6 +1110,9 @@ pub fn page_add_object(book_id: String, page_id: String, json: String) -> Option
         return None;
     }
     let id = value.get("id")?.as_str()?.to_string();
+    if !sketchist_storage::valid_id(&id) {
+        return None;
+    }
     if value.get("kind").and_then(|k| k.as_str()) != Some("balloon")
         && value.get("kind").and_then(|k| k.as_str()) != Some("text")
     {

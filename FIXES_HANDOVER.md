@@ -42,13 +42,13 @@ Changes:
 ## Verification already run
 
 ```text
-just test                         # 266 passed, 1 ignored
+just test                         # 267 passed, 1 ignored
 just lint                         # clean
 just container-test               # analyze clean; 176 tests passed
 cargo test --release -p sketchist-ffi
                                   # 76 passed, 1 ignored
 cargo test --release -p sketchist-ffi stroke_frame_budget_8ms_benchmark -- --ignored --nocapture
-                                  # median 3.54 ms/frame; passed
+                                  # median 3.84 ms/frame; passed
 ```
 
 The working tree was clean before the documentation/handover files were added for this phase. No remote push was made.
@@ -139,6 +139,12 @@ Review specifically:
 1. Verify every stroke close/cancel/page-close path records exactly once.
 2. Check page-switching during undo/redo and legacy raster-history fallback.
 3. Non-deletion vector edits, page operations, coalescing, and persistence are not complete; do not mark the full journal item done.
+
+## Phase 8 — independent-review triage
+
+Verified fixes include cell restoration ID handling, shared cell ID allocation, snapshot eviction, journal re-entrancy/feed draining/deleted-page cleanup/viewport notification, SFTP root path joining and parent creation, serialization-failure handling, restore-tile length checks, and object ID validation.
+
+The reviewer’s remaining findings are intentionally still open in `FIXES_BURNDOWN.md`; this phase is not a claim of full-project completion. Re-run the gates after any further changes and update the burndown with verified status only.
 
 ## Independent review checklist
 

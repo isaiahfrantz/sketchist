@@ -400,7 +400,7 @@ pub fn cells_apply_template(
         let page = file.pages.get_mut(&page_id)?;
         let mut ids = Vec::new();
         for c in (tmpl.make)(CELL_PAGE_W, CELL_PAGE_H) {
-            let id = format!("cell-{}", crate::library::next_cell_index(&page.cells) + 1);
+            let id = crate::library::allocate_cell_id(l, &book_id, &page_id, &page.cells);
             ids.push(id.clone());
             let sj = shape_to_json(&c.shape);
             page.cells.push(serde_json::json!({
@@ -623,7 +623,7 @@ pub fn cells_add_shape(
     crate::library::library(|l| {
         let mut file = l.load_book(&book_id)?;
         let page = file.pages.get_mut(&page_id)?;
-        let id = format!("cell-{}", crate::library::next_cell_index(&page.cells) + 1);
+        let id = crate::library::allocate_cell_id(l, &book_id, &page_id, &page.cells);
         let sj = shape_to_json(&shape);
         page.cells.push(serde_json::json!({
             "id": id,
@@ -675,7 +675,7 @@ pub fn cells_add_grid(
         let page = file.pages.get_mut(&page_id)?;
         let mut ids = Vec::new();
         for shape in &shapes {
-            let id = format!("cell-{}", crate::library::next_cell_index(&page.cells) + 1);
+            let id = crate::library::allocate_cell_id(l, &book_id, &page_id, &page.cells);
             ids.push(id.clone());
             let sj = shape_to_json(shape);
             page.cells.push(serde_json::json!({

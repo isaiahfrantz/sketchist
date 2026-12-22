@@ -23,6 +23,7 @@ The first review-hardening phase is implemented on this branch:
 - Verified against the pinned bridge documentation that normal Rust FFI endpoints already use the Rust thread pool with asynchronous Dart bindings; no blanket async migration is needed. Balloon painting now uses model comparisons and viewport-driven invalidation instead of always repainting.
 - Floating-paste premultiplication and large resampling jobs now run in worker isolates with sendable data only; small pastes keep the low-overhead synchronous path.
 - A chronological journal now covers raster strokes, vector-deletion snapshots, and view rotations. A delete → draw → double-undo regression verifies that the newest operation is reversed first.
+- Independent-review triage fixed cell restoration/ID allocation/snapshot eviction, journal re-entrancy and viewport notification, SFTP root paths and parent creation, serialization-failure data loss, tile-length validation, and object ID validation.
 
 See `FIXES_BURNDOWN.md` for incomplete acceptance work and `FIXES_HANDOVER.md` for independent-review instructions. The unified undo journal, complete cell-deletion restoration, asynchronous heavy FFI migration, and editor rebuild-scope work are **not** complete.
 
@@ -32,7 +33,7 @@ All commands were run on this branch after the hardening patch:
 
 ```text
 just test
-  Rust workspace: 266 passed, 1 ignored
+  Rust workspace: 267 passed, 1 ignored
 
 just lint
   Clippy: clean with warnings denied
@@ -45,7 +46,7 @@ cargo test --release -p sketchist-ffi
   Release FFI: 76 passed, 1 ignored
 
 cargo test --release -p sketchist-ffi stroke_frame_budget_8ms_benchmark -- --ignored --nocapture
-  Median: 3.54 ms/frame; assertion <8 ms passed
+  Median: 3.84 ms/frame; assertion <8 ms passed
 ```
 
 These are local verification results, not real-device stylus or live-provider certification. No push has been performed.

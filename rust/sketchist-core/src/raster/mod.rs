@@ -729,6 +729,10 @@ impl TileGrid {
                 // copying a 0-byte slice into an allocated tile (panic).
                 self.flat[i] = None;
             } else {
+                let expected = (self.tile_size as usize) * (self.tile_size as usize) * 4;
+                if data.len() != expected {
+                    continue;
+                }
                 let t = self.get_tile_mut(tx, ty);
                 t.copy_from_slice(data);
             }

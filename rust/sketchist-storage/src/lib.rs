@@ -367,7 +367,7 @@ impl<'a> LibraryStore<'a> {
 
     pub fn save_book(&mut self, file: &mut BookFile) -> Result<(), String> {
         file.meta.updated_at = now_ms().to_string();
-        let bytes = serde_json::to_vec(&file).unwrap_or_default();
+        let bytes = serde_json::to_vec(file).map_err(|e| e.to_string())?;
         // BUG-STORAGE-01.4: a failed write must not touch the index
         self.store.write(&book_path(&file.meta.id), &bytes)?;
         let mut books = self.list_books();

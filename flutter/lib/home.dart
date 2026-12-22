@@ -952,6 +952,7 @@ class PageEditorState extends State<PageEditor>
   double _rotToolStartRot = 0;
   final List<JournalCommand> _undoJournal = [];
   final List<JournalCommand> _redoJournal = [];
+  bool _undoRunning = false;
 
   /// §6.39 balloon two-stage: id of the balloon whose CHILD text was just
   /// activated by a double press; the next double press on THAT balloon
@@ -1857,14 +1858,14 @@ class PageEditorState extends State<PageEditor>
         } catch (_) {
           continue;
         }
-        if (haveCellIds.contains(idOf(m))) continue;
+        if (haveCellIds.contains(idOf(s))) continue;
         final shape = m['shape'] as Map<String, dynamic>? ?? const {};
         final kind = shape['kind'] as String? ?? 'rect';
         final pts = <double>[
           for (final p in (shape['points'] as List? ?? const []))
             (p as num).toDouble(),
         ];
-        final cellId = idOf(m);
+        final cellId = idOf(s);
         final restored = await widget.library.restoreDeletedCell(
             widget.book.id, pid, cellId);
         if (!restored) {
@@ -1931,6 +1932,18 @@ class PageEditorState extends State<PageEditor>
     });
   }
 
+  Future<void> _undo() async {
+    if (_undoRunning) return;
+    _undoRunning = true;
+    try {
+      await _feedQ;
+      if (!mounted) return;
+      await _undoJournalStep();
+    } finally {
+      _undoRunning = false;
+    }
+  }
+
   Future<void> _prepareJournalPage(JournalCommand command) async {
     final pid = command.pageId;
     if (pid != null && pid != _pageId) {
@@ -1938,7 +1951,7 @@ class PageEditorState extends State<PageEditor>
     }
   }
 
-  Future<void> _undo() async {
+  Future<void> _undoJournalStep() async {
     // Surfaces opened before the journal existed retain a legacy raster-only
     // fallback. New operations always use the chronological command list.
     if (_undoJournal.isEmpty) {
@@ -1956,6 +1969,7 @@ class PageEditorState extends State<PageEditor>
         JournalCommand(JournalKind.view, rotation: vp.rotation),
       );
       setState(() => vp.rotation = command.rotation ?? vp.rotation);
+      vp.notify();
       return;
     }
     await _prepareJournalPage(command);
@@ -2034,6 +2048,18 @@ class PageEditorState extends State<PageEditor>
   }
 
   Future<void> _redo() async {
+    if (_undoRunning) return;
+    _undoRunning = true;
+    try {
+      await _feedQ;
+      if (!mounted) return;
+      await _redoJournalStep();
+    } finally {
+      _undoRunning = false;
+    }
+  }
+
+  Future<void> _redoJournalStep() async {
     if (_redoJournal.isEmpty) {
       final s = _surface;
       if (s == null) return;
@@ -2049,6 +2075,7 @@ class PageEditorState extends State<PageEditor>
         JournalCommand(JournalKind.view, rotation: vp.rotation),
       );
       setState(() => vp.rotation = command.rotation ?? vp.rotation);
+      vp.notify();
       return;
     }
     await _prepareJournalPage(command);
@@ -3019,6 +3046,8 @@ class PageEditorState extends State<PageEditor>
   /// When the CURRENT page goes away its live surface is flushed and released
   /// first, so a later reopen/exit can't race an unawaited save.
   Future<void> _removePage(String id) async {
+    _undoJournal.removeWhere((command) => command.pageId == id);
+    _redoJournal.removeWhere((command) => command.pageId == id);
     final wasCurrent = id == _pageId;
     if (wasCurrent) {
       await _feedQ;
