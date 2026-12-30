@@ -424,16 +424,38 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
       },
     );
     if (result == null || result.$1.trim().isEmpty) return;
-    final book = await widget.library.createBook(result.$1);
-    if (book == null) return;
+    final BookMetaDto? book;
+    try {
+      book = await widget.library.createBook(result.$1);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not create book: $e')),
+        );
+      }
+      return;
+    }
+    if (book == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Could not create book — check that the storage folder is writable.',
+            ),
+          ),
+        );
+      }
+      return;
+    }
+    final BookMetaDto created = book;
     if (result.$2) {
       // pre-selected "open after creation": give the book its first page
-      final page = await widget.library.addPage(book.id);
+      final page = await widget.library.addPage(created.id);
       if (!mounted) return;
       await Navigator.of(context).push(
         MaterialPageRoute(
           builder: (_) => EditorShell(
-            book: book,
+            book: created,
             initialPage: page?.id,
             library: widget.library,
             backend: widget.backend,

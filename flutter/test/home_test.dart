@@ -4188,6 +4188,30 @@ void main() {
     expect(find.text('Welcome to Sketchist'), findsOneWidget);
   });
 
+  testWidgets('BookshelfScreen shows a SnackBar when createBook fails',
+      (tester) async {
+    final lib = _FailingCreateBookLibraryBackend();
+    await tester.pumpWidget(
+      SketchistApp(
+        home: BookshelfScreen(
+          library: lib,
+          providers: FakeProvidersBackend(),
+          backend: FakeRasterBackend(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('New book'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Issue 1');
+    await tester.tap(find.text('Create'));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Could not create book'),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('dismissing the balloon type list still arms the speech bubble',
       (tester) async {
     final lettering = FakeLetteringBackend();
@@ -5568,4 +5592,11 @@ class _FailingOnceLibraryBackend extends FakeLibraryBackend {
     }
     return super.configured();
   }
+}
+
+class _FailingCreateBookLibraryBackend extends FakeLibraryBackend {
+  _FailingCreateBookLibraryBackend() : super(isConfigured: true);
+
+  @override
+  Future<BookMetaDto?> createBook(String title) async => null;
 }
