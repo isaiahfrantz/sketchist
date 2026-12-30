@@ -1087,6 +1087,22 @@ class PageEditorState extends State<PageEditor>
   Color _color = const Color(0xFF101014);
   double _size = 8;
   PointerDeviceKind? _kind;
+  /// When true, finger touch only pans/zooms and never draws (strict palm
+  /// rejection for Apple Pencil / stylus users). Default false: 1 finger or
+  /// stylus draws/interacts, 2 fingers pan & pinch-zoom.
+  bool _stylusOnly = false;
+  /// Active pointers currently resting on the canvas, keyed by pointer id.
+  final Map<int, PointerDeviceKind> _activePointers = <int, PointerDeviceKind>{};
+  /// Pointer id and device kind of the currently open stroke (`_drawing`).
+  int? _drawPointerId;
+  PointerDeviceKind? _drawPointerKind;
+  /// Stroke-history depth captured on `_feedQ` right before a 1-finger touch
+  /// stroke starts, so if a 2nd finger joins for 2-finger pan/zoom (or a
+  /// stylus takes over), any stray 1st-finger dot is undone attribution-gated.
+  int? _touchStrokeHistoryBase;
+  /// True once 2+ touch pointers are down together; stays true until all
+  /// pointers lift so releasing one finger slightly early never starts a mark.
+  bool _multiTouchPanning = false;
   bool _userTransformed = false;
   bool _fitted = false;
   double _lastVw = -1;
@@ -1121,6 +1137,29 @@ class PageEditorState extends State<PageEditor>
   static const double pageH = 2200;
   static const int tileSize = 256;
 
+  Future<void> _loadInputSettings() async {
+    try {
+      final raw = await appSettingsRead(key: 'stylusOnly');
+      if (raw != null && mounted) {
+        setState(() => _stylusOnly = raw == 'true');
+      }
+    } catch (_) {
+      // native lib absent (widget tests): keep default (false)
+    }
+  }
+
+  Future<void> _setStylusOnly(bool value) async {
+    if (mounted) setState(() => _stylusOnly = value);
+    try {
+      await appSettingsWrite(
+        key: 'stylusOnly',
+        value: value ? 'true' : 'false',
+      );
+    } catch (_) {
+      // native lib absent (widget tests): in-memory only
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -1128,6 +1167,7 @@ class PageEditorState extends State<PageEditor>
     _loadTools();
     _loadShortcuts();
     _loadDoubleTap();
+    _loadInputSettings();
     _loadStamps();
     _prewarmTextEditingOnce();
   }
@@ -2641,6 +2681,8 @@ class PageEditorState extends State<PageEditor>
       context: context,
       builder: (context) => _HelpDialog(
         shortcuts: _shortcuts,
+        stylusOnly: _stylusOnly,
+        onStylusOnlyChanged: _setStylusOnly,
         onRebind: () async {
           final updated = await showDialog<Map<String, ShortcutBinding>>(
             context: context,
@@ -2910,8 +2952,13 @@ class PageEditorState extends State<PageEditor>
     final c = _ctrl;
     if (c != null && _drawing) {
       _drawing = false;
+      _drawPointerId = null;
+      _drawPointerKind = null;
+      _touchStrokeHistoryBase = null;
       _feedQ = _feedQ.then((_) => c.end());
     }
+    _activePointers.clear();
+    _multiTouchPanning = false;
     await _feedQ;
     await _saveAndCloseCurrent();
   }
@@ -2967,8 +3014,14 @@ class PageEditorState extends State<PageEditor>
     _surface = null;
     _pageId = null;
     if (c != null && _drawing) {
+      _drawing = false;
+      _drawPointerId = null;
+      _drawPointerKind = null;
+      _touchStrokeHistoryBase = null;
       _feedQ = _feedQ.then((_) => c.end());
     }
+    _activePointers.clear();
+    _multiTouchPanning = false;
     if (s != null && pid != null) {
       // BUG-R3-04/BUG-16: flush behind the feed queue, then release the Rust
       // surface so a fast reopen cannot race an unawaited save.
@@ -3001,9 +3054,14 @@ class PageEditorState extends State<PageEditor>
       final c = _ctrl;
       if (c != null && _drawing) {
         _drawing = false;
+        _drawPointerId = null;
+        _drawPointerKind = null;
+        _touchStrokeHistoryBase = null;
         _feedQ = _feedQ.then((_) => c.end());
         await _feedQ;
       }
+      _activePointers.clear();
+      _multiTouchPanning = false;
       final s = _surface;
       _surface = null;
       _pageId = null;
@@ -4811,8 +4869,11 @@ class PageEditorState extends State<PageEditor>
     final now = _clock.elapsedMicroseconds / 1000.0;
     final page = vp.screenToPage(e.localPosition);
     // BUG-R3-04: real platform samples (pressure/tilt/kind/buttons) with the
-    // 0.5 sentinel for mouse / pressure-less devices, mirroring StylusLabPage.
-    final mouseLike = e.kind == PointerDeviceKind.mouse || e.pressure == 0.0;
+    // 0.5 sentinel for mouse/finger / pressure-less devices, mirroring
+    // StylusLabPage.
+    final mouseLike = e.kind == PointerDeviceKind.mouse ||
+        e.kind == PointerDeviceKind.touch ||
+        e.pressure == 0.0;
     final sample = SampleDto(
       x: page.dx,
       y: page.dy,
@@ -4853,10 +4914,75 @@ class PageEditorState extends State<PageEditor>
     _rotPrevLocal[id] = e.localPosition;
   }
 
+  bool _isStylusKind(PointerDeviceKind k) =>
+      k == PointerDeviceKind.stylus || k == PointerDeviceKind.invertedStylus;
+
+  bool get _hasActiveStylus => _activePointers.values.any(_isStylusKind);
+
+  int get _activeTouchCount =>
+      _activePointers.values.where((k) => k == PointerDeviceKind.touch).length;
+
   bool _isDrawKind(PointerDeviceKind k) =>
       k == PointerDeviceKind.stylus ||
       k == PointerDeviceKind.mouse ||
-      k == PointerDeviceKind.invertedStylus;
+      k == PointerDeviceKind.invertedStylus ||
+      (!_stylusOnly && k == PointerDeviceKind.touch);
+
+  /// Cancels any in-progress single-finger touch stroke or drag when a second
+  /// finger joins (2-finger pan/zoom) or when a stylus takes over. When
+  /// [undoStrayMark] is true and a touch stroke just started, undoes that
+  /// accidental 1st-finger dot attribution-gated on `_feedQ`.
+  void _abortTouchInteraction({required bool undoStrayMark}) {
+    _dblPress.invalidate();
+    if (_drawing && _drawPointerKind == PointerDeviceKind.touch) {
+      _drawing = false;
+      _drawPointerId = null;
+      _drawPointerKind = null;
+      final c = _ctrl;
+      final s = _surface;
+      if (c != null) {
+        _feedQ = _feedQ.then((_) async {
+          await c.end();
+          final base = _touchStrokeHistoryBase;
+          _touchStrokeHistoryBase = null;
+          if (undoStrayMark && s != null && base != null && _surface == s) {
+            try {
+              final h = await widget.backend.history(s);
+              if (h.undo == base + 1) {
+                final dirty = await widget.backend.undo(s);
+                if (dirty.isNotEmpty) await _applyInk(dirty, tileSize);
+                _scheduleThumbRefresh();
+              }
+            } catch (_) {}
+          }
+          await _refreshHistory();
+        });
+      } else {
+        _touchStrokeHistoryBase = null;
+      }
+    }
+    if (_selDragStart != null || _selDragNow != null) {
+      setState(() {
+        _selDragStart = null;
+        _selDragNow = null;
+      });
+    }
+    _freehandDrawing = false;
+    if (_activeCellHandle != null) {
+      _cancelCellTransformDrag();
+    }
+    _floatingHandle = null;
+    _floatingDragStartPage = null;
+    _floatingStartRect = null;
+    _dragVertex = null;
+    _dragPos = null;
+    _dragTextId = null;
+    _dragTextCorner = null;
+    _dragBalloonId = null;
+    _dragBalloonTail = false;
+    _dragBalloonCorner = null;
+    _rotToolDragging = false;
+  }
 
   ToolConfigDto _config({String? toolId}) => ToolConfigDto(
         colorR: (_color.r * 255).round(),
@@ -4968,7 +5094,42 @@ class PageEditorState extends State<PageEditor>
                       ),
                       Listener(
                         onPointerDown: (e) {
+                          _activePointers[e.pointer] = e.kind;
                           _rotatePointerDown(e);
+                          // Palm rejection: while an Apple Pencil / stylus is
+                          // active on the canvas, ignore simultaneous touch
+                          // events so a resting palm never overwrites `_kind`,
+                          // pans the page, or interferes with the stroke.
+                          if (e.kind == PointerDeviceKind.touch &&
+                              (_hasActiveStylus ||
+                                  (_drawing &&
+                                      _drawPointerKind != null &&
+                                      _isStylusKind(_drawPointerKind!)))) {
+                            return;
+                          }
+                          // Stylus always takes priority if a palm landed just
+                          // before the pen tip touched down.
+                          if (_isStylusKind(e.kind)) {
+                            _multiTouchPanning = false;
+                            if (_drawing &&
+                                _drawPointerKind == PointerDeviceKind.touch) {
+                              _abortTouchInteraction(undoStrayMark: true);
+                            }
+                          }
+                          // Two or more touch fingers switch cleanly into
+                          // 2-finger pan & pinch-zoom, aborting any 1st-finger
+                          // touch stroke/drag that landed milliseconds earlier.
+                          if (e.kind == PointerDeviceKind.touch &&
+                              _activeTouchCount >= 2) {
+                            _multiTouchPanning = true;
+                            _kind = PointerDeviceKind.touch;
+                            _abortTouchInteraction(undoStrayMark: true);
+                            return;
+                          }
+                          if (e.kind == PointerDeviceKind.touch &&
+                              _multiTouchPanning) {
+                            return;
+                          }
                           // The first click while inline-editing only commits
                           // the edit; it does not also act on the canvas.
                           if (_inlineEditTextId != null) {
@@ -5345,6 +5506,8 @@ class PageEditorState extends State<PageEditor>
                           }
                           if (_isDrawKind(e.kind)) {
                             _drawing = true;
+                            _drawPointerId = e.pointer;
+                            _drawPointerKind = e.kind;
                             _markInkDirty(); // arm the safety save even if tiles report no dirty rects
                             _clock
                               ..reset()
@@ -5355,6 +5518,27 @@ class PageEditorState extends State<PageEditor>
                                     : _toolId;
                             final c = _ctrl;
                             if (c != null) {
+                              // Capture undo depth on `_feedQ` right before
+                              // starting a 1-finger touch stroke so a 2-finger
+                              // pinch/pan or stylus takeover can safely undo
+                              // any accidental 1st-finger dot.
+                              if (e.kind == PointerDeviceKind.touch) {
+                                final s = _surface;
+                                _touchStrokeHistoryBase = null;
+                                if (s != null) {
+                                  _feedQ = _feedQ.then((_) async {
+                                    if (_surface != s) return;
+                                    try {
+                                      final h = await widget.backend.history(s);
+                                      if (_surface == s) {
+                                        _touchStrokeHistoryBase = h.undo;
+                                      }
+                                    } catch (_) {}
+                                  });
+                                }
+                              } else {
+                                _touchStrokeHistoryBase = null;
+                              }
                               // BUG-R3-04: queue begin + the down sample so
                               // fast strokes never feed a null session and
                               // taps place a dot.
@@ -5384,6 +5568,10 @@ class PageEditorState extends State<PageEditor>
                         },
                         onPointerMove: (e) {
                           _rotatePointerMove(e);
+                          if (e.kind == PointerDeviceKind.touch &&
+                              (_hasActiveStylus || _multiTouchPanning)) {
+                            return;
+                          }
                           if (_rotToolDragging) {
                             final c = vp.pageToScreen(
                                 Offset(pageW / 2, pageH / 2));
@@ -5528,12 +5716,27 @@ class PageEditorState extends State<PageEditor>
                                 vp.screenToPage(e.localPosition)));
                             return;
                           }
-                          if (_drawing) _feedSample(e);
+                          if (_drawing &&
+                              (_drawPointerId == null ||
+                                  e.pointer == _drawPointerId)) {
+                            _feedSample(e);
+                          }
                         },
                         onPointerUp: (e) {
+                          _activePointers.remove(e.pointer);
+                          if (_activePointers.isEmpty) {
+                            _multiTouchPanning = false;
+                          }
                           _rotAnchorStart.remove(e.pointer);
                           _rotPrev.remove(e.pointer);
                           _rotPrevLocal.remove(e.pointer);
+                          if (e.kind == PointerDeviceKind.touch &&
+                              (_hasActiveStylus ||
+                                  (_drawing &&
+                                      _drawPointerId != null &&
+                                      e.pointer != _drawPointerId))) {
+                            return;
+                          }
                           if (_rotToolDragging) {
                             _rotToolDragging = false;
                             if ((vp.rotation - _rotToolStartRot).abs() >
@@ -5647,8 +5850,13 @@ class PageEditorState extends State<PageEditor>
                             }
                             return;
                           }
-                          if (_drawing) {
+                          if (_drawing &&
+                              (_drawPointerId == null ||
+                                  e.pointer == _drawPointerId)) {
                             _drawing = false;
+                            _drawPointerId = null;
+                            _drawPointerKind = null;
+                            _touchStrokeHistoryBase = null;
                             final c = _ctrl;
                             if (c != null) {
                               // undo depth refreshes once the stroke closed,
@@ -5667,9 +5875,20 @@ class PageEditorState extends State<PageEditor>
                           }
                         },
                         onPointerCancel: (e) {
+                          _activePointers.remove(e.pointer);
+                          if (_activePointers.isEmpty) {
+                            _multiTouchPanning = false;
+                          }
                           _rotAnchorStart.remove(e.pointer);
                           _rotPrev.remove(e.pointer);
                           _rotPrevLocal.remove(e.pointer);
+                          if (e.kind == PointerDeviceKind.touch &&
+                              (_hasActiveStylus ||
+                                  (_drawing &&
+                                      _drawPointerId != null &&
+                                      e.pointer != _drawPointerId))) {
+                            return;
+                          }
                           _swallowGestureAfterAutoHide = false;
                           _freehandDrawing = false;
                           if (_activeCellHandle != null) {
@@ -5684,8 +5903,13 @@ class PageEditorState extends State<PageEditor>
                           // not leave the stroke session open.
                           _panDrag = false;
                           _panLast = null;
-                          if (_drawing) {
+                          if (_drawing &&
+                              (_drawPointerId == null ||
+                                  e.pointer == _drawPointerId)) {
                             _drawing = false;
+                            _drawPointerId = null;
+                            _drawPointerKind = null;
+                            _touchStrokeHistoryBase = null;
                             final c = _ctrl;
                             if (c != null) {
                               _feedQ = _feedQ
@@ -5777,6 +6001,7 @@ class PageEditorState extends State<PageEditor>
                                 _kind == PointerDeviceKind.trackpad) {
                               return;
                             }
+                            if (_drawing || _hasActiveStylus) return;
                             if (_polyMode ||
                                 _freehandMode ||
                                 _activeCellHandle != null ||
@@ -5786,7 +6011,15 @@ class PageEditorState extends State<PageEditor>
                               return;
                             }
                             final kind = _kind;
-                            if (kind != null && _isDrawKind(kind)) return;
+                            if (!_stylusOnly) {
+                              // 1-finger touch draws/interacts; require 2+
+                              // fingers to pan & pinch-zoom the page.
+                              if (s.pointerCount < 2 && !_multiTouchPanning) {
+                                return;
+                              }
+                            } else if (kind != null && _isDrawKind(kind)) {
+                              return;
+                            }
                             _userTransformed = true;
                             vp.panBy(
                                 s.focalPointDelta.dx, s.focalPointDelta.dy);
@@ -6441,6 +6674,7 @@ class PageEditorState extends State<PageEditor>
                   child: InkWell(
                     key: t.id == 'core.stamp' ? _stampBtnKey : null,
                     onTap: () {
+                      _dblPress.invalidate();
                       _commitFloatingPaste();
                       setState(() {
                         // A drawing tool disarms auto tool switching: the
@@ -10165,12 +10399,26 @@ class _InkPaletteDialogState extends State<_InkPaletteDialog> {
   }
 }
 
-/// Slice H help popup: current shortcut table + common settings + rebind.
-class _HelpDialog extends StatelessWidget {
-  const _HelpDialog({required this.shortcuts, required this.onRebind});
+/// Slice H help popup: input settings + current shortcut table + rebind.
+class _HelpDialog extends StatefulWidget {
+  const _HelpDialog({
+    required this.shortcuts,
+    required this.stylusOnly,
+    required this.onStylusOnlyChanged,
+    required this.onRebind,
+  });
 
   final Map<String, ShortcutBinding> shortcuts;
+  final bool stylusOnly;
+  final Future<void> Function(bool) onStylusOnlyChanged;
   final Future<void> Function() onRebind;
+
+  @override
+  State<_HelpDialog> createState() => _HelpDialogState();
+}
+
+class _HelpDialogState extends State<_HelpDialog> {
+  late bool _stylusOnly = widget.stylusOnly;
 
   @override
   Widget build(BuildContext context) {
@@ -10183,6 +10431,26 @@ class _HelpDialog extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              Text(
+                'Touch & stylus',
+                style: Theme.of(context).textTheme.labelLarge,
+              ),
+              SwitchListTile(
+                key: const Key('stylus-only-toggle'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Stylus only (palm rejection)'),
+                subtitle: Text(
+                  _stylusOnly
+                      ? 'Only stylus/Apple Pencil draws; 1 or 2 fingers pan & zoom.'
+                      : '1 finger or stylus draws; 2 fingers pan & pinch-zoom.',
+                ),
+                value: _stylusOnly,
+                onChanged: (v) {
+                  setState(() => _stylusOnly = v);
+                  widget.onStylusOnlyChanged(v);
+                },
+              ),
+              const Divider(height: 24),
               for (final d in kShortcuts)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 2),
@@ -10190,7 +10458,7 @@ class _HelpDialog extends StatelessWidget {
                     children: [
                       Expanded(child: Text(d.label)),
                       Text(
-                        shortcuts[d.action]?.display ?? d.def.display,
+                        widget.shortcuts[d.action]?.display ?? d.def.display,
                         style: Theme.of(context).textTheme.labelLarge,
                       ),
                     ],
@@ -10216,7 +10484,7 @@ class _HelpDialog extends StatelessWidget {
         FilledButton(
           onPressed: () {
             Navigator.pop(context);
-            onRebind();
+            widget.onRebind();
           },
           child: const Text('Rebind…'),
         ),

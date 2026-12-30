@@ -1498,15 +1498,15 @@ void main() {
     expect(backend.begunTools, contains('core.pencil'));
   });
 
-  testWidgets('touch drag pans and pinch zooms the canvas', (tester) async {
-    // user report: scrolling + pinch zoom "isn't working" — lock the touch
-    // gesture paths (one-finger pan via the scale recognizer, two-finger
-    // pinch zoom) with an injected viewport we can assert on.
+  testWidgets(
+      '1-finger touch draws, 2-finger pans & pinch-zooms, palm is rejected during stylus, and Stylus-only toggle switches 1-finger to pan',
+      (tester) async {
     tester.view.physicalSize = const Size(1600, 1000);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     final vp = CanvasViewport();
+    final backend = FakeRasterBackend();
     const book = BookMetaDto(
       id: 'b1',
       title: 'T',
@@ -1517,37 +1517,110 @@ void main() {
       MaterialApp(
         home: EditorShell(
           book: book,
-          backend: FakeRasterBackend(),
+          backend: backend,
           library: FakeLibraryBackend(isConfigured: true),
           viewport: vp,
+          toolLoader: () async => const [
+            ToolDto(
+              id: 'core.pen',
+              name: 'Pen',
+              baseSize: 6,
+              colorR: 16,
+              colorG: 16,
+              colorB: 20,
+            ),
+          ],
         ),
       ),
     );
     await tester.pumpAndSettle();
+    // Select Pen so drawing is active.
+    await tester.tap(find.byTooltip('Pen'));
+    await tester.pumpAndSettle();
     final canvas = tester.getRect(find.byType(RasterPane));
     final center = canvas.center;
-    // one-finger touch drag pans the page
-    final before = Offset(vp.offsetX, vp.offsetY);
+
+    // 1. Default mode: 1-finger touch draws instead of moving the page.
+    final beforeDraw = Offset(vp.offsetX, vp.offsetY);
+    final finger = await tester.startGesture(center);
+    await finger.moveBy(const Offset(40, 30));
+    await finger.moveBy(const Offset(40, 30));
+    await finger.up();
+    await tester.pumpAndSettle();
+    expect(backend.pushes, isNotEmpty,
+        reason: '1-finger touch draws when a pen tool is selected');
+    expect(vp.offsetX, closeTo(beforeDraw.dx, 0.5),
+        reason: '1-finger drawing must not pan the page');
+    expect(vp.offsetY, closeTo(beforeDraw.dy, 0.5));
+
+    // 2. Two-finger touch pans AND pinch-zooms the canvas.
+    final beforePan = Offset(vp.offsetX, vp.offsetY);
+    final p1 = await tester.startGesture(center + const Offset(-40, 0));
+    final p2 = await tester.startGesture(center + const Offset(40, 0));
+    await p1.moveBy(const Offset(60, 40));
+    await p2.moveBy(const Offset(60, 40));
+    await p1.up();
+    await p2.up();
+    await tester.pumpAndSettle();
+    expect(vp.offsetX - beforePan.dx, closeTo(60, 4),
+        reason: 'two-finger drag right pans the page right');
+    expect(vp.offsetY - beforePan.dy, closeTo(40, 4));
+
+    final s0 = vp.scale;
+    final z1 = await tester.startGesture(center + const Offset(-60, 0));
+    final z2 = await tester.startGesture(center + const Offset(60, 0));
+    await z1.moveBy(const Offset(-40, 0));
+    await z2.moveBy(const Offset(40, 0));
+    await z1.up();
+    await z2.up();
+    await tester.pumpAndSettle();
+    expect(vp.scale, greaterThan(s0), reason: 'two-finger pinch out zooms in');
+
+    // 3. Apple Pencil + simultaneous resting palm: draws without panning and
+    //    lifting the palm does not cut off the stylus stroke.
+    final pushesBeforeStylus = backend.pushes.length;
+    final beforeStylus = Offset(vp.offsetX, vp.offsetY);
+    final stylus = await tester.startGesture(
+      center,
+      kind: PointerDeviceKind.stylus,
+    );
+    final palm = await tester.startGesture(
+      center + const Offset(80, 80),
+      kind: PointerDeviceKind.touch,
+    );
+    await palm.moveBy(const Offset(50, 50));
+    await stylus.moveBy(const Offset(30, 10));
+    await palm.up();
+    await stylus.moveBy(const Offset(30, 10));
+    await stylus.up();
+    await tester.pumpAndSettle();
+    expect(backend.pushes.length, greaterThan(pushesBeforeStylus + 1),
+        reason: 'stylus continues feeding samples after palm lifts');
+    expect(vp.offsetX, closeTo(beforeStylus.dx, 0.5),
+        reason: 'resting palm must not pan the page during a stylus stroke');
+    expect(vp.offsetY, closeTo(beforeStylus.dy, 0.5));
+
+    // 4. Enable "Stylus only (palm rejection)" in Shortcuts & settings:
+    //    1-finger touch now pans without drawing, while stylus still draws.
+    await tester.tap(find.byTooltip('Shortcuts & settings'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('stylus-only-toggle')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+
+    final pushesBeforePan = backend.pushes.length;
+    final beforeTouchPan = Offset(vp.offsetX, vp.offsetY);
     final pan = await tester.startGesture(center);
     await pan.moveBy(const Offset(40, 30));
     await pan.moveBy(const Offset(40, 30));
     await pan.up();
-    await tester.pump();
-    expect(vp.offsetX - before.dx, closeTo(80, 2),
-        reason: 'drag right pans the page right');
-    expect(vp.offsetY - before.dy, closeTo(60, 2));
-    // two-finger pinch zooms in
-    final s0 = vp.scale;
-    final p1 =
-        await tester.startGesture(center + const Offset(-60, 0));
-    final p2 =
-        await tester.startGesture(center + const Offset(60, 0));
-    await p1.moveBy(const Offset(-40, 0));
-    await p2.moveBy(const Offset(40, 0));
-    await p1.up();
-    await p2.up();
-    await tester.pump();
-    expect(vp.scale, greaterThan(s0), reason: 'pinch out zooms in');
+    await tester.pumpAndSettle();
+    expect(backend.pushes.length, pushesBeforePan,
+        reason: 'touch must not draw when Stylus-only mode is enabled');
+    expect(vp.offsetX - beforeTouchPan.dx, closeTo(80, 4),
+        reason: '1-finger touch pans when Stylus-only mode is enabled');
+    expect(vp.offsetY - beforeTouchPan.dy, closeTo(60, 4));
   });
 
   testWidgets('wheel pans the page; ctrl+wheel zooms at the cursor',
