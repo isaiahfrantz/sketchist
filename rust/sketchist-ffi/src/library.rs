@@ -218,13 +218,74 @@ fn default_root() -> PathBuf {
     default_root_for_platform(cfg!(target_os = "ios"), xdg.as_deref(), home.as_deref())
 }
 
+/// Resolve a persisted `storeRoot` from `config.json`.
+///
+/// On iOS, reinstalling or updating an app moves its sandbox container to a new
+/// random UUID (`/var/mobile/Containers/Data/Application/<NEW-UUID>`) while
+/// migrating existing files (including `config.json`). Rebase any stored path
+/// referencing an old container UUID onto the current `$HOME`, and fall back to
+/// `$HOME/Documents/Sketchist` if a stored path lies outside the sandbox.
+fn resolve_stored_root_for_platform(
+    stored: &str,
+    is_ios: bool,
+    home: Option<&str>,
+) -> PathBuf {
+    let trimmed = stored.trim();
+    if !is_ios {
+        return PathBuf::from(trimmed);
+    }
+    let Some(h) = home.filter(|h| !h.is_empty()) else {
+        return PathBuf::from(trimmed);
+    };
+    let home_path = PathBuf::from(h);
+    let norm_home = strip_apple_private_prefix(h.trim_end_matches('/'));
+    let norm_stored = strip_apple_private_prefix(trimmed.trim_end_matches('/'));
+
+    let p = std::path::Path::new(trimmed);
+    if !p.is_absolute() {
+        let has_parent = p
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir));
+        if !has_parent && !trimmed.is_empty() {
+            return home_path.join(p);
+        }
+        return default_root_for_platform(true, None, Some(h));
+    }
+
+    if !norm_home.is_empty() && norm_stored.starts_with(&format!("{norm_home}/")) {
+        return PathBuf::from(trimmed);
+    }
+
+    const MARKER: &str = "/Containers/Data/Application/";
+    if let Some(pos) = norm_stored.find(MARKER) {
+        let after_marker = &norm_stored[pos + MARKER.len()..];
+        if let Some(slash) = after_marker.find('/') {
+            let rel = after_marker[slash + 1..].trim_start_matches('/');
+            let rel_path = std::path::Path::new(rel);
+            let has_parent = rel_path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir));
+            if !rel.is_empty() && !has_parent {
+                return home_path.join(rel_path);
+            }
+        }
+    }
+
+    default_root_for_platform(true, None, Some(h))
+}
+
 /// Configured store root, or the XDG data default before first configuration.
 fn configured_root() -> PathBuf {
     if let Ok(bytes) = std::fs::read(config_path()) {
         if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) {
             if let Some(s) = v.get("storeRoot").and_then(|v| v.as_str()) {
                 if !s.is_empty() {
-                    return PathBuf::from(s);
+                    let home = std::env::var("HOME").ok();
+                    return resolve_stored_root_for_platform(
+                        s,
+                        cfg!(target_os = "ios"),
+                        home.as_deref(),
+                    );
                 }
             }
         }
@@ -1454,5 +1515,66 @@ mod tests {
 
         // Off iOS, /var/... stays denied.
         assert!(is_dangerous_root_for_platform(&docs, false, Some(ios_home)));
+    }
+
+    #[test]
+    fn ios_container_uuid_rebasing() {
+        let old_home = "/var/mobile/Containers/Data/Application/OLD-UUID-1111";
+        let new_home = "/var/mobile/Containers/Data/Application/NEW-UUID-2222";
+
+        // Old container UUID from a prior install is rebased onto current $HOME.
+        assert_eq!(
+            resolve_stored_root_for_platform(
+                &format!("{old_home}/Documents/Sketchist"),
+                true,
+                Some(new_home)
+            ),
+            PathBuf::from(new_home).join("Documents/Sketchist")
+        );
+        // Works with /private prefix and custom subfolders too.
+        assert_eq!(
+            resolve_stored_root_for_platform(
+                &format!("/private{old_home}/Documents/MyComics"),
+                true,
+                Some(new_home)
+            ),
+            PathBuf::from(new_home).join("Documents/MyComics")
+        );
+        // Current container path stays unchanged.
+        assert_eq!(
+            resolve_stored_root_for_platform(
+                &format!("{new_home}/Documents/Sketchist"),
+                true,
+                Some(new_home)
+            ),
+            PathBuf::from(format!("{new_home}/Documents/Sketchist"))
+        );
+        // Relative stored paths resolve under current $HOME.
+        assert_eq!(
+            resolve_stored_root_for_platform("Documents/Sketchist", true, Some(new_home)),
+            PathBuf::from(new_home).join("Documents/Sketchist")
+        );
+        // Paths outside the sandbox or containing `..` fall back to the writable default.
+        assert_eq!(
+            resolve_stored_root_for_platform("/etc/sketchist", true, Some(new_home)),
+            PathBuf::from(new_home).join("Documents/Sketchist")
+        );
+        assert_eq!(
+            resolve_stored_root_for_platform(
+                &format!("{old_home}/Documents/../../etc"),
+                true,
+                Some(new_home)
+            ),
+            PathBuf::from(new_home).join("Documents/Sketchist")
+        );
+        // Desktop paths are returned verbatim.
+        assert_eq!(
+            resolve_stored_root_for_platform(
+                "/home/user/Comics",
+                false,
+                Some("/home/user")
+            ),
+            PathBuf::from("/home/user/Comics")
+        );
     }
 }
