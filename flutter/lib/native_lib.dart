@@ -13,12 +13,14 @@ String? bundledRustLibraryPath(
   bool? isLinux,
   bool? isMacOS,
   bool? isWindows,
+  bool? isIOS,
   bool Function(String path)? fileExists,
 }) {
   if (executablePath.isEmpty) return null;
   final linux = isLinux ?? Platform.isLinux;
   final mac = isMacOS ?? Platform.isMacOS;
   final win = isWindows ?? Platform.isWindows;
+  final ios = isIOS ?? Platform.isIOS;
   final exists = fileExists ?? (String p) => File(p).existsSync();
 
   final sep = win ? '\\' : '/';
@@ -34,6 +36,9 @@ String? bundledRustLibraryPath(
     if (mac) ...[
       '$exeDir/../Frameworks/libsketchist_ffi.dylib',
       '$exeDir/libsketchist_ffi.dylib',
+    ],
+    if (ios) ...[
+      '$exeDir/Frameworks/sketchist_ffi.framework/sketchist_ffi',
     ],
     if (win) ...[
       '$exeDir${sep}sketchist_ffi.dll',

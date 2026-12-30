@@ -18,15 +18,87 @@ const double tile = 256;
 Future<void> main() async {
   // BUG-FFI-01: the native library must be initialized before the first
   // pointer event reaches the Rust-backed lab/stroke paths. Prefer a bundled
-  // lib next to the executable (relocatable release bundles), falling back to
-  // `../rust/target/release/` for desktop dev/test runs (`just ffi-lib`).
+  // lib next to the executable (relocatable release bundles / iOS Frameworks),
+  // falling back to `../rust/target/release/` for desktop dev/test runs
+  // (`just ffi-lib`).
   WidgetsFlutterBinding.ensureInitialized();
-  await RustLib.init(externalLibrary: resolveBundledRustLibrary());
+  try {
+    await RustLib.init(externalLibrary: resolveBundledRustLibrary());
+  } catch (error, stackTrace) {
+    debugPrint('[startup-error] RustLib.init failed: $error\n$stackTrace');
+    runApp(StartupErrorApp(error: error, stackTrace: stackTrace));
+    return;
+  }
   _traceLongFrames();
   runApp(const SketchistApp(home: HomeGate()));
   // Idle-frame font prewarm: enumerate + shape every family once up front so
   // the first text-entry transition never pays for it (see font_prewarm.dart).
   TextFontPrewarm.start();
+}
+
+/// Fallback root rendered when native engine initialization fails before the
+/// main app can start, preventing an unexplained blank launch screen on devices
+/// without a connected debugger (e.g. sideloaded iPad builds).
+class StartupErrorApp extends StatelessWidget {
+  const StartupErrorApp({
+    super.key,
+    required this.error,
+    this.stackTrace,
+  });
+
+  final Object error;
+  final StackTrace? stackTrace;
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Sketchist',
+      theme: ThemeData(brightness: Brightness.dark, useMaterial3: true),
+      home: Scaffold(
+        body: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 640),
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Sketchist failed to initialize',
+                      key: ValueKey<String>('startup-error-title'),
+                      style: TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'The native drawing engine could not be loaded on this device.',
+                    ),
+                    const SizedBox(height: 16),
+                    Flexible(
+                      child: SingleChildScrollView(
+                        child: SelectableText(
+                          stackTrace == null ? '$error' : '$error\n\n$stackTrace',
+                          key: const ValueKey<String>('startup-error-details'),
+                          style: const TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// Freeze-hunt diagnostics (debug only): log any frame whose build+raster

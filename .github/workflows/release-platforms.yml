@@ -10,8 +10,11 @@ name: Platform releases
 #                                        in Contents/Frameworks (ad-hoc signed
 #                                        by the Flutter build; unsigned for
 #                    …rs)
-#   - sketchist-ios-simulator.zip      — unsigned simulator Runner.app
-#                                        (device/TestFlight = rented-Mac path,
+#   - sketchist-ios-unsigned.ipa       — unsigned arm64 device IPA with
+#                                        sketchist_ffi.framework embedded in
+#                                        Runner.app/Frameworks (re-sign via
+#                                        AltStore/SideStore/Sideloadly; App
+#                                        Store / TestFlight = rented-Mac path,
 #                                        DESIGN.md §8)
 # Known gap: the Android APK ships without the Rust engine yet — there is no
 # jniLibs cargo-NDK cross-build stage (follow-up); Android FFI falls back to
@@ -194,7 +197,7 @@ jobs:
             "$GITHUB_WORKSPACE/sketchist-macos-arm64.dmg" --clobber
 
   ios-release:
-    name: iOS (simulator, unsigned)
+    name: iOS (unsigned device IPA, with FFI framework)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -210,32 +213,92 @@ jobs:
           else
             echo "::notice::Release ${{ github.event.release.tag_name }} is not on main — skipping"
           fi
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.guard.outputs.on_main == 'true'
+        with:
+          targets: aarch64-apple-ios
+      - name: Build sketchist-ffi for iOS (arm64 release)
+        if: steps.guard.outputs.on_main == 'true'
+        env:
+          # Match Runner.xcodeproj's IPHONEOS_DEPLOYMENT_TARGET (15.0) so rustc
+          # and C/crypto crates (aws-lc-sys) link against the same iOS ABI.
+          IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+        run: cd rust && cargo build -p sketchist-ffi --release --target aarch64-apple-ios
       - uses: subosito/flutter-action@v2
         if: steps.guard.outputs.on_main == 'true'
         with:
           channel: stable
-      - name: Build the unsigned device ipa
+      - name: Build the unsigned device ipa + embed FFI framework
         if: steps.guard.outputs.on_main == 'true'
         run: |
           cd flutter && flutter pub get
           # No Apple Developer cert in CI: an UNSIGNED device ipa — installable
-          # after re-signing with a sideloading tool (AltStore/Sideloadly);
-          # App Store / TestFlight comes with the rented-Mac pipeline
-          # (DESIGN.md §8). If flutter's export step refuses without a team,
-          # package the archive's .app as a Payload ourselves.
+          # after re-signing with a sideloading tool (AltStore/SideStore/
+          # Sideloadly); App Store / TestFlight comes with the rented-Mac
+          # pipeline (DESIGN.md §8). Always stage from the built Runner.app so
+          # sketchist_ffi.framework is guaranteed to be embedded inside
+          # Runner.app/Frameworks before zipping the Payload.
           flutter build ipa --release --no-codesign || true
-          IPA=$(find build/ios/ipa -name '*.ipa' 2>/dev/null | head -1)
-          if [ -z "$IPA" ]; then
-            # Flutter's xcarchive lands at .../Runner.xcarchive/Products/
-            # Applications/Runner.app — there is NO Release-iphoneos dir in
-            # that layout (original pattern matched nothing; test -n exit 1).
-            APP=$(find build/ios/archive -name 'Runner.app' -path '*Products/Applications/*' | head -1)
-            test -n "$APP"
-            mkdir -p build/ios/Payload && cp -R "$APP" build/ios/Payload/
-            (cd build/ios && zip -qry "$GITHUB_WORKSPACE/sketchist-ios-unsigned.ipa" Payload)
-          else
-            cp "$IPA" "$GITHUB_WORKSPACE/sketchist-ios-unsigned.ipa"
+          APP=$(find build/ios/archive -name 'Runner.app' -path '*Products/Applications/*' 2>/dev/null | head -1)
+          if [ -z "$APP" ]; then
+            flutter build ios --release --no-codesign
+            APP="build/ios/iphoneos/Runner.app"
           fi
+          test -d "$APP"
+
+          rm -rf build/ios/Payload
+          mkdir -p build/ios/Payload
+          cp -R "$APP" build/ios/Payload/Runner.app
+
+          # Wrap libsketchist_ffi.dylib as a proper iOS framework bundle so
+          # dyld (@rpath/sketchist_ffi.framework/sketchist_ffi), FRB's default
+          # iOS loader, native_lib.dart, and sideload re-signers all find it.
+          DYLIB="$GITHUB_WORKSPACE/rust/target/aarch64-apple-ios/release/libsketchist_ffi.dylib"
+          test -f "$DYLIB"
+          FW="build/ios/Payload/Runner.app/Frameworks/sketchist_ffi.framework"
+          mkdir -p "$FW"
+          cp "$DYLIB" "$FW/sketchist_ffi"
+          chmod +x "$FW/sketchist_ffi"
+          install_name_tool -id @rpath/sketchist_ffi.framework/sketchist_ffi "$FW/sketchist_ffi"
+          otool -L "$FW/sketchist_ffi"
+          cat > "$FW/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleDevelopmentRegion</key>
+            <string>en</string>
+            <key>CFBundleExecutable</key>
+            <string>sketchist_ffi</string>
+            <key>CFBundleIdentifier</key>
+            <string>com.sketchist.sketchist-ffi</string>
+            <key>CFBundleInfoDictionaryVersion</key>
+            <string>6.0</string>
+            <key>CFBundleName</key>
+            <string>sketchist_ffi</string>
+            <key>CFBundlePackageType</key>
+            <string>FMWK</string>
+            <key>CFBundleShortVersionString</key>
+            <string>1.0.0</string>
+            <key>CFBundleVersion</key>
+            <string>1</string>
+            <key>MinimumOSVersion</key>
+            <string>15.0</string>
+            <key>CFBundleSupportedPlatforms</key>
+            <array>
+              <string>iPhoneOS</string>
+            </array>
+            <key>UIDeviceFamily</key>
+            <array>
+              <integer>1</integer>
+              <integer>2</integer>
+            </array>
+          </dict>
+          </plist>
+          PLIST
+
+          rm -f "$GITHUB_WORKSPACE/sketchist-ios-unsigned.ipa"
+          (cd build/ios && zip -qry "$GITHUB_WORKSPACE/sketchist-ios-unsigned.ipa" Payload)
       - name: Register the release asset
         if: steps.guard.outputs.on_main == 'true'
         env:
