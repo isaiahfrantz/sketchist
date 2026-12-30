@@ -107,6 +107,10 @@ pub fn measure_style(style: &LetteringStyle, text: &str) -> f64 {
 /// family+style; empty when fontconfig is unavailable (e.g. a bare container
 /// without it). Never panics.
 pub fn system_fonts() -> Vec<FontEntry> {
+    // iOS apps cannot spawn external binaries like fc-list; rely on bundled fonts.
+    if cfg!(target_os = "ios") {
+        return Vec::new();
+    }
     let Ok(out) = std::process::Command::new("fc-list")
         .arg(":")
         .arg("family")

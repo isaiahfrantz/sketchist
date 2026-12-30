@@ -48,16 +48,41 @@ pub(crate) fn set_config_dir_for_test(p: PathBuf) {
     *TEST_CONFIG_DIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
 }
 
-fn xdg_config_dir_for(app: &str, fallback: &str) -> PathBuf {
-    if let Ok(x) = std::env::var("XDG_CONFIG_HOME") {
-        if !x.is_empty() {
-            return PathBuf::from(x).join(app);
+fn config_dir_for_platform(
+    app: &str,
+    fallback: &str,
+    is_ios: bool,
+    xdg_config_home: Option<&str>,
+    home: Option<&str>,
+) -> PathBuf {
+    if is_ios {
+        if let Some(h) = home.filter(|h| !h.is_empty()) {
+            return PathBuf::from(h)
+                .join("Library")
+                .join("Application Support")
+                .join(app);
         }
+        return PathBuf::from(fallback);
     }
-    if let Ok(h) = std::env::var("HOME") {
+    if let Some(x) = xdg_config_home.filter(|x| !x.is_empty()) {
+        return PathBuf::from(x).join(app);
+    }
+    if let Some(h) = home {
         return PathBuf::from(h).join(".config").join(app);
     }
     PathBuf::from(fallback)
+}
+
+fn xdg_config_dir_for(app: &str, fallback: &str) -> PathBuf {
+    let xdg = std::env::var("XDG_CONFIG_HOME").ok();
+    let home = std::env::var("HOME").ok();
+    config_dir_for_platform(
+        app,
+        fallback,
+        cfg!(target_os = "ios"),
+        xdg.as_deref(),
+        home.as_deref(),
+    )
 }
 
 /// One-time automatic migration of legacy GutterPen config files
@@ -167,16 +192,30 @@ pub fn app_settings_write(key: String, value: String) -> bool {
     std::fs::rename(&tmp, settings_path()).is_ok()
 }
 
-fn default_root() -> PathBuf {
-    if let Ok(x) = std::env::var("XDG_DATA_HOME") {
-        if !x.is_empty() {
-            return PathBuf::from(x).join("sketchist");
+fn default_root_for_platform(
+    is_ios: bool,
+    xdg_data_home: Option<&str>,
+    home: Option<&str>,
+) -> PathBuf {
+    if is_ios {
+        if let Some(h) = home.filter(|h| !h.is_empty()) {
+            return PathBuf::from(h).join("Documents").join("Sketchist");
         }
+        return PathBuf::from(".sketchist-data");
     }
-    if let Ok(h) = std::env::var("HOME") {
+    if let Some(x) = xdg_data_home.filter(|x| !x.is_empty()) {
+        return PathBuf::from(x).join("sketchist");
+    }
+    if let Some(h) = home {
         return PathBuf::from(h).join(".local").join("share").join("sketchist");
     }
     PathBuf::from(".sketchist-data")
+}
+
+fn default_root() -> PathBuf {
+    let xdg = std::env::var("XDG_DATA_HOME").ok();
+    let home = std::env::var("HOME").ok();
+    default_root_for_platform(cfg!(target_os = "ios"), xdg.as_deref(), home.as_deref())
 }
 
 /// Configured store root, or the XDG data default before first configuration.
@@ -274,14 +313,46 @@ pub fn library_configure_storage(root: String) -> bool {
     std::fs::rename(&tmp, config_path()).is_ok()
 }
 
+fn strip_apple_private_prefix(s: &str) -> &str {
+    s.strip_prefix("/private")
+        .filter(|rest| rest.starts_with('/'))
+        .unwrap_or(s)
+}
+
 /// SEC-R3-03: system roots that must never become the library root.
-fn is_dangerous_root(path: &std::path::Path) -> bool {
+/// On iOS, app sandboxes live under `/var/mobile/Containers/Data/Application/<UUID>`
+/// (or `/private/var/...`), so subdirectories strictly inside `$HOME` (without
+/// `..` traversal) are permitted while `/var` outside the sandbox stays denied.
+fn is_dangerous_root_for_platform(
+    path: &std::path::Path,
+    is_ios: bool,
+    home: Option<&str>,
+) -> bool {
     const DENY: &[&str] = &[
         "/", "/etc", "/usr", "/bin", "/sbin", "/boot", "/sys", "/proc",
         "/dev", "/run", "/var", "/root",
     ];
     let s = path.to_string_lossy();
+    if is_ios {
+        let has_parent_dir = path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir));
+        if !has_parent_dir {
+            if let Some(h) = home.filter(|h| !h.is_empty()) {
+                let norm_home = strip_apple_private_prefix(h.trim_end_matches('/'));
+                let norm_path = strip_apple_private_prefix(s.trim_end_matches('/'));
+                if !norm_home.is_empty() && norm_path.starts_with(&format!("{norm_home}/")) {
+                    return false;
+                }
+            }
+        }
+    }
     DENY.iter().any(|d| s == *d || s.starts_with(&format!("{d}/")))
+}
+
+fn is_dangerous_root(path: &std::path::Path) -> bool {
+    let home = std::env::var("HOME").ok();
+    is_dangerous_root_for_platform(path, cfg!(target_os = "ios"), home.as_deref())
 }
 
 /// Books on the shelf (LibraryStore index order).
@@ -1314,5 +1385,74 @@ mod tests {
             r#"{"storeRoot":"/new/books"}"#
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ios_sandbox_paths_and_root_validation() {
+        let ios_home = "/var/mobile/Containers/Data/Application/1111-2222";
+        assert_eq!(
+            config_dir_for_platform("sketchist", ".sketchist-config", true, None, Some(ios_home)),
+            PathBuf::from(ios_home)
+                .join("Library")
+                .join("Application Support")
+                .join("sketchist")
+        );
+        assert_eq!(
+            default_root_for_platform(true, None, Some(ios_home)),
+            PathBuf::from(ios_home).join("Documents").join("Sketchist")
+        );
+
+        // Desktop XDG paths remain unchanged.
+        assert_eq!(
+            config_dir_for_platform(
+                "sketchist",
+                ".sketchist-config",
+                false,
+                Some("/tmp/xdg"),
+                Some("/home/user")
+            ),
+            PathBuf::from("/tmp/xdg/sketchist")
+        );
+        assert_eq!(
+            default_root_for_platform(false, None, Some("/home/user")),
+            PathBuf::from("/home/user/.local/share/sketchist")
+        );
+
+        // Subdirectories inside the iOS app sandbox are allowed (both /var and /private/var).
+        let docs = PathBuf::from(ios_home).join("Documents").join("Sketchist");
+        assert!(!is_dangerous_root_for_platform(&docs, true, Some(ios_home)));
+        let private_docs = PathBuf::from(format!("/private{ios_home}/Documents/Sketchist"));
+        assert!(!is_dangerous_root_for_platform(&private_docs, true, Some(ios_home)));
+
+        // The read-only container root itself, parent traversals, and paths outside
+        // the sandbox stay rejected on iOS.
+        assert!(is_dangerous_root_for_platform(
+            std::path::Path::new(ios_home),
+            true,
+            Some(ios_home)
+        ));
+        assert!(is_dangerous_root_for_platform(
+            std::path::Path::new(&format!("{ios_home}/Documents/../../etc")),
+            true,
+            Some(ios_home)
+        ));
+        assert!(is_dangerous_root_for_platform(
+            std::path::Path::new("/var/mobile/Containers/Data/Application/other/Documents"),
+            true,
+            Some(ios_home)
+        ));
+        assert!(is_dangerous_root_for_platform(
+            std::path::Path::new("/var"),
+            true,
+            Some(ios_home)
+        ));
+        assert!(is_dangerous_root_for_platform(
+            std::path::Path::new("/"),
+            true,
+            Some(ios_home)
+        ));
+
+        // Off iOS, /var/... stays denied.
+        assert!(is_dangerous_root_for_platform(&docs, false, Some(ios_home)));
     }
 }

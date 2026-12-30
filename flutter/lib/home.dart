@@ -60,6 +60,7 @@ class HomeGate extends StatefulWidget {
 
 class _HomeGateState extends State<HomeGate> {
   bool? _configured;
+  Object? _error;
 
   @override
   void initState() {
@@ -69,12 +70,62 @@ class _HomeGateState extends State<HomeGate> {
 
   void _load() {
     widget.library.configured().then((v) {
-      if (mounted) setState(() => _configured = v);
+      if (mounted) {
+        setState(() {
+          _configured = v;
+          _error = null;
+        });
+      }
+    }).catchError((Object e, StackTrace _) {
+      if (mounted) setState(() => _error = e);
     });
+  }
+
+  void _retry() {
+    setState(() {
+      _configured = null;
+      _error = null;
+    });
+    _load();
   }
 
   @override
   Widget build(BuildContext context) {
+    final error = _error;
+    if (error != null) {
+      return Scaffold(
+        body: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 480),
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Could not load Sketchist library',
+                      style: Theme.of(context).textTheme.headlineSmall,
+                    ),
+                    const SizedBox(height: 12),
+                    SelectableText(
+                      '$error',
+                      key: const ValueKey<String>('home-gate-error'),
+                    ),
+                    const SizedBox(height: 16),
+                    FilledButton(
+                      onPressed: _retry,
+                      child: const Text('Retry'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     final configured = _configured;
     if (configured == null) {
       return const Scaffold(
@@ -119,6 +170,10 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
     super.initState();
     widget.library.defaultRoot().then((r) {
       if (mounted) _root.text = r;
+    }).catchError((Object e, StackTrace _) {
+      if (mounted) {
+        setState(() => _error = 'Could not determine default folder: $e');
+      }
     });
   }
 
@@ -133,7 +188,17 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
       _busy = true;
       _error = null;
     });
-    final ok = await widget.library.configureStorage(_root.text);
+    bool ok;
+    try {
+      ok = await widget.library.configureStorage(_root.text);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = 'Storage configuration failed: $e';
+      });
+      return;
+    }
     if (!mounted) return;
     if (ok) {
       widget.onConfigured();

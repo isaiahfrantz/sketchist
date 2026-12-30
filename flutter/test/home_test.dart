@@ -4066,6 +4066,19 @@ void main() {
       ),
       r'C:\Apps\GutterPen\sketchist_ffi.dll',
     );
+    expect(
+      bundledRustLibraryPath(
+        '/private/var/containers/Bundle/Application/UUID/Runner.app/Runner',
+        isLinux: false,
+        isMacOS: false,
+        isWindows: false,
+        isIOS: true,
+        fileExists: (p) =>
+            p ==
+            '/private/var/containers/Bundle/Application/UUID/Runner.app/Frameworks/sketchist_ffi.framework/sketchist_ffi',
+      ),
+      '/private/var/containers/Bundle/Application/UUID/Runner.app/Frameworks/sketchist_ffi.framework/sketchist_ffi',
+    );
     // Dev/test run without a bundled library falls back to null.
     expect(
       bundledRustLibraryPath(
@@ -4073,10 +4086,33 @@ void main() {
         isLinux: true,
         isMacOS: false,
         isWindows: false,
+        isIOS: false,
         fileExists: (_) => false,
       ),
       isNull,
     );
+  });
+
+  testWidgets('HomeGate surfaces library errors and recovers on Retry',
+      (tester) async {
+    final lib = _FailingOnceLibraryBackend();
+    await tester.pumpWidget(
+      SketchistApp(
+        home: HomeGate(
+          library: lib,
+          providers: FakeProvidersBackend(),
+          backend: FakeRasterBackend(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey<String>('home-gate-error')), findsOneWidget);
+    expect(find.textContaining('native lib missing'), findsOneWidget);
+
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey<String>('home-gate-error')), findsNothing);
+    expect(find.text('Welcome to Sketchist'), findsOneWidget);
   });
 
   testWidgets('dismissing the balloon type list still arms the speech bubble',
@@ -5446,4 +5482,17 @@ Future<void> timedBodyDrag(
       position: to,
       timeStamp: t0 + const Duration(milliseconds: 200)));
   await tester.pumpAndSettle();
+}
+
+class _FailingOnceLibraryBackend extends FakeLibraryBackend {
+  bool _failed = false;
+
+  @override
+  Future<bool> configured() async {
+    if (!_failed) {
+      _failed = true;
+      throw StateError('native lib missing');
+    }
+    return super.configured();
+  }
 }
