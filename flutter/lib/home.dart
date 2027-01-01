@@ -68,10 +68,16 @@ class _HomeGateState extends State<HomeGate> {
     _load();
   }
 
-  void _load() {
-    widget.library.configured().then((v) {
-      if (mounted) setState(() => _configured = v);
-    });
+  void _load() async {
+    var v = await widget.library.configured();
+    if (!v) {
+      // UX-TOUCH-01: fresh installs provision the platform default silently;
+      // the welcome editor stays as fallback when provisioning fails or the
+      // user launched it deliberately (change location later).
+      final root = await widget.library.defaultRoot();
+      v = await widget.library.configureStorage(root);
+    }
+    if (mounted) setState(() => _configured = v);
   }
 
   @override
@@ -918,6 +924,19 @@ class PageEditorState extends State<PageEditor>
   double? _liveGutterWidth;
 
   bool _drawing = false;
+
+  // UX-TOUCH-01 viewport ledger: finger/pen draw; the second simultaneous
+  // pointer only ever drives the viewport (pivot-arc pan / pinch zoom).
+  int? _strokePointer;
+  final Map<int, Offset> _vpPtr = {};
+  final Map<int, Offset> _vpDown = {};
+  final Map<int, PointerDeviceKind> _vpKind = {};
+  bool _arcPan = false;
+  double? _pairDist;
+  Offset? _pairMid;
+  /// Pan tool exclusive (default): panning requires the pan tool; when off,
+  /// the pivot-arc two-finger gesture pans as well. Persisted per device.
+  bool _panExclusive = true;
   List<ToolDto> _tools = const [];
   String _toolId = 'core.pen';
 
@@ -1063,6 +1082,14 @@ class PageEditorState extends State<PageEditor>
     _loadShortcuts();
     _loadDoubleTap();
     _loadStamps();
+    // UX-TOUCH-01: restore the pan-exclusivity selector.
+    unawaited(() async {
+      try {
+        final v =
+            await appSettingsRead(key: 'viewport.panExclusive');
+        if (v != null && mounted) setState(() => _panExclusive = v != 'false');
+      } catch (_) {/* default exclusive */}
+    }());
     _prewarmTextEditingOnce();
   }
 
@@ -1264,7 +1291,10 @@ class PageEditorState extends State<PageEditor>
       book: widget.book.id,
       page: _pageId,
     ));
-    if (dirty.isNotEmpty) await _applyInk(dirty, tileSize);
+    if (dirty.isNotEmpty) {
+      await _applyInk(dirty, tileSize);
+      _recordEdit(JournalCommand(JournalKind.raster, pageId: _pageId));
+    }
     // Fills join the undo stack; refresh the toolbar Undo/Redo state.
     await _refreshHistory();
   }
@@ -1752,6 +1782,7 @@ class PageEditorState extends State<PageEditor>
           : 'balloon.speech';
     }
     if (_mode == 'text') return 'text-ibar';
+    if (_mode == 'pan') return 'hand';
     return _toolId;
   }
 
@@ -1973,12 +2004,14 @@ class PageEditorState extends State<PageEditor>
       return;
     }
     await _prepareJournalPage(command);
+    if (!mounted) return;
     final pid = _pageId;
     if (pid == null) return;
     if (command.kind == JournalKind.vector) {
       final payload = command.payload;
       if (payload == null) return;
       final current = await _captureDeleteOp(pid);
+      if (!mounted) return;
       if (current != null) {
         _redoJournal.add(
           JournalCommand(
@@ -1996,7 +2029,9 @@ class PageEditorState extends State<PageEditor>
     if (s == null) return;
     _redoJournal.add(JournalCommand(JournalKind.raster, pageId: pid));
     final dirty = await widget.backend.undo(s);
+    if (!mounted) return;
     if (dirty.isNotEmpty) await _applyInk(dirty, tileSize);
+    if (!mounted) return;
     _scheduleThumbRefresh();
     await _refreshHistory();
   }
@@ -2079,12 +2114,14 @@ class PageEditorState extends State<PageEditor>
       return;
     }
     await _prepareJournalPage(command);
+    if (!mounted) return;
     final pid = _pageId;
     if (pid == null) return;
     if (command.kind == JournalKind.vector) {
       final payload = command.payload;
       if (payload == null) return;
       final current = await _captureDeleteOp(pid);
+      if (!mounted) return;
       if (current != null) {
         _undoJournal.add(
           JournalCommand(
@@ -2102,6 +2139,7 @@ class PageEditorState extends State<PageEditor>
     if (s == null) return;
     _undoJournal.add(JournalCommand(JournalKind.raster, pageId: pid));
     final dirty = await widget.backend.redo(s);
+    if (!mounted) return;
     if (dirty.isNotEmpty) await _applyInk(dirty, tileSize);
     _scheduleThumbRefresh();
     await _refreshHistory();
@@ -2967,6 +3005,7 @@ class PageEditorState extends State<PageEditor>
   }
 
   Future<void> _saveAndCloseCurrent() async {
+    await _saveChain;
     final s = _surface;
     final pid = _pageId;
     if (pid != null && tiles.loaded.isNotEmpty) {
@@ -3006,6 +3045,9 @@ class PageEditorState extends State<PageEditor>
     _antsPhase.dispose();
     _keyFocus.dispose();
     _hoverPos.dispose();
+    _inlineEditController.dispose();
+    _inlineEditFocus.dispose();
+    vp.dispose();
     _floatingPaste?.dispose();
     _floatingPaste = null;
     for (final img in _pageThumbs.values) {
@@ -4888,7 +4930,9 @@ class PageEditorState extends State<PageEditor>
       tiltX: e.tilt,
       tiltY: 0.0,
     );
-    _feedQ = _feedQ.then((_) => c.feed([sample]));
+    _feedQ = _feedQ
+        .then((_) => c.feed([sample]))
+        .catchError((Object e) => debugPrint('stroke feed failed: $e'));
   }
 
   /// Records pointer-downs for the two-finger rotate gesture (at most two
@@ -4911,10 +4955,16 @@ class PageEditorState extends State<PageEditor>
     _rotPrevLocal[id] = e.localPosition;
   }
 
+  // UX-TOUCH-01: pen AND finger draw (tablet parity). Navigation moved to
+  // explicit techniques: pan tool, pivot-arc two-finger pan (secondary
+  // finger/stylus while the pivot finger holds still — unless the pan tool
+  // is set exclusive), pinch zoom (always on, rotation deliberately removed),
+  // middle-mouse drag and wheel. See DESIGN §6.44.
   bool _isDrawKind(PointerDeviceKind k) =>
       k == PointerDeviceKind.stylus ||
       k == PointerDeviceKind.mouse ||
-      k == PointerDeviceKind.invertedStylus;
+      k == PointerDeviceKind.invertedStylus ||
+      k == PointerDeviceKind.touch;
 
   ToolConfigDto _config({String? toolId}) => ToolConfigDto(
         colorR: (_color.r * 255).round(),
@@ -5027,6 +5077,27 @@ class PageEditorState extends State<PageEditor>
                       Listener(
                         onPointerDown: (e) {
                           _rotatePointerDown(e);
+                          // UX-TOUCH-01 viewport bookkeeping (see fields).
+                          _vpPtr[e.pointer] = e.localPosition;
+                          _vpDown[e.pointer] = e.localPosition;
+                          _vpKind[e.pointer] = e.kind;
+                          if (_vpPtr.length == 2 &&
+                              !_trackpadPanZoom &&
+                              _mode != 'cellEdit' &&
+                              _mode != 'rotate') {
+                            final both = _vpPtr.values.toList();
+                            _arcPan = true;
+                            _pairDist = (both[0] - both[1]).distance;
+                            _pairMid = (both[0] + both[1]) / 2;
+                          }
+                          if (_arcPan) return;
+                          if (_mode == 'pan') {
+                            // Pan tool: one drag moves the page, never strokes.
+                            _userTransformed = true;
+                            _panDrag = true;
+                            _panLast = e.position;
+                            return;
+                          }
                           // The first click while inline-editing only commits
                           // the edit; it does not also act on the canvas.
                           if (_inlineEditTextId != null) {
@@ -5403,6 +5474,7 @@ class PageEditorState extends State<PageEditor>
                           }
                           if (_isDrawKind(e.kind)) {
                             _drawing = true;
+                            _strokePointer = e.pointer;
                             _markInkDirty(); // arm the safety save even if tiles report no dirty rects
                             _clock
                               ..reset()
@@ -5442,6 +5514,52 @@ class PageEditorState extends State<PageEditor>
                         },
                         onPointerMove: (e) {
                           _rotatePointerMove(e);
+                          // UX-TOUCH-01 two-pointer viewport control.
+                          if (_arcPan && _vpPtr.containsKey(e.pointer)) {
+                            final prevLocal = _vpPtr[e.pointer]!;
+                            final moved = e.localPosition - prevLocal;
+                            _vpPtr[e.pointer] = e.localPosition;
+                            if (_vpPtr.length >= 2) {
+                              final both = _vpPtr.entries.take(2).toList();
+                              final p0 = both[0].value, p1 = both[1].value;
+                              final mid = (p0 + p1) / 2;
+                              final dist = (p0 - p1).distance;
+                              // Pinch zoom is always on and never rotates.
+                              final pd = _pairDist;
+                              if (pd != null &&
+                                  dist > 10 &&
+                                  both.every((en) =>
+                                      _vpKind[en.key] ==
+                                      PointerDeviceKind.touch)) {
+                                vp.zoomAt(dist / pd, mid.dx, mid.dy);
+                              }
+                              if (!_panExclusive) {
+                                // Pivot-arc: a still finger plus a moving
+                                // finger/stylus drags the page 1:1 with the
+                                // mover; two wandering fingers pan by midpoint.
+                                const slop = 12.0;
+                                final d0 = (p0 -
+                                            (_vpDown[both[0].key] ?? p0))
+                                        .distance <=
+                                    slop;
+                                final d1 = (p1 -
+                                            (_vpDown[both[1].key] ?? p1))
+                                        .distance <=
+                                    slop;
+                                if (d0 || d1) {
+                                  vp.panBy(moved.dx, moved.dy);
+                                } else {
+                                  final m = _pairMid;
+                                  if (m != null) {
+                                    vp.panBy(mid.dx - m.dx, mid.dy - m.dy);
+                                  }
+                                }
+                              }
+                              _pairDist = dist;
+                              _pairMid = mid;
+                            }
+                            return;
+                          }
                           if (_rotToolDragging) {
                             final c = vp.pageToScreen(
                                 Offset(pageW / 2, pageH / 2));
@@ -5450,6 +5568,7 @@ class PageEditorState extends State<PageEditor>
                               final ang = math.atan2(st.dy, st.dx);
                               setState(() => vp.rotation = _rotToolStartRot +
                                   (ang - _rotToolStartAngle));
+                              vp.notify();
                             }
                             return;
                           }
@@ -5589,6 +5708,14 @@ class PageEditorState extends State<PageEditor>
                           if (_drawing) _feedSample(e);
                         },
                         onPointerUp: (e) {
+                          _vpPtr.remove(e.pointer);
+                          _vpDown.remove(e.pointer);
+                          _vpKind.remove(e.pointer);
+                          if (_vpPtr.length < 2) {
+                            _arcPan = false;
+                            _pairDist = null;
+                            _pairMid = null;
+                          }
                           _rotAnchorStart.remove(e.pointer);
                           _rotPrev.remove(e.pointer);
                           _rotPrevLocal.remove(e.pointer);
@@ -5709,8 +5836,9 @@ class PageEditorState extends State<PageEditor>
                             }
                             return;
                           }
-                          if (_drawing) {
+                          if (_drawing && e.pointer == _strokePointer) {
                             _drawing = false;
+                            _strokePointer = null;
                             final c = _ctrl;
                             if (c != null) {
                               // undo depth refreshes once the stroke closed,
@@ -5746,7 +5874,7 @@ class PageEditorState extends State<PageEditor>
                           // not leave the stroke session open.
                           _panDrag = false;
                           _panLast = null;
-                          if (_drawing) {
+                          if (_drawing && e.pointer == _strokePointer) {
                             _drawing = false;
                             final c = _ctrl;
                             if (c != null) {
@@ -6277,7 +6405,92 @@ class PageEditorState extends State<PageEditor>
               onPressed: widget.onGoHome ?? () => Navigator.of(context).maybePop(),
               icon: const Icon(Icons.home_outlined),
             ),
-            const ScreenRotateButton(),
+            // UX-TOUCH-01 screen tools: pan tool (+ exclusivity selector),
+            // zoom steps, and device orientation live together here.
+            PopupMenuButton<String>(
+              key: const Key('screen-tools-btn'),
+              tooltip: 'Screen tools (pan, zoom, orientation)',
+              icon: Icon(
+                _mode == 'pan'
+                    ? Icons.open_with
+                    : Icons.screenshot_monitor_outlined,
+                color: _mode == 'pan'
+                    ? Theme.of(context).colorScheme.primary
+                    : null,
+              ),
+              itemBuilder: (context) => [
+                PopupMenuItem<String>(
+                  key: const Key('screen-pan-item'),
+                  value: 'pan',
+                  child: Row(
+                    children: [
+                      const Icon(Icons.open_with, size: 20),
+                      const SizedBox(width: 10),
+                      Text(_mode == 'pan' ? 'Pan tool — on' : 'Pan tool'),
+                      const Spacer(),
+                      if (_mode == 'pan')
+                        Icon(
+                          Icons.check,
+                          size: 18,
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                    ],
+                  ),
+                ),
+                CheckedPopupMenuItem<String>(
+                  key: const Key('pan-exclusive-item'),
+                  value: 'exclusive',
+                  checked: _panExclusive,
+                  child: const Text('Require pan tool (no arc pan)'),
+                ),
+                const PopupMenuDivider(),
+                const PopupMenuItem<String>(
+                  key: Key('screen-zoom-in-item'),
+                  value: 'zoom_in',
+                  child: Row(
+                    children: [
+                      Icon(Icons.zoom_in, size: 20),
+                      SizedBox(width: 10),
+                      Text('Zoom in'),
+                    ],
+                  ),
+                ),
+                const PopupMenuItem<String>(
+                  key: Key('screen-zoom-out-item'),
+                  value: 'zoom_out',
+                  child: Row(
+                    children: [
+                      Icon(Icons.zoom_out, size: 20),
+                      SizedBox(width: 10),
+                      Text('Zoom out'),
+                    ],
+                  ),
+                ),
+                const PopupMenuDivider(),
+                const PopupMenuItem<String>(
+                  child: ScreenRotateButton(),
+                ),
+              ],
+              onSelected: (v) {
+                switch (v) {
+                  case 'pan':
+                    setState(() => _mode = _mode == 'pan' ? 'select' : 'pan');
+                  case 'zoom_in':
+                    _zoomStep(1.25);
+                  case 'zoom_out':
+                    _zoomStep(1 / 1.25);
+                  case 'exclusive':
+                    setState(() => _panExclusive = !_panExclusive);
+                    unawaited(() async {
+                      try {
+                        await appSettingsWrite(
+                            key: 'viewport.panExclusive',
+                            value: _panExclusive ? 'true' : 'false');
+                      } catch (_) {/* session-only */}
+                    }());
+                }
+              },
+            ),
             IconButton(
               key: const Key('rotate-tool-btn'),
               tooltip: 'Rotate — drag the page around its centre',
@@ -6313,11 +6526,6 @@ class PageEditorState extends State<PageEditor>
               tooltip: 'Page setup',
               onPressed: _pageId == null ? null : _openPageSetup,
               icon: const Icon(Icons.tune),
-            ),
-            IconButton(
-              tooltip: 'Zoom out (Ctrl+-)',
-              onPressed: () => _zoomStep(1 / 1.25),
-              icon: const Icon(Icons.zoom_out),
             ),
             ListenableBuilder(
               listenable: vp,
@@ -9833,9 +10041,12 @@ class _ExportDialogState extends State<_ExportDialog> {
               _format, _quality.round(),
               paper: _paper, bleed: _bleed);
       final path = await writeTempExport(f);
-      await widget.shareBackend.share(
-          path, f.mime, 'Sketchist export: ${widget.book.title}');
-      await cleanupTempExport(path);
+      try {
+        await widget.shareBackend.share(
+            path, f.mime, 'Sketchist export: ${widget.book.title}');
+      } finally {
+        await cleanupTempExport(path);
+      }
       if (!mounted) return;
       setState(() => _report = 'Handed to share sheet: $path');
     } on UnimplementedError {

@@ -111,6 +111,15 @@ pub(crate) fn config_dir() -> PathBuf {
             return p;
         }
     }
+    // iOS sandbox denies custom dot-directories at the container home root;
+    // Library/Application Support is the sanctioned private-data location.
+    #[cfg(target_os = "ios")]
+    if let Ok(h) = std::env::var("HOME") {
+        return PathBuf::from(h)
+            .join("Library")
+            .join("Application Support")
+            .join("sketchist");
+    }
     let dir = xdg_config_dir_for("sketchist", ".sketchist-config");
     static MIGRATED: OnceLock<()> = OnceLock::new();
     MIGRATED.get_or_init(|| {
@@ -169,6 +178,13 @@ pub fn app_settings_write(key: String, value: String) -> bool {
 }
 
 fn default_root() -> PathBuf {
+    // iOS: user-visible books belong in the sandbox Documents directory
+    // (Files.app / Finder / share dialogs surface it; see Info.plist
+    // UIFileSharingEnabled). XDG layout is invisible to the user there.
+    #[cfg(target_os = "ios")]
+    if let Ok(h) = std::env::var("HOME") {
+        return PathBuf::from(h).join("Documents").join("Sketchist");
+    }
     if let Ok(x) = std::env::var("XDG_DATA_HOME") {
         if !x.is_empty() {
             return PathBuf::from(x).join("sketchist");
@@ -686,7 +702,11 @@ pub fn page_set_setup(
     border_width: f64,
     border_color: String,
 ) -> bool {
-    if !sketchist_storage::valid_id(&book_id) || !sketchist_storage::valid_id(&page_id) {
+    if !sketchist_storage::valid_id(&book_id)
+        || !sketchist_storage::valid_id(&page_id)
+        || !gutter.is_finite()
+        || !border_width.is_finite()
+    {
         return false;
     }
     library(|l| {
@@ -1002,15 +1022,20 @@ pub fn doc_page_open(book_id: String, page_id: String) -> u32 {
         return 0;
     }
     let doc = page_doc_id(&book_id, &page_id);
-    let surface = crate::surface::surface_open(1600, 2200);
+    let mut grid = sketchist_core::raster::TileGrid::new(
+        sketchist_core::raster::PageSize {
+            width: 1600,
+            height: 2200,
+        },
+        256,
+    );
+    with_local_store(|store| {
+        PagePersistence::load(&mut grid, store, &doc);
+    });
+    let surface = crate::surface::surface_insert(grid);
     if surface == 0 {
         return 0;
     }
-    with_local_store(|store| {
-        crate::surface::with_grid(surface, |grid| {
-            PagePersistence::load(grid, store, &doc);
-        });
-    });
     crate::stroke::load_history_for_surface(surface, &doc);
     surface
 }
@@ -1022,20 +1047,24 @@ pub fn doc_page_save(surface: u32, book_id: String, page_id: String) -> bool {
         return false;
     }
     let doc = page_doc_id(&book_id, &page_id);
-    let tiles_ok = crate::surface::with_grid(surface, |grid| {
+    // Snapshot dirty tiles under the surface lock, then release it BEFORE
+    // acquiring the local-store lock to prevent lock-order deadlocks.
+    let pending = crate::surface::with_grid(surface, |grid| {
         // save_pending (not the upload drain set): stroke_push/page_stamp
         // drain `dirty` for Dart uploads; saves track their own pending set.
         let keys = grid.take_save_pending();
         if keys.is_empty() {
-            return true;
+            return None;
         }
-        with_local_store(|store| {
-            let mut persist = PagePersistence::new(&doc);
-            persist.mark_dirty(grid, &keys);
-            persist.save_now(store)
-        })
-    })
-    .unwrap_or(false);
+        let mut persist = PagePersistence::new(&doc);
+        persist.mark_dirty(grid, &keys);
+        Some(persist)
+    });
+    let tiles_ok = match pending {
+        None => false,
+        Some(None) => true,
+        Some(Some(mut persist)) => with_local_store(|store| persist.save_now(store)),
+    };
     if tiles_ok {
         crate::stroke::save_history_for_surface(surface, &doc);
     }
