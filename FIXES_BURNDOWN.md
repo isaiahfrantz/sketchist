@@ -109,6 +109,32 @@ A item is complete only when its code/tests land, affected active documentation 
 - Prevented empty-book writes on serialization failure, added restore-tile length checks, and validated object IDs.
 - Remaining reviewer findings are still open; this is not a full-project completion claim.
 
+## GDRIVE-SYNC milestone (approved 2026-12-31 — see DESIGN §11)
+
+Real background sync of books to each user's own Google Drive via OAuth.
+Prereqs DONE: Google Cloud project `sketchist` (#590433128629), Drive API enabled,
+scope plan `drive.file`, iOS + Desktop OAuth client IDs recorded in DESIGN §11.
+
+1. **Confirm publishing status = Published** (Google Auth Platform → Audience).
+   Testing mode ⇒ refresh tokens expire every 7 days — unacceptable for sync.
+2. iOS: `ASWebAuthenticationSession` consent flow (custom-scheme redirect
+   `com.googleusercontent.apps.<ios-client>:/Auth/oauth2callback`).
+3. Desktop/Linux dev: PKCE loopback listener flow (desktop client).
+4. Token lifecycle in Rust `providers.rs`: store access+refresh (0600,
+   existing credential pattern), silent refresh, revoke-on-remove.
+5. Drive REST transport behind `ProviderKind::GoogleDrive` (stub today:
+   "needs an access token"): `.books/` manifest mapping, folder-id field,
+   resumable uploads for rasters, delta-style listing; reuse WebDAV/SFTP
+   sync-engine semantics + bounded staging.
+6. UX: Add-storage → Google Drive shows real account chooser after first
+   sign-in ("Connect… isaiah@…"), sign-out revokes.
+7. Tests: provider contract tests against a fake Drive HTTP surface;
+   token-refresh and path-sandbox cases; no network in unit tests.
+
+Non-goals this milestone: shared/team drives, other providers' OAuth
+(Dropbox et al.) beyond existing WebDAV, Google verification paperwork
+(before store release), migrating clients to another publisher account.
+
 ## Explicitly deferred until design work
 
 The unified undo journal and asynchronous FFI migration are architectural changes, not one-line patches. They remain open rather than being partially hidden behind unrelated fixes. Real stylus/device validation and golden-image/E2E coverage remain separate backlog items.
