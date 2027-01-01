@@ -190,25 +190,32 @@ class _BookSyncDialogState extends State<BookSyncDialog> {
     final messages = <String>[];
     final errors = <String>[];
     final trace = <String>[];
-    for (final b in targets) {
-      final force = b.remoteExists && b.localSha256 != b.remoteSha256;
-      final res = await widget.providers.pushBook(b.bookId, force: force);
-      trace.addAll(res.trace);
-      if (res.ok) {
-        messages.add(res.message.isNotEmpty ? res.message : 'Pushed ${b.title}');
-      } else {
-        errors.addAll(res.errors.isEmpty ? ['Push failed for ${b.title}'] : res.errors);
+    try {
+      for (final b in targets) {
+        final force = b.remoteExists && b.localSha256 != b.remoteSha256;
+        final res = await widget.providers.pushBook(b.bookId, force: force);
+        trace.addAll(res.trace);
+        if (res.ok) {
+          messages.add(res.message.isNotEmpty ? res.message : 'Pushed ${b.title}');
+        } else {
+          errors.addAll(res.errors.isEmpty ? ['Push failed for ${b.title}'] : res.errors);
+        }
+      }
+    } catch (e) {
+      errors.add('Push failed: $e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _hasError = errors.isNotEmpty;
+          _report = errors.isNotEmpty
+              ? 'Errors: ${errors.join("; ")}'
+              : messages.join(' · ');
+          _trace = trace;
+        });
       }
     }
     if (!mounted) return;
-    setState(() {
-      _busy = false;
-      _hasError = errors.isNotEmpty;
-      _report = errors.isNotEmpty
-          ? 'Errors: ${errors.join("; ")}'
-          : messages.join(' · ');
-      _trace = trace;
-    });
     await _refresh(keepReport: true);
   }
 
@@ -225,33 +232,40 @@ class _BookSyncDialogState extends State<BookSyncDialog> {
     final messages = <String>[];
     final errors = <String>[];
     final trace = <String>[];
-    for (final b in targets) {
-      final cid = _selectedCopyByBook[b.bookId];
-      final force = b.localExists &&
-          (b.status == 'localNewer' ||
-              b.status == 'diverged' ||
-              (cid != null && cid.isNotEmpty));
-      final res = await widget.providers.pullBook(
-        b.bookId,
-        copyId: (cid == null || cid.isEmpty) ? null : cid,
-        force: force,
-      );
-      trace.addAll(res.trace);
-      if (res.ok) {
-        messages.add(res.message.isNotEmpty ? res.message : 'Pulled ${b.title}');
-      } else {
-        errors.addAll(res.errors.isEmpty ? ['Pull failed for ${b.title}'] : res.errors);
+    try {
+      for (final b in targets) {
+        final cid = _selectedCopyByBook[b.bookId];
+        final force = b.localExists &&
+            (b.status == 'localNewer' ||
+                b.status == 'diverged' ||
+                (cid != null && cid.isNotEmpty));
+        final res = await widget.providers.pullBook(
+          b.bookId,
+          copyId: (cid == null || cid.isEmpty) ? null : cid,
+          force: force,
+        );
+        trace.addAll(res.trace);
+        if (res.ok) {
+          messages.add(res.message.isNotEmpty ? res.message : 'Pulled ${b.title}');
+        } else {
+          errors.addAll(res.errors.isEmpty ? ['Pull failed for ${b.title}'] : res.errors);
+        }
+      }
+    } catch (e) {
+      errors.add('Pull failed: $e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _hasError = errors.isNotEmpty;
+          _report = errors.isNotEmpty
+              ? 'Errors: ${errors.join("; ")}'
+              : messages.join(' · ');
+          _trace = trace;
+        });
       }
     }
     if (!mounted) return;
-    setState(() {
-      _busy = false;
-      _hasError = errors.isNotEmpty;
-      _report = errors.isNotEmpty
-          ? 'Errors: ${errors.join("; ")}'
-          : messages.join(' · ');
-      _trace = trace;
-    });
     await _refresh(keepReport: true);
   }
 
@@ -281,20 +295,31 @@ class _BookSyncDialogState extends State<BookSyncDialog> {
       _hasError = false;
       _trace = const [];
     });
-    final res = await widget.providers.pullBook(
-      b.bookId,
-      copyId: cid.isEmpty ? null : cid,
-      pullAsTitle: newTitle.trim(),
-    );
+    try {
+      final res = await widget.providers.pullBook(
+        b.bookId,
+        copyId: cid.isEmpty ? null : cid,
+        pullAsTitle: newTitle.trim(),
+      );
+      if (!mounted) return;
+      setState(() {
+        _hasError = !res.ok;
+        _report = res.ok
+            ? res.message
+            : (res.errors.isNotEmpty ? res.errors.join('; ') : 'Pull as failed');
+        _trace = res.trace;
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _hasError = true;
+          _report = 'Pull as failed: $e';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
     if (!mounted) return;
-    setState(() {
-      _busy = false;
-      _hasError = !res.ok;
-      _report = res.ok
-          ? res.message
-          : (res.errors.isNotEmpty ? res.errors.join('; ') : 'Pull as failed');
-      _trace = res.trace;
-    });
     await _refresh(keepReport: true);
   }
 
@@ -334,24 +359,31 @@ class _BookSyncDialogState extends State<BookSyncDialog> {
     final messages = <String>[];
     final errors = <String>[];
     final trace = <String>[];
-    for (final b in targets) {
-      final res = await widget.providers.offloadBook(b.bookId);
-      trace.addAll(res.trace);
-      if (res.ok) {
-        messages.add(res.message.isNotEmpty ? res.message : 'Offloaded ${b.title}');
-      } else {
-        errors.addAll(res.errors.isEmpty ? ['Offload failed for ${b.title}'] : res.errors);
+    try {
+      for (final b in targets) {
+        final res = await widget.providers.offloadBook(b.bookId);
+        trace.addAll(res.trace);
+        if (res.ok) {
+          messages.add(res.message.isNotEmpty ? res.message : 'Offloaded ${b.title}');
+        } else {
+          errors.addAll(res.errors.isEmpty ? ['Offload failed for ${b.title}'] : res.errors);
+        }
+      }
+    } catch (e) {
+      errors.add('Offload failed: $e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _hasError = errors.isNotEmpty;
+          _report = errors.isNotEmpty
+              ? 'Errors: ${errors.join("; ")}'
+              : messages.join(' · ');
+          _trace = trace;
+        });
       }
     }
     if (!mounted) return;
-    setState(() {
-      _busy = false;
-      _hasError = errors.isNotEmpty;
-      _report = errors.isNotEmpty
-          ? 'Errors: ${errors.join("; ")}'
-          : messages.join(' · ');
-      _trace = trace;
-    });
     await _refresh(keepReport: true);
   }
 
@@ -376,28 +408,35 @@ class _BookSyncDialogState extends State<BookSyncDialog> {
     });
     final msgs = <String>[];
     final errs = <String>[];
-    if (res.deleteLocal && b.localExists && widget.onDeleteLocalBook != null) {
-      await widget.onDeleteLocalBook!(b.bookId);
-      msgs.add('Removed local "${b.title}"');
-    }
-    if (res.remoteCopyIds.isNotEmpty) {
-      final del = await widget.providers.deleteRemoteCopies(
-        b.bookId,
-        res.remoteCopyIds,
-      );
-      if (del.ok) {
-        msgs.add(del.message);
-      } else {
-        errs.addAll(del.errors);
+    try {
+      if (res.deleteLocal && b.localExists && widget.onDeleteLocalBook != null) {
+        await widget.onDeleteLocalBook!(b.bookId);
+        msgs.add('Removed local "${b.title}"');
       }
-      _trace = del.trace;
+      if (res.remoteCopyIds.isNotEmpty) {
+        final del = await widget.providers.deleteRemoteCopies(
+          b.bookId,
+          res.remoteCopyIds,
+        );
+        if (del.ok) {
+          msgs.add(del.message);
+        } else {
+          errs.addAll(del.errors);
+        }
+        _trace = del.trace;
+      }
+    } catch (e) {
+      errs.add('Delete failed: $e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _hasError = errs.isNotEmpty;
+          _report = errs.isNotEmpty ? errs.join('; ') : msgs.join(' · ');
+        });
+      }
     }
     if (!mounted) return;
-    setState(() {
-      _busy = false;
-      _hasError = errs.isNotEmpty;
-      _report = errs.isNotEmpty ? errs.join('; ') : msgs.join(' · ');
-    });
     await _refresh(keepReport: true);
   }
 

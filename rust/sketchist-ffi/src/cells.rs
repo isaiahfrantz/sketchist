@@ -331,9 +331,8 @@ pub fn cells_clip_page(
         }
     }
     crate::surface::with_grid(surface, |grid| {
-        let keys = grid.clip_inside(&allow, bw as usize, (bx, by, bw, bh));
-        let imgs = grid.snapshot_tiles(&keys);
-        crate::stroke::dirty_from_images(&imgs)
+        let _ = grid.clip_inside(&allow, bw as usize, (bx, by, bw, bh));
+        crate::stroke::drain_dirty(grid)
     })
     .unwrap_or_default()
 }
@@ -348,8 +347,16 @@ pub(crate) fn parse_cell_shape(v: &serde_json::Value) -> Option<CellShape> {
         "freehand" => CellShapeKind::Freehand,
         _ => CellShapeKind::Rect,
     };
+    const MAX_POINTS: usize = 4096;
+    const MAX_COORD: f64 = 100_000.0;
     let pts: Vec<Pt> = if let Some(flat) = v.get("points").and_then(|p| p.as_array()) {
-        let nums: Vec<f64> = flat.iter().map(|n| n.as_f64().unwrap_or(0.0)).collect();
+        if flat.len() % 2 != 0 || flat.len() / 2 > MAX_POINTS {
+            return None;
+        }
+        let nums: Vec<f64> = flat.iter().map(|n| n.as_f64().unwrap_or(f64::NAN)).collect();
+        if nums.iter().any(|n| !n.is_finite() || n.abs() > MAX_COORD) {
+            return None;
+        }
         nums.as_chunks::<2>().0.iter().map(|p| Pt { x: p[0], y: p[1] }).collect()
     } else if let (Some(x), Some(y), Some(w), Some(h)) = (
         v.get("x").and_then(|n| n.as_f64()),
@@ -361,7 +368,15 @@ pub(crate) fn parse_cell_shape(v: &serde_json::Value) -> Option<CellShape> {
     } else {
         return None;
     };
-    if pts.len() < 2 {
+    if pts.len() < 2
+        || pts.len() > MAX_POINTS
+        || pts.iter().any(|p| {
+            !p.x.is_finite()
+                || !p.y.is_finite()
+                || p.x.abs() > MAX_COORD
+                || p.y.abs() > MAX_COORD
+        })
+    {
         return None;
     }
     Some(CellShape { kind, points: pts })
@@ -384,7 +399,7 @@ pub fn cells_apply_template(
         let page = file.pages.get_mut(&page_id)?;
         let mut ids = Vec::new();
         for c in (tmpl.make)(CELL_PAGE_W, CELL_PAGE_H) {
-            let id = format!("cell-{}", crate::library::next_cell_index(&page.cells) + 1);
+            let id = crate::library::allocate_cell_id(l, &book_id, &page_id, &page.cells);
             ids.push(id.clone());
             let sj = shape_to_json(&c.shape);
             page.cells.push(serde_json::json!({
@@ -594,7 +609,11 @@ pub fn cells_add_shape(
         return None;
     }
     let shape_kind = shape_kind_of(&kind)?;
-    if points.is_empty() || points.len() % 2 != 0 {
+    if points.is_empty()
+        || points.len() % 2 != 0
+        || points.len() > 16_384
+        || !points.iter().all(|v| v.is_finite() && v.abs() <= 100_000.0)
+    {
         return None;
     }
     let shape = CellShape {
@@ -607,7 +626,7 @@ pub fn cells_add_shape(
     crate::library::library(|l| {
         let mut file = l.load_book(&book_id)?;
         let page = file.pages.get_mut(&page_id)?;
-        let id = format!("cell-{}", crate::library::next_cell_index(&page.cells) + 1);
+        let id = crate::library::allocate_cell_id(l, &book_id, &page_id, &page.cells);
         let sj = shape_to_json(&shape);
         page.cells.push(serde_json::json!({
             "id": id,
@@ -659,7 +678,7 @@ pub fn cells_add_grid(
         let page = file.pages.get_mut(&page_id)?;
         let mut ids = Vec::new();
         for shape in &shapes {
-            let id = format!("cell-{}", crate::library::next_cell_index(&page.cells) + 1);
+            let id = crate::library::allocate_cell_id(l, &book_id, &page_id, &page.cells);
             ids.push(id.clone());
             let sj = shape_to_json(shape);
             page.cells.push(serde_json::json!({
@@ -723,6 +742,9 @@ pub fn cells_move_vertex(
             w: CELL_PAGE_W,
             h: CELL_PAGE_H,
         };
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
         pts[index as usize] = cg::clamp_point_to_box(Pt { x, y }, page_box);
         let next_kind = if parsed.kind == CellShapeKind::Rect {
             CellShapeKind::Polygon

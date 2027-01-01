@@ -19,7 +19,7 @@ class TopObjectsPainter extends CustomPainter {
     this.onTopFilter,
     this.hoveredId,
     this.editingTextId,
-  });
+  }) : super(repaint: vp);
 
   final List<BalloonSpec> balloons;
   final List<TextFieldSpec> texts;

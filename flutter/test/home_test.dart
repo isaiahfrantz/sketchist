@@ -362,9 +362,10 @@ class FakeProvidersBackend implements ProvidersBackend {
 }
 
 class FakeLibraryBackend implements LibraryBackend {
-  FakeLibraryBackend({this.isConfigured = false});
+  FakeLibraryBackend({this.isConfigured = false, this.failConfigure = false});
 
   bool isConfigured;
+  bool failConfigure;
   String configuredRoot = '/fake/root';
   final List<BookMetaDto> books = [];
   final Map<String, List<PageRefDto>> pagesByBook = {};
@@ -412,6 +413,7 @@ class FakeLibraryBackend implements LibraryBackend {
 
   @override
   Future<bool> configureStorage(String r) async {
+    if (failConfigure) return false;
     configuredRoot = r;
     isConfigured = true;
     return true;
@@ -538,6 +540,14 @@ class FakeLibraryBackend implements LibraryBackend {
     final before = list.length;
     list.removeWhere((s) => s.contains('"id":"$cellId"'));
     return list.length != before;
+  }
+
+  @override
+  Future<bool> restoreDeletedCell(
+      String bookId, String pageId, String cellId) async {
+    // The widget fake intentionally exercises the JSON compatibility path.
+    // Native snapshot restoration is covered by the Rust FFI round-trip test.
+    return false;
   }
 
   @override
@@ -997,20 +1007,31 @@ class FakeStampBackend implements StampBackend {
 }
 
 void main() {
-  testWidgets('first run asks to configure storage, then shows the shelf',
+  testWidgets('first run provisions the default root silently (UX-TOUCH-01)',
       (tester) async {
     final lib = FakeLibraryBackend();
     await tester.pumpWidget(MaterialApp(home: HomeGate(library: lib)));
     await tester.pumpAndSettle();
-    expect(find.text('Welcome to Sketchist'), findsOneWidget);
-    // default root prefilled from the backend
-    expect(find.text('/fake/default'), findsOneWidget);
-    await tester.tap(find.text('Configure storage'));
-    await tester.pumpAndSettle();
+    // No welcome prompt on a fresh start: defaults are provisioned and the
+    // shelf opens directly (no-first-run-prompt).
+    expect(find.text('Welcome to Sketchist'), findsNothing);
     expect(find.text('Your books'), findsOneWidget);
     expect(find.text('No books yet — create your first one.'), findsOneWidget);
     expect(lib.isConfigured, isTrue);
     expect(lib.configuredRoot, '/fake/default');
+  });
+
+  testWidgets('welcome editor remains the fallback when provisioning fails',
+      (tester) async {
+    final lib = FakeLibraryBackend(failConfigure: true);
+    await tester.pumpWidget(MaterialApp(home: HomeGate(library: lib)));
+    await tester.pumpAndSettle();
+    expect(find.text('Welcome to Sketchist'), findsOneWidget);
+    expect(find.text('/fake/default'), findsOneWidget);
+    lib.failConfigure = false;
+    await tester.tap(find.text('Configure storage'));
+    await tester.pumpAndSettle();
+    expect(find.text('Your books'), findsOneWidget);
   });
 
   testWidgets('shelf creates and lists books', (tester) async {
@@ -1487,20 +1508,24 @@ void main() {
     expect(backend.floodCalls, isNotEmpty);
     await tester.tap(find.byTooltip('Pencil'));
     await tester.pumpAndSettle();
-    // mouse kind: `_isDrawKind` accepts stylus/mouse/inverted-stylus only
+    // UX-TOUCH-01: with touch drawable, the fill tap above arms §6.39
+    // double-press (stamp clocks are frozen in tests), so start the stroke
+    // beyond the double radius — mouse/stylus/finger all draw now.
     final gesture = await tester.startGesture(
-      Offset(canvas.left + 80, canvas.top + 80),
+      Offset(canvas.left + 400, canvas.top + 300),
       kind: PointerDeviceKind.mouse,
     );
+    await gesture.moveBy(const Offset(4, 4));
     await gesture.up();
     await tester.pumpAndSettle();
     expect(backend.floodCalls, hasLength(1), reason: 'no flood after switch');
     expect(backend.begunTools, contains('core.pencil'));
   });
 
-  testWidgets(
-      '1-finger touch draws, 2-finger pans & pinch-zooms, palm is rejected during stylus, and Stylus-only toggle switches 1-finger to pan',
+  testWidgets('finger does not pan; pinch zooms without rotation',
       (tester) async {
+    // UX-TOUCH-01: pen/finger draw; navigation is the pan tool, pivot-arc
+    // two-finger pan (non-exclusive), and pinch zoom that never rotates.
     tester.view.physicalSize = const Size(1600, 1000);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -1519,6 +1544,7 @@ void main() {
           book: book,
           backend: backend,
           library: FakeLibraryBackend(isConfigured: true),
+          selectionBackend: FakeSelectionBackend(),
           viewport: vp,
           toolLoader: () async => const [
             ToolDto(
@@ -1539,88 +1565,49 @@ void main() {
     await tester.pumpAndSettle();
     final canvas = tester.getRect(find.byType(RasterPane));
     final center = canvas.center;
-
-    // 1. Default mode: 1-finger touch draws instead of moving the page.
-    final beforeDraw = Offset(vp.offsetX, vp.offsetY);
-    final finger = await tester.startGesture(center);
-    await finger.moveBy(const Offset(40, 30));
-    await finger.moveBy(const Offset(40, 30));
-    await finger.up();
-    await tester.pumpAndSettle();
-    expect(backend.pushes, isNotEmpty,
-        reason: '1-finger touch draws when a pen tool is selected');
-    expect(vp.offsetX, closeTo(beforeDraw.dx, 0.5),
-        reason: '1-finger drawing must not pan the page');
-    expect(vp.offsetY, closeTo(beforeDraw.dy, 0.5));
-
-    // 2. Two-finger touch pans AND pinch-zooms the canvas.
-    final beforePan = Offset(vp.offsetX, vp.offsetY);
-    final p1 = await tester.startGesture(center + const Offset(-40, 0));
-    final p2 = await tester.startGesture(center + const Offset(40, 0));
-    await p1.moveBy(const Offset(60, 40));
-    await p2.moveBy(const Offset(60, 40));
-    await p1.up();
-    await p2.up();
-    await tester.pumpAndSettle();
-    expect(vp.offsetX - beforePan.dx, closeTo(60, 4),
-        reason: 'two-finger drag right pans the page right');
-    expect(vp.offsetY - beforePan.dy, closeTo(40, 4));
-
-    final s0 = vp.scale;
-    final z1 = await tester.startGesture(center + const Offset(-60, 0));
-    final z2 = await tester.startGesture(center + const Offset(60, 0));
-    await z1.moveBy(const Offset(-40, 0));
-    await z2.moveBy(const Offset(40, 0));
-    await z1.up();
-    await z2.up();
-    await tester.pumpAndSettle();
-    expect(vp.scale, greaterThan(s0), reason: 'two-finger pinch out zooms in');
-
-    // 3. Apple Pencil + simultaneous resting palm: draws without panning and
-    //    lifting the palm does not cut off the stylus stroke.
-    final pushesBeforeStylus = backend.pushes.length;
-    final beforeStylus = Offset(vp.offsetX, vp.offsetY);
-    final stylus = await tester.startGesture(
-      center,
-      kind: PointerDeviceKind.stylus,
-    );
-    final palm = await tester.startGesture(
-      center + const Offset(80, 80),
-      kind: PointerDeviceKind.touch,
-    );
-    await palm.moveBy(const Offset(50, 50));
-    await stylus.moveBy(const Offset(30, 10));
-    await palm.up();
-    await stylus.moveBy(const Offset(30, 10));
-    await stylus.up();
-    await tester.pumpAndSettle();
-    expect(backend.pushes.length, greaterThan(pushesBeforeStylus + 1),
-        reason: 'stylus continues feeding samples after palm lifts');
-    expect(vp.offsetX, closeTo(beforeStylus.dx, 0.5),
-        reason: 'resting palm must not pan the page during a stylus stroke');
-    expect(vp.offsetY, closeTo(beforeStylus.dy, 0.5));
-
-    // 4. Enable "Stylus only (palm rejection)" in Shortcuts & settings:
-    //    1-finger touch now pans without drawing, while stylus still draws.
-    await tester.tap(find.byTooltip('Shortcuts & settings'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('stylus-only-toggle')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Close'));
-    await tester.pumpAndSettle();
-
-    final pushesBeforePan = backend.pushes.length;
-    final beforeTouchPan = Offset(vp.offsetX, vp.offsetY);
+    // A single finger never pans (it draws / box-selects in place).
+    final before = Offset(vp.offsetX, vp.offsetY);
     final pan = await tester.startGesture(center);
     await pan.moveBy(const Offset(40, 30));
     await pan.moveBy(const Offset(40, 30));
     await pan.up();
-    await tester.pumpAndSettle();
-    expect(backend.pushes.length, pushesBeforePan,
-        reason: 'touch must not draw when Stylus-only mode is enabled');
-    expect(vp.offsetX - beforeTouchPan.dx, closeTo(80, 4),
-        reason: '1-finger touch pans when Stylus-only mode is enabled');
-    expect(vp.offsetY - beforeTouchPan.dy, closeTo(60, 4));
+    await tester.pump();
+    expect(vp.offsetX - before.dx, closeTo(0, 2),
+        reason: 'finger drag must not pan — fingers draw');
+    expect(vp.offsetY - before.dy, closeTo(0, 2));
+    // two-finger pinch zooms in and must not rotate the page
+    final s0 = vp.scale;
+    final r0 = vp.rotation;
+    final p1 =
+        await tester.startGesture(center + const Offset(-60, 0));
+    final p2 =
+        await tester.startGesture(center + const Offset(60, 0));
+    await p1.moveBy(const Offset(-40, 0));
+    await p2.moveBy(const Offset(40, 0));
+    await p1.up();
+    await p2.up();
+    await tester.pump();
+    expect(vp.scale, greaterThan(s0), reason: 'pinch out zooms in');
+    expect(vp.rotation, closeTo(r0, 1e-9),
+        reason: 'pinch must never rotate the page');
+    // Exclusive pan selector ON (default): still pivot finger + moving
+    // second finger does NOT pan.
+    final b2 = Offset(vp.offsetX, vp.offsetY);
+    final s2 = vp.scale;
+    final f1 = await tester.startGesture(center);
+    final f2 = await tester.startGesture(center + const Offset(70, 0));
+    // Swing along an arc about the pivot so the pinch radius stays neutral.
+    for (var deg = 6; deg <= 42; deg += 6) {
+      final off = Offset.fromDirection(deg * 0.017453292519943295, 70);
+      await f2.moveTo(center + off);
+    }
+    await f1.up();
+    await f2.up();
+    await tester.pump();
+    expect(vp.scale, closeTo(s2, 0.06),
+        reason: 'arc motion keeps pinch radius neutral');
+    expect(vp.offsetX - b2.dx, closeTo(0, 2),
+        reason: 'exclusive default disables arc pan');
   });
 
   testWidgets('wheel pans the page; ctrl+wheel zooms at the cursor',
@@ -3765,6 +3752,9 @@ void main() {
     // Open book -> rotation persists on drawing page, and its rotate button toggles back.
     await tester.tap(find.text('Book 1'));
     await tester.pumpAndSettle();
+    // UX-TOUCH-01: orientation now lives in the editor's screen-tools menu.
+    await tester.tap(find.byKey(const Key('screen-tools-btn')));
+    await tester.pumpAndSettle();
     expect(find.byKey(const Key('screen-rotate-btn')), findsOneWidget);
     expect(desktopCtrl.quarterTurns, 1);
 
@@ -4131,6 +4121,18 @@ void main() {
     );
     expect(
       bundledRustLibraryPath(
+        '/var/containers/Bundle/Application/UUID/Runner.app/Runner',
+        isLinux: false,
+        isMacOS: false,
+        isWindows: false,
+        isIOS: true,
+        fileExists: (p) => p ==
+            '/var/containers/Bundle/Application/UUID/Runner.app/Frameworks/libsketchist_ffi.dylib',
+      ),
+      '/var/containers/Bundle/Application/UUID/Runner.app/Frameworks/libsketchist_ffi.dylib',
+    );
+    expect(
+      bundledRustLibraryPath(
         r'C:\Apps\GutterPen\gutterpen.exe',
         isLinux: false,
         isMacOS: false,
@@ -4185,7 +4187,9 @@ void main() {
     await tester.tap(find.text('Retry'));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey<String>('home-gate-error')), findsNothing);
-    expect(find.text('Welcome to Sketchist'), findsOneWidget);
+    // UX-TOUCH-01: recovery provisions the default root silently, so the
+    // retry lands on the shelf instead of the welcome editor.
+    expect(find.text('Your books'), findsOneWidget);
   });
 
   testWidgets('BookshelfScreen shows a SnackBar when createBook fails',
@@ -4986,6 +4990,7 @@ void main() {
   testWidgets('ctrl+delete removes selected balloon; undo/redo restores',
       (tester) async {
     final lettering = FakeLetteringBackend();
+    final backend = _TrackedFakeRasterBackend();
     final lib = FakeLibraryBackend(isConfigured: true);
     const book = BookMetaDto(
       id: 'b1',
@@ -4997,7 +5002,7 @@ void main() {
       MaterialApp(
         home: EditorShell(
           book: book,
-          backend: FakeRasterBackend(),
+          backend: backend,
           library: lib,
           lettering: lettering,
           selectionBackend: FakeSelectionBackend(),
@@ -5038,11 +5043,32 @@ void main() {
     await tester.pumpAndSettle();
     expect(objCount(), 0, reason: 'ctrl+delete removes the selection');
 
-    // Ctrl+Z restores it exactly; Ctrl+Shift+Z re-deletes.
+    // Draw after the deletion. The newest operation is raster, so the first
+    // undo must remove that stroke rather than restore the older deletion.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyB);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyB);
+    await tester.pumpAndSettle();
+    final drawCanvas = tester.getRect(find.byType(RasterPane));
+    final stroke = await tester.startGesture(
+      drawCanvas.center + const Offset(80, 60),
+      kind: PointerDeviceKind.mouse,
+    );
+    await stroke.moveTo(drawCanvas.center + const Offset(130, 100));
+    await stroke.up();
+    await tester.pumpAndSettle();
+    expect(backend.begunTools, contains('core.pen'));
+
+    await chord([LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyZ]);
+    await tester.pumpAndSettle();
+    expect(backend.undoCalls, hasLength(1));
+    expect(objCount(), 0,
+        reason: 'the raster stroke is undone before the older deletion');
+
+    // A second undo reaches the vector deletion and restores balloon + child.
     await chord([LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyZ]);
     await tester.pumpAndSettle();
     expect(objCount(), 2,
-        reason: 'undo restores the deleted balloon + its child lettering');
+        reason: 'the second undo restores the deleted balloon + its child lettering');
     await chord([
       LogicalKeyboardKey.controlLeft,
       LogicalKeyboardKey.shiftLeft,

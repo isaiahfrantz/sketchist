@@ -37,7 +37,9 @@ String? bundledRustLibraryPath(
       '$exeDir/../Frameworks/libsketchist_ffi.dylib',
       '$exeDir/libsketchist_ffi.dylib',
     ],
+    // On iOS the executable sits directly inside the .app bundle.
     if (ios) ...[
+      '$exeDir/Frameworks/libsketchist_ffi.dylib',
       '$exeDir/Frameworks/sketchist_ffi.framework/sketchist_ffi',
     ],
     if (win) ...[

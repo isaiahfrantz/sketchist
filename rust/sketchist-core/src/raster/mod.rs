@@ -679,14 +679,22 @@ impl TileGrid {
                 if x1 <= bx || x0 >= bx + bw {
                     continue;
                 }
-                let tile = self.get_tile_mut(tx, ty);
+                let i = self.idx(tx, ty);
+                let Some(tile) = self.flat[i].as_deref_mut() else {
+                    continue;
+                };
                 let mut changed = false;
                 for y in y0.max(by)..y1.min(by + bh) {
                     for x in x0.max(bx)..x1.min(bx + bw) {
                         let ai = ((y - by) as usize) * aw + ((x - bx) as usize);
                         if ai < allow.len() && allow[ai] == 0 {
                             let d = (((y - y0) as usize) * tsu + (x - x0) as usize) * 4;
-                            if d + 3 < tile.len() {
+                            if d + 3 < tile.len()
+                                && (tile[d] != 0
+                                    || tile[d + 1] != 0
+                                    || tile[d + 2] != 0
+                                    || tile[d + 3] != 0)
+                            {
                                 tile[d] = 0;
                                 tile[d + 1] = 0;
                                 tile[d + 2] = 0;
@@ -697,7 +705,6 @@ impl TileGrid {
                     }
                 }
                 if changed {
-                    let i = self.idx(tx, ty);
                     self.mark_dirty(i);
                     self.save_pending.insert(i);
                     keys.push(format!("{tx},{ty}"));
@@ -729,6 +736,10 @@ impl TileGrid {
                 // copying a 0-byte slice into an allocated tile (panic).
                 self.flat[i] = None;
             } else {
+                let expected = (self.tile_size as usize) * (self.tile_size as usize) * 4;
+                if data.len() != expected {
+                    continue;
+                }
                 let t = self.get_tile_mut(tx, ty);
                 t.copy_from_slice(data);
             }

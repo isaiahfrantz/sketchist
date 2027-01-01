@@ -26,6 +26,7 @@ import 'cell_editor.dart';
 import 'lettering.dart';
 import 'text_fields.dart';
 import 'top_objects.dart';
+import 'undo_journal.dart';
 import 'editor_widgets.dart';
 import 'library.dart';
 import 'orientation.dart';
@@ -68,17 +69,25 @@ class _HomeGateState extends State<HomeGate> {
     _load();
   }
 
-  void _load() {
-    widget.library.configured().then((v) {
+  void _load() async {
+    try {
+      var v = await widget.library.configured();
+      if (!v) {
+        // UX-TOUCH-01: fresh installs provision the platform default silently;
+        // the welcome editor stays as fallback when provisioning fails or the
+        // user launched it deliberately (change location later).
+        final root = await widget.library.defaultRoot();
+        v = await widget.library.configureStorage(root);
+      }
       if (mounted) {
         setState(() {
           _configured = v;
           _error = null;
         });
       }
-    }).catchError((Object e, StackTrace _) {
+    } catch (e) {
       if (mounted) setState(() => _error = e);
-    });
+    }
   }
 
   void _retry() {
@@ -1004,6 +1013,19 @@ class PageEditorState extends State<PageEditor>
   double? _liveGutterWidth;
 
   bool _drawing = false;
+
+  // UX-TOUCH-01 viewport ledger: finger/pen draw; the second simultaneous
+  // pointer only ever drives the viewport (pivot-arc pan / pinch zoom).
+  int? _strokePointer;
+  final Map<int, Offset> _vpPtr = {};
+  final Map<int, Offset> _vpDown = {};
+  final Map<int, PointerDeviceKind> _vpKind = {};
+  bool _arcPan = false;
+  double? _pairDist;
+  Offset? _pairMid;
+  /// Pan tool exclusive (default): panning requires the pan tool; when off,
+  /// the pivot-arc two-finger gesture pans as well. Persisted per device.
+  bool _panExclusive = true;
   List<ToolDto> _tools = const [];
   String _toolId = 'core.pen';
 
@@ -1031,13 +1053,14 @@ class PageEditorState extends State<PageEditor>
   // object selected the tool is deliberately inert for now: balloons, text
   // fields and cells have no rotation field in the object formats (the Rust
   // balloon-polygon engine takes none either) — see HANDOVER Remaining.
-  // Rotations land on dedicated undo/redo stacks consulted before the
-  // object/raster history so Ctrl+Z walks them back.
+  // Rotations, vector snapshots, and raster strokes share one chronological
+  // journal so Ctrl+Z always reverses the most recent operation.
   bool _rotToolDragging = false;
   double _rotToolStartAngle = 0;
   double _rotToolStartRot = 0;
-  final List<double> _viewUndo = [];
-  final List<double> _viewRedo = [];
+  final List<JournalCommand> _undoJournal = [];
+  final List<JournalCommand> _redoJournal = [];
+  bool _undoRunning = false;
 
   /// §6.39 balloon two-stage: id of the balloon whose CHILD text was just
   /// activated by a double press; the next double press on THAT balloon
@@ -1059,6 +1082,8 @@ class PageEditorState extends State<PageEditor>
   }
   String _selShapeTool = 'rect'; // rect | square | ellipse | circle | magic
   SelMaskDto? _selMask;
+  SelMaskDto? _antsEdgesMask;
+  List<Offset> _antsEdges = const [];
   ClipDto? _clip;
   bool _hasNewSelSinceCopy = false;
   FloatingPaste? _floatingPaste;
@@ -1069,7 +1094,7 @@ class PageEditorState extends State<PageEditor>
   double _floatingStartAngle = 0;
   Offset? _selDragStart;
   Offset? _selDragNow;
-  int _antsPhase = 0;
+  final ValueNotifier<int> _antsPhase = ValueNotifier(0);
   Timer? _antsTimer;
   final GlobalKey _selectKey = GlobalKey();
   final GlobalKey _stampBtnKey = GlobalKey();
@@ -1090,13 +1115,8 @@ class PageEditorState extends State<PageEditor>
   // Undo/redo stack depths (slice F).
   int _histUndo = 0;
   int _histRedo = 0;
-  // Undo/redo for vector deletions (cells + top objects). One payload holds
-  // the page's object list AND cell list so a single snapshot restores the
-  // vector layer; objects diff-restore exactly, cells re-create via
-  // addShape + setCellStyle (new id, top of stack). Raster stroke history
-  // stays in the Rust surface and is consulted when these are empty.
-  final List<String> _objUndo = [];
-  final List<String> _objRedo = [];
+  // Vector deletion snapshots use the same chronological journal as raster
+  // strokes and view rotations. Raster pixels remain in Rust surface history.
 
   // Slice H: configurable keyboard shortcuts + the focus that receives keys.
   final FocusNode _keyFocus = FocusNode(debugLabel: 'editor');
@@ -1117,11 +1137,6 @@ class PageEditorState extends State<PageEditor>
   final Map<int, PointerDeviceKind> _activePointers = <int, PointerDeviceKind>{};
   /// Pointer id and device kind of the currently open stroke (`_drawing`).
   int? _drawPointerId;
-  PointerDeviceKind? _drawPointerKind;
-  /// Stroke-history depth captured on `_feedQ` right before a 1-finger touch
-  /// stroke starts, so if a 2nd finger joins for 2-finger pan/zoom (or a
-  /// stylus takes over), any stray 1st-finger dot is undone attribution-gated.
-  int? _touchStrokeHistoryBase;
   /// True once 2+ touch pointers are down together; stays true until all
   /// pointers lift so releasing one finger slightly early never starts a mark.
   bool _multiTouchPanning = false;
@@ -1191,6 +1206,14 @@ class PageEditorState extends State<PageEditor>
     _loadDoubleTap();
     _loadInputSettings();
     _loadStamps();
+    // UX-TOUCH-01: restore the pan-exclusivity selector.
+    unawaited(() async {
+      try {
+        final v =
+            await appSettingsRead(key: 'viewport.panExclusive');
+        if (v != null && mounted) setState(() => _panExclusive = v != 'false');
+      } catch (_) {/* default exclusive */}
+    }());
     _prewarmTextEditingOnce();
   }
 
@@ -1347,7 +1370,7 @@ class PageEditorState extends State<PageEditor>
   Future<void> _selectionToStamp() async {
     ClipDto? clip;
     if (_floatingPaste != null) {
-      clip = resampleFloatingPaste(_floatingPaste!);
+      clip = await resampleFloatingPasteAsync(_floatingPaste!);
     } else if (_surface != null && _selMask != null) {
       clip = await widget.selectionBackend.extract(_surface!, _selMask!);
     }
@@ -1392,7 +1415,10 @@ class PageEditorState extends State<PageEditor>
       book: widget.book.id,
       page: _pageId,
     ));
-    if (dirty.isNotEmpty) await _applyInk(dirty, tileSize);
+    if (dirty.isNotEmpty) {
+      await _applyInk(dirty, tileSize);
+      _recordEdit(JournalCommand(JournalKind.raster, pageId: _pageId));
+    }
     // Fills join the undo stack; refresh the toolbar Undo/Redo state.
     await _refreshHistory();
   }
@@ -1509,6 +1535,14 @@ class PageEditorState extends State<PageEditor>
     if (m != null) _startAnts();
   }
 
+  List<Offset> _selectionEdges() {
+    if (!identical(_antsEdgesMask, _selMask)) {
+      _antsEdgesMask = _selMask;
+      _antsEdges = _selMask == null ? const [] : maskEdgeOffsets(_selMask!);
+    }
+    return _antsEdges;
+  }
+
   void _startAnts() {
     _antsTimer ??= Timer.periodic(const Duration(milliseconds: 180), (t) {
       if (!mounted || _selMask == null) {
@@ -1516,7 +1550,7 @@ class PageEditorState extends State<PageEditor>
         _antsTimer = null;
         return;
       }
-      setState(() => _antsPhase = (_antsPhase + 1) % 4);
+      _antsPhase.value = (_antsPhase.value + 1) % 4;
     });
   }
 
@@ -1611,7 +1645,7 @@ class PageEditorState extends State<PageEditor>
   Future<void> _selCopy() async {
     final fp = _floatingPaste;
     if (fp != null) {
-      _clip = resampleFloatingPaste(fp);
+      _clip = await resampleFloatingPasteAsync(fp);
       _hasNewSelSinceCopy = false;
       return;
     }
@@ -1695,7 +1729,7 @@ class PageEditorState extends State<PageEditor>
       _floatingHandle = null;
     });
     if (s != null) {
-      final transformed = resampleFloatingPaste(fp);
+      final transformed = await resampleFloatingPasteAsync(fp);
       final dirty = await widget.selectionBackend.paste(s, transformed, 0, 0);
       if (dirty.isNotEmpty) await _applyInk(dirty, tileSize);
       await _refreshHistory();
@@ -1872,6 +1906,7 @@ class PageEditorState extends State<PageEditor>
           : 'balloon.speech';
     }
     if (_mode == 'text') return 'text-ibar';
+    if (_mode == 'pan') return 'hand';
     return _toolId;
   }
 
@@ -1891,6 +1926,11 @@ class PageEditorState extends State<PageEditor>
 
   /// Snapshot of the page's vector layer (top objects + cells) as one JSON
   /// payload; null when the backends are unavailable.
+  void _recordEdit(JournalCommand command) {
+    _undoJournal.add(command);
+    _redoJournal.clear();
+  }
+
   Future<String?> _captureDeleteOp(String pageId) async {
     try {
       final objs = await widget.lettering.objects(widget.book.id, pageId);
@@ -1904,16 +1944,21 @@ class PageEditorState extends State<PageEditor>
   Future<void> _pushDeleteUndo(String pageId) async {
     final payload = await _captureDeleteOp(pageId);
     if (payload != null) {
-      _objUndo.add(payload);
-      _objRedo.clear();
+      _recordEdit(
+        JournalCommand(
+          JournalKind.vector,
+          pageId: pageId,
+          payload: payload,
+        ),
+      );
     }
   }
 
   /// Restores a captured vector-layer payload: objects diff-restore exactly
   /// (z-order included); cells missing from the page are re-created via
   /// addShape + setCellStyle (new id, appended on top).
-  Future<void> _applyDeleteOp(String payload) async {
-    final pid = _pageId;
+  Future<void> _applyDeleteOp(String payload, {String? pageId}) async {
+    final pid = pageId ?? _pageId;
     if (pid == null) return;
     List<dynamic> objs = const [];
     List<dynamic> cells = const [];
@@ -1950,7 +1995,16 @@ class PageEditorState extends State<PageEditor>
             widget.book.id, pid, idOf(objs[i]), i);
       }
       final curCells = await widget.library.cells(widget.book.id, pid);
-      final haveCellIds = {for (final c in curCells) idOf(c)};
+      final targetCellIds = {for (final c in cells) idOf(c)};
+      for (final c in curCells) {
+        final cellId = idOf(c);
+        if (!targetCellIds.contains(cellId)) {
+          await widget.library.deleteCell(widget.book.id, pid, cellId);
+        }
+      }
+      final haveCellIds = {
+        for (final c in await widget.library.cells(widget.book.id, pid)) idOf(c)
+      };
       for (final c in cells) {
         final s = c as String;
         Map<String, dynamic> m;
@@ -1959,29 +2013,36 @@ class PageEditorState extends State<PageEditor>
         } catch (_) {
           continue;
         }
-        if (haveCellIds.contains(idOf(m))) continue;
+        if (haveCellIds.contains(idOf(s))) continue;
         final shape = m['shape'] as Map<String, dynamic>? ?? const {};
         final kind = shape['kind'] as String? ?? 'rect';
         final pts = <double>[
           for (final p in (shape['points'] as List? ?? const []))
             (p as num).toDouble(),
         ];
-        final newId =
-            await widget.library.addShape(widget.book.id, pid, kind, pts);
-        if (newId == null) continue;
-        await widget.library.setCellStyle(
-          widget.book.id,
-          pid,
-          newId,
-          borderWidth: (m['borderWidth'] as num?)?.toDouble(),
-          borderColor: m['borderColor'] as String?,
-          gutterEnabled: m['gutterEnabled'] as bool? ?? true,
-          gutterWidth: (m['gutterWidth'] as num?)?.toDouble(),
-          onTop: m['onTop'] as bool? ?? true,
-          borderStyle: m['borderStyle'] as String?,
-          borderNibAngle: (m['borderNibAngle'] as num?)?.toDouble(),
-          borderTexture: m['borderTexture'] as bool?,
-        );
+        final cellId = idOf(s);
+        final restored = await widget.library.restoreDeletedCell(
+            widget.book.id, pid, cellId);
+        if (!restored) {
+          // Compatibility fallback for test doubles and sessions that predate
+          // native cell snapshots. Native restores preserve ID and raster.
+          final newId =
+              await widget.library.addShape(widget.book.id, pid, kind, pts);
+          if (newId == null) continue;
+          await widget.library.setCellStyle(
+            widget.book.id,
+            pid,
+            newId,
+            borderWidth: (m['borderWidth'] as num?)?.toDouble(),
+            borderColor: m['borderColor'] as String?,
+            gutterEnabled: m['gutterEnabled'] as bool? ?? true,
+            gutterWidth: (m['gutterWidth'] as num?)?.toDouble(),
+            onTop: m['onTop'] as bool? ?? true,
+            borderStyle: m['borderStyle'] as String?,
+            borderNibAngle: (m['borderNibAngle'] as num?)?.toDouble(),
+            borderTexture: m['borderTexture'] as bool?,
+          );
+        }
       }
     } catch (_) {}
     if (!mounted) return;
@@ -2027,26 +2088,74 @@ class PageEditorState extends State<PageEditor>
   }
 
   Future<void> _undo() async {
-    if (_objUndo.isNotEmpty) {
-      final payload = _objUndo.removeLast();
-      final pid = _pageId;
-      if (pid != null) {
-        final cur = await _captureDeleteOp(pid);
-        if (cur != null) _objRedo.add(cur);
-        await _applyDeleteOp(payload);
-      }
-      if (mounted) setState(() {});
+    if (_undoRunning) return;
+    _undoRunning = true;
+    try {
+      await _feedQ;
+      if (!mounted) return;
+      await _undoJournalStep();
+    } finally {
+      _undoRunning = false;
+    }
+  }
+
+  Future<void> _prepareJournalPage(JournalCommand command) async {
+    final pid = command.pageId;
+    if (pid != null && pid != _pageId) {
+      await _openPage(pid);
+    }
+  }
+
+  Future<void> _undoJournalStep() async {
+    // Surfaces opened before the journal existed retain a legacy raster-only
+    // fallback. New operations always use the chronological command list.
+    if (_undoJournal.isEmpty) {
+      final s = _surface;
+      if (s == null) return;
+      final dirty = await widget.backend.undo(s);
+      if (dirty.isNotEmpty) await _applyInk(dirty, tileSize);
+      _scheduleThumbRefresh();
+      await _refreshHistory();
       return;
     }
-    if (_viewUndo.isNotEmpty) {
-      _viewRedo.add(vp.rotation);
-      setState(() => vp.rotation = _viewUndo.removeLast());
+    final command = _undoJournal.removeLast();
+    if (command.kind == JournalKind.view) {
+      _redoJournal.add(
+        JournalCommand(JournalKind.view, rotation: vp.rotation),
+      );
+      setState(() => vp.rotation = command.rotation ?? vp.rotation);
+      vp.notify();
+      return;
+    }
+    await _prepareJournalPage(command);
+    if (!mounted) return;
+    final pid = _pageId;
+    if (pid == null) return;
+    if (command.kind == JournalKind.vector) {
+      final payload = command.payload;
+      if (payload == null) return;
+      final current = await _captureDeleteOp(pid);
+      if (!mounted) return;
+      if (current != null) {
+        _redoJournal.add(
+          JournalCommand(
+            JournalKind.vector,
+            pageId: pid,
+            payload: current,
+          ),
+        );
+      }
+      await _applyDeleteOp(payload, pageId: pid);
+      if (mounted) setState(() {});
       return;
     }
     final s = _surface;
     if (s == null) return;
+    _redoJournal.add(JournalCommand(JournalKind.raster, pageId: pid));
     final dirty = await widget.backend.undo(s);
+    if (!mounted) return;
     if (dirty.isNotEmpty) await _applyInk(dirty, tileSize);
+    if (!mounted) return;
     _scheduleThumbRefresh();
     await _refreshHistory();
   }
@@ -2098,25 +2207,63 @@ class PageEditorState extends State<PageEditor>
   }
 
   Future<void> _redo() async {
-    if (_objRedo.isNotEmpty) {
-      final payload = _objRedo.removeLast();
-      final pid = _pageId;
-      if (pid != null) {
-        final cur = await _captureDeleteOp(pid);
-        if (cur != null) _objUndo.add(cur);
-        await _applyDeleteOp(payload);
-      }
-      if (mounted) setState(() {});
+    if (_undoRunning) return;
+    _undoRunning = true;
+    try {
+      await _feedQ;
+      if (!mounted) return;
+      await _redoJournalStep();
+    } finally {
+      _undoRunning = false;
+    }
+  }
+
+  Future<void> _redoJournalStep() async {
+    if (_redoJournal.isEmpty) {
+      final s = _surface;
+      if (s == null) return;
+      final dirty = await widget.backend.redo(s);
+      if (dirty.isNotEmpty) await _applyInk(dirty, tileSize);
+      _scheduleThumbRefresh();
+      await _refreshHistory();
       return;
     }
-    if (_viewRedo.isNotEmpty) {
-      _viewUndo.add(vp.rotation);
-      setState(() => vp.rotation = _viewRedo.removeLast());
+    final command = _redoJournal.removeLast();
+    if (command.kind == JournalKind.view) {
+      _undoJournal.add(
+        JournalCommand(JournalKind.view, rotation: vp.rotation),
+      );
+      setState(() => vp.rotation = command.rotation ?? vp.rotation);
+      vp.notify();
+      return;
+    }
+    await _prepareJournalPage(command);
+    if (!mounted) return;
+    final pid = _pageId;
+    if (pid == null) return;
+    if (command.kind == JournalKind.vector) {
+      final payload = command.payload;
+      if (payload == null) return;
+      final current = await _captureDeleteOp(pid);
+      if (!mounted) return;
+      if (current != null) {
+        _undoJournal.add(
+          JournalCommand(
+            JournalKind.vector,
+            pageId: pid,
+            payload: current,
+          ),
+        );
+      }
+      await _applyDeleteOp(payload, pageId: pid);
+      if (mounted) setState(() {});
       return;
     }
     final s = _surface;
     if (s == null) return;
+    _undoJournal.add(JournalCommand(JournalKind.raster, pageId: pid));
     final dirty = await widget.backend.redo(s);
+    if (!mounted) return;
     if (dirty.isNotEmpty) await _applyInk(dirty, tileSize);
     _scheduleThumbRefresh();
     await _refreshHistory();
@@ -2769,6 +2916,9 @@ class PageEditorState extends State<PageEditor>
       surface: surface,
       images: tiles,
       preview: _livePreview,
+      onEnd: () => _recordEdit(
+        JournalCommand(JournalKind.raster, pageId: id),
+      ),
     );
     _surface = surface;
     _pageId = id;
@@ -2975,8 +3125,6 @@ class PageEditorState extends State<PageEditor>
     if (c != null && _drawing) {
       _drawing = false;
       _drawPointerId = null;
-      _drawPointerKind = null;
-      _touchStrokeHistoryBase = null;
       _feedQ = _feedQ.then((_) => c.end());
     }
     _activePointers.clear();
@@ -2986,6 +3134,7 @@ class PageEditorState extends State<PageEditor>
   }
 
   Future<void> _saveAndCloseCurrent() async {
+    await _saveChain;
     final s = _surface;
     final pid = _pageId;
     if (pid != null && tiles.loaded.isNotEmpty) {
@@ -3022,8 +3171,12 @@ class PageEditorState extends State<PageEditor>
     _thumbRefreshTimer?.cancel();
     _antsTimer?.cancel();
     _antsTimer = null;
+    _antsPhase.dispose();
     _keyFocus.dispose();
     _hoverPos.dispose();
+    _inlineEditController.dispose();
+    _inlineEditFocus.dispose();
+    vp.dispose();
     _floatingPaste?.dispose();
     _floatingPaste = null;
     for (final img in _pageThumbs.values) {
@@ -3038,8 +3191,6 @@ class PageEditorState extends State<PageEditor>
     if (c != null && _drawing) {
       _drawing = false;
       _drawPointerId = null;
-      _drawPointerKind = null;
-      _touchStrokeHistoryBase = null;
       _feedQ = _feedQ.then((_) => c.end());
     }
     _activePointers.clear();
@@ -3070,6 +3221,8 @@ class PageEditorState extends State<PageEditor>
   /// When the CURRENT page goes away its live surface is flushed and released
   /// first, so a later reopen/exit can't race an unawaited save.
   Future<void> _removePage(String id) async {
+    _undoJournal.removeWhere((command) => command.pageId == id);
+    _redoJournal.removeWhere((command) => command.pageId == id);
     final wasCurrent = id == _pageId;
     if (wasCurrent) {
       await _feedQ;
@@ -3077,8 +3230,6 @@ class PageEditorState extends State<PageEditor>
       if (c != null && _drawing) {
         _drawing = false;
         _drawPointerId = null;
-        _drawPointerKind = null;
-        _touchStrokeHistoryBase = null;
         _feedQ = _feedQ.then((_) => c.end());
         await _feedQ;
       }
@@ -4347,7 +4498,12 @@ class PageEditorState extends State<PageEditor>
       // else touched it (depth other than base or base+1).
       for (var i = 0; i < 6; i++) {
         final h = await widget.backend.history(s);
-        if (h.undo == base + 1) {
+        final journalAllows =
+            _undoJournal.isEmpty ||
+            (_undoJournal.last.kind == JournalKind.raster &&
+                _undoJournal.last.pageId == _pageId);
+        if (h.undo == base + 1 && journalAllows) {
+          if (_undoJournal.isNotEmpty) _undoJournal.removeLast();
           final dirty = await widget.backend.undo(s);
           if (dirty.isNotEmpty) await _applyInk(dirty, tileSize);
           _scheduleThumbRefresh();
@@ -4913,7 +5069,9 @@ class PageEditorState extends State<PageEditor>
       tiltX: e.tilt,
       tiltY: 0.0,
     );
-    _feedQ = _feedQ.then((_) => c.feed([sample]));
+    _feedQ = _feedQ
+        .then((_) => c.feed([sample]))
+        .catchError((Object e) => debugPrint('stroke feed failed: $e'));
   }
 
   /// Records pointer-downs for the two-finger rotate gesture (at most two
@@ -4936,75 +5094,23 @@ class PageEditorState extends State<PageEditor>
     _rotPrevLocal[id] = e.localPosition;
   }
 
-  bool _isStylusKind(PointerDeviceKind k) =>
-      k == PointerDeviceKind.stylus || k == PointerDeviceKind.invertedStylus;
-
-  bool get _hasActiveStylus => _activePointers.values.any(_isStylusKind);
-
-  int get _activeTouchCount =>
-      _activePointers.values.where((k) => k == PointerDeviceKind.touch).length;
-
+  // UX-TOUCH-01: pen AND finger draw (tablet parity). Navigation moved to
+  // explicit techniques: pan tool, pivot-arc two-finger pan (secondary
+  // finger/stylus while the pivot finger holds still — unless the pan tool
+  // is set exclusive), pinch zoom (always on, rotation deliberately removed),
+  // middle-mouse drag and wheel. See DESIGN §6.44.
   bool _isDrawKind(PointerDeviceKind k) =>
       k == PointerDeviceKind.stylus ||
       k == PointerDeviceKind.mouse ||
       k == PointerDeviceKind.invertedStylus ||
-      (!_stylusOnly && k == PointerDeviceKind.touch);
+      k == PointerDeviceKind.touch;
 
-  /// Cancels any in-progress single-finger touch stroke or drag when a second
-  /// finger joins (2-finger pan/zoom) or when a stylus takes over. When
-  /// [undoStrayMark] is true and a touch stroke just started, undoes that
-  /// accidental 1st-finger dot attribution-gated on `_feedQ`.
-  void _abortTouchInteraction({required bool undoStrayMark}) {
-    _dblPress.invalidate();
-    if (_drawing && _drawPointerKind == PointerDeviceKind.touch) {
-      _drawing = false;
-      _drawPointerId = null;
-      _drawPointerKind = null;
-      final c = _ctrl;
-      final s = _surface;
-      if (c != null) {
-        _feedQ = _feedQ.then((_) async {
-          await c.end();
-          final base = _touchStrokeHistoryBase;
-          _touchStrokeHistoryBase = null;
-          if (undoStrayMark && s != null && base != null && _surface == s) {
-            try {
-              final h = await widget.backend.history(s);
-              if (h.undo == base + 1) {
-                final dirty = await widget.backend.undo(s);
-                if (dirty.isNotEmpty) await _applyInk(dirty, tileSize);
-                _scheduleThumbRefresh();
-              }
-            } catch (_) {}
-          }
-          await _refreshHistory();
-        });
-      } else {
-        _touchStrokeHistoryBase = null;
-      }
-    }
-    if (_selDragStart != null || _selDragNow != null) {
-      setState(() {
-        _selDragStart = null;
-        _selDragNow = null;
-      });
-    }
-    _freehandDrawing = false;
-    if (_activeCellHandle != null) {
-      _cancelCellTransformDrag();
-    }
-    _floatingHandle = null;
-    _floatingDragStartPage = null;
-    _floatingStartRect = null;
-    _dragVertex = null;
-    _dragPos = null;
-    _dragTextId = null;
-    _dragTextCorner = null;
-    _dragBalloonId = null;
-    _dragBalloonTail = false;
-    _dragBalloonCorner = null;
-    _rotToolDragging = false;
-  }
+  bool _isStylusKind(PointerDeviceKind k) =>
+      k == PointerDeviceKind.stylus || k == PointerDeviceKind.invertedStylus;
+
+  // Palm rejection (merged from PR#10 lineage): while a stylus is in contact,
+  // touch pointers never ink or interfere with the active stroke.
+  bool get _hasActiveStylus => _activePointers.values.any(_isStylusKind);
 
   ToolConfigDto _config({String? toolId}) => ToolConfigDto(
         colorR: (_color.r * 255).round(),
@@ -5118,38 +5224,25 @@ class PageEditorState extends State<PageEditor>
                         onPointerDown: (e) {
                           _activePointers[e.pointer] = e.kind;
                           _rotatePointerDown(e);
-                          // Palm rejection: while an Apple Pencil / stylus is
-                          // active on the canvas, ignore simultaneous touch
-                          // events so a resting palm never overwrites `_kind`,
-                          // pans the page, or interferes with the stroke.
-                          if (e.kind == PointerDeviceKind.touch &&
-                              (_hasActiveStylus ||
-                                  (_drawing &&
-                                      _drawPointerKind != null &&
-                                      _isStylusKind(_drawPointerKind!)))) {
-                            return;
+                          // UX-TOUCH-01 viewport bookkeeping (see fields).
+                          _vpPtr[e.pointer] = e.localPosition;
+                          _vpDown[e.pointer] = e.localPosition;
+                          _vpKind[e.pointer] = e.kind;
+                          if (_vpPtr.length == 2 &&
+                              !_trackpadPanZoom &&
+                              _mode != 'cellEdit' &&
+                              _mode != 'rotate') {
+                            final both = _vpPtr.values.toList();
+                            _arcPan = true;
+                            _pairDist = (both[0] - both[1]).distance;
+                            _pairMid = (both[0] + both[1]) / 2;
                           }
-                          // Stylus always takes priority if a palm landed just
-                          // before the pen tip touched down.
-                          if (_isStylusKind(e.kind)) {
-                            _multiTouchPanning = false;
-                            if (_drawing &&
-                                _drawPointerKind == PointerDeviceKind.touch) {
-                              _abortTouchInteraction(undoStrayMark: true);
-                            }
-                          }
-                          // Two or more touch fingers switch cleanly into
-                          // 2-finger pan & pinch-zoom, aborting any 1st-finger
-                          // touch stroke/drag that landed milliseconds earlier.
-                          if (e.kind == PointerDeviceKind.touch &&
-                              _activeTouchCount >= 2) {
-                            _multiTouchPanning = true;
-                            _kind = PointerDeviceKind.touch;
-                            _abortTouchInteraction(undoStrayMark: true);
-                            return;
-                          }
-                          if (e.kind == PointerDeviceKind.touch &&
-                              _multiTouchPanning) {
+                          if (_arcPan) return;
+                          if (_mode == 'pan') {
+                            // Pan tool: one drag moves the page, never strokes.
+                            _userTransformed = true;
+                            _panDrag = true;
+                            _panLast = e.position;
                             return;
                           }
                           // The first click while inline-editing only commits
@@ -5528,8 +5621,7 @@ class PageEditorState extends State<PageEditor>
                           }
                           if (_isDrawKind(e.kind)) {
                             _drawing = true;
-                            _drawPointerId = e.pointer;
-                            _drawPointerKind = e.kind;
+                            _strokePointer = e.pointer;
                             _markInkDirty(); // arm the safety save even if tiles report no dirty rects
                             _clock
                               ..reset()
@@ -5540,27 +5632,6 @@ class PageEditorState extends State<PageEditor>
                                     : _toolId;
                             final c = _ctrl;
                             if (c != null) {
-                              // Capture undo depth on `_feedQ` right before
-                              // starting a 1-finger touch stroke so a 2-finger
-                              // pinch/pan or stylus takeover can safely undo
-                              // any accidental 1st-finger dot.
-                              if (e.kind == PointerDeviceKind.touch) {
-                                final s = _surface;
-                                _touchStrokeHistoryBase = null;
-                                if (s != null) {
-                                  _feedQ = _feedQ.then((_) async {
-                                    if (_surface != s) return;
-                                    try {
-                                      final h = await widget.backend.history(s);
-                                      if (_surface == s) {
-                                        _touchStrokeHistoryBase = h.undo;
-                                      }
-                                    } catch (_) {}
-                                  });
-                                }
-                              } else {
-                                _touchStrokeHistoryBase = null;
-                              }
                               // BUG-R3-04: queue begin + the down sample so
                               // fast strokes never feed a null session and
                               // taps place a dot.
@@ -5590,8 +5661,50 @@ class PageEditorState extends State<PageEditor>
                         },
                         onPointerMove: (e) {
                           _rotatePointerMove(e);
-                          if (e.kind == PointerDeviceKind.touch &&
-                              (_hasActiveStylus || _multiTouchPanning)) {
+                          // UX-TOUCH-01 two-pointer viewport control.
+                          if (_arcPan && _vpPtr.containsKey(e.pointer)) {
+                            final prevLocal = _vpPtr[e.pointer]!;
+                            final moved = e.localPosition - prevLocal;
+                            _vpPtr[e.pointer] = e.localPosition;
+                            if (_vpPtr.length >= 2) {
+                              final both = _vpPtr.entries.take(2).toList();
+                              final p0 = both[0].value, p1 = both[1].value;
+                              final mid = (p0 + p1) / 2;
+                              final dist = (p0 - p1).distance;
+                              // Pinch zoom is always on and never rotates.
+                              final pd = _pairDist;
+                              if (pd != null &&
+                                  dist > 10 &&
+                                  both.every((en) =>
+                                      _vpKind[en.key] ==
+                                      PointerDeviceKind.touch)) {
+                                vp.zoomAt(dist / pd, mid.dx, mid.dy);
+                              }
+                              if (!_panExclusive) {
+                                // Pivot-arc: a still finger plus a moving
+                                // finger/stylus drags the page 1:1 with the
+                                // mover; two wandering fingers pan by midpoint.
+                                const slop = 12.0;
+                                final d0 = (p0 -
+                                            (_vpDown[both[0].key] ?? p0))
+                                        .distance <=
+                                    slop;
+                                final d1 = (p1 -
+                                            (_vpDown[both[1].key] ?? p1))
+                                        .distance <=
+                                    slop;
+                                if (d0 || d1) {
+                                  vp.panBy(moved.dx, moved.dy);
+                                } else {
+                                  final m = _pairMid;
+                                  if (m != null) {
+                                    vp.panBy(mid.dx - m.dx, mid.dy - m.dy);
+                                  }
+                                }
+                              }
+                              _pairDist = dist;
+                              _pairMid = mid;
+                            }
                             return;
                           }
                           if (_rotToolDragging) {
@@ -5602,6 +5715,7 @@ class PageEditorState extends State<PageEditor>
                               final ang = math.atan2(st.dy, st.dx);
                               setState(() => vp.rotation = _rotToolStartRot +
                                   (ang - _rotToolStartAngle));
+                              vp.notify();
                             }
                             return;
                           }
@@ -5745,9 +5859,13 @@ class PageEditorState extends State<PageEditor>
                           }
                         },
                         onPointerUp: (e) {
-                          _activePointers.remove(e.pointer);
-                          if (_activePointers.isEmpty) {
-                            _multiTouchPanning = false;
+                          _vpPtr.remove(e.pointer);
+                          _vpDown.remove(e.pointer);
+                          _vpKind.remove(e.pointer);
+                          if (_vpPtr.length < 2) {
+                            _arcPan = false;
+                            _pairDist = null;
+                            _pairMid = null;
                           }
                           _rotAnchorStart.remove(e.pointer);
                           _rotPrev.remove(e.pointer);
@@ -5764,8 +5882,12 @@ class PageEditorState extends State<PageEditor>
                             if ((vp.rotation - _rotToolStartRot).abs() >
                                 0.002) {
                               // Rotations show up in the undo/redo list.
-                              _viewUndo.add(_rotToolStartRot);
-                              _viewRedo.clear();
+                              _recordEdit(
+                                JournalCommand(
+                                  JournalKind.view,
+                                  rotation: _rotToolStartRot,
+                                ),
+                              );
                             }
                             return;
                           }
@@ -5872,13 +5994,9 @@ class PageEditorState extends State<PageEditor>
                             }
                             return;
                           }
-                          if (_drawing &&
-                              (_drawPointerId == null ||
-                                  e.pointer == _drawPointerId)) {
+                          if (_drawing && e.pointer == _strokePointer) {
                             _drawing = false;
-                            _drawPointerId = null;
-                            _drawPointerKind = null;
-                            _touchStrokeHistoryBase = null;
+                            _strokePointer = null;
                             final c = _ctrl;
                             if (c != null) {
                               // undo depth refreshes once the stroke closed,
@@ -5925,13 +6043,9 @@ class PageEditorState extends State<PageEditor>
                           // not leave the stroke session open.
                           _panDrag = false;
                           _panLast = null;
-                          if (_drawing &&
-                              (_drawPointerId == null ||
-                                  e.pointer == _drawPointerId)) {
+                          if (_drawing && e.pointer == _strokePointer) {
                             _drawing = false;
                             _drawPointerId = null;
-                            _drawPointerKind = null;
-                            _touchStrokeHistoryBase = null;
                             final c = _ctrl;
                             if (c != null) {
                               _feedQ = _feedQ
@@ -6245,10 +6359,9 @@ class PageEditorState extends State<PageEditor>
                             painter: _AntsHostPainter(
                               vp,
                               AntsPainter(
-                                edges: _selMask == null
-                                    ? const []
-                                    : maskEdgeOffsets(_selMask!),
-                                phase: _antsPhase,
+                                edges: _selectionEdges(),
+                                phase: _antsPhase.value,
+                                phaseNotifier: _antsPhase,
                                 scale: vp.scale,
                               ),
                             ),
@@ -6471,7 +6584,92 @@ class PageEditorState extends State<PageEditor>
               onPressed: widget.onGoHome ?? () => Navigator.of(context).maybePop(),
               icon: const Icon(Icons.home_outlined),
             ),
-            const ScreenRotateButton(),
+            // UX-TOUCH-01 screen tools: pan tool (+ exclusivity selector),
+            // zoom steps, and device orientation live together here.
+            PopupMenuButton<String>(
+              key: const Key('screen-tools-btn'),
+              tooltip: 'Screen tools (pan, zoom, orientation)',
+              icon: Icon(
+                _mode == 'pan'
+                    ? Icons.open_with
+                    : Icons.screenshot_monitor_outlined,
+                color: _mode == 'pan'
+                    ? Theme.of(context).colorScheme.primary
+                    : null,
+              ),
+              itemBuilder: (context) => [
+                PopupMenuItem<String>(
+                  key: const Key('screen-pan-item'),
+                  value: 'pan',
+                  child: Row(
+                    children: [
+                      const Icon(Icons.open_with, size: 20),
+                      const SizedBox(width: 10),
+                      Text(_mode == 'pan' ? 'Pan tool — on' : 'Pan tool'),
+                      const Spacer(),
+                      if (_mode == 'pan')
+                        Icon(
+                          Icons.check,
+                          size: 18,
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                    ],
+                  ),
+                ),
+                CheckedPopupMenuItem<String>(
+                  key: const Key('pan-exclusive-item'),
+                  value: 'exclusive',
+                  checked: _panExclusive,
+                  child: const Text('Require pan tool (no arc pan)'),
+                ),
+                const PopupMenuDivider(),
+                const PopupMenuItem<String>(
+                  key: Key('screen-zoom-in-item'),
+                  value: 'zoom_in',
+                  child: Row(
+                    children: [
+                      Icon(Icons.zoom_in, size: 20),
+                      SizedBox(width: 10),
+                      Text('Zoom in'),
+                    ],
+                  ),
+                ),
+                const PopupMenuItem<String>(
+                  key: Key('screen-zoom-out-item'),
+                  value: 'zoom_out',
+                  child: Row(
+                    children: [
+                      Icon(Icons.zoom_out, size: 20),
+                      SizedBox(width: 10),
+                      Text('Zoom out'),
+                    ],
+                  ),
+                ),
+                const PopupMenuDivider(),
+                const PopupMenuItem<String>(
+                  child: ScreenRotateButton(),
+                ),
+              ],
+              onSelected: (v) {
+                switch (v) {
+                  case 'pan':
+                    setState(() => _mode = _mode == 'pan' ? 'select' : 'pan');
+                  case 'zoom_in':
+                    _zoomStep(1.25);
+                  case 'zoom_out':
+                    _zoomStep(1 / 1.25);
+                  case 'exclusive':
+                    setState(() => _panExclusive = !_panExclusive);
+                    unawaited(() async {
+                      try {
+                        await appSettingsWrite(
+                            key: 'viewport.panExclusive',
+                            value: _panExclusive ? 'true' : 'false');
+                      } catch (_) {/* session-only */}
+                    }());
+                }
+              },
+            ),
             IconButton(
               key: const Key('rotate-tool-btn'),
               tooltip: 'Rotate — drag the page around its centre',
@@ -6486,18 +6684,14 @@ class PageEditorState extends State<PageEditor>
             ),
             IconButton(
               tooltip: 'Undo',
-              onPressed: (_histUndo > 0 ||
-                      _objUndo.isNotEmpty ||
-                      _viewUndo.isNotEmpty)
+              onPressed: (_histUndo > 0 || _undoJournal.isNotEmpty)
                   ? _undo
                   : null,
               icon: const Icon(Icons.undo),
             ),
             IconButton(
               tooltip: 'Redo',
-              onPressed: (_histRedo > 0 ||
-                      _objRedo.isNotEmpty ||
-                      _viewRedo.isNotEmpty)
+              onPressed: (_histRedo > 0 || _redoJournal.isNotEmpty)
                   ? _redo
                   : null,
               icon: const Icon(Icons.redo),
@@ -6511,11 +6705,6 @@ class PageEditorState extends State<PageEditor>
               tooltip: 'Page setup',
               onPressed: _pageId == null ? null : _openPageSetup,
               icon: const Icon(Icons.tune),
-            ),
-            IconButton(
-              tooltip: 'Zoom out (Ctrl+-)',
-              onPressed: () => _zoomStep(1 / 1.25),
-              icon: const Icon(Icons.zoom_out),
             ),
             ListenableBuilder(
               listenable: vp,
@@ -7931,7 +8120,13 @@ class _CellOverlayPainter extends CustomPainter {
 /// Draws an [AntsPainter] under the viewport transform so marching ants track
 /// the page like every other overlay (stroke widths stay screen-constant).
 class _AntsHostPainter extends CustomPainter {
-  _AntsHostPainter(this.vp, this.ants) : super(repaint: vp);
+  _AntsHostPainter(this.vp, this.ants)
+      : super(
+          repaint: Listenable.merge([
+            vp,
+            if (ants.phaseNotifier != null) ants.phaseNotifier!,
+          ]),
+        );
 
   final CanvasViewport vp;
   final AntsPainter ants;
@@ -10026,9 +10221,12 @@ class _ExportDialogState extends State<_ExportDialog> {
               _format, _quality.round(),
               paper: _paper, bleed: _bleed);
       final path = await writeTempExport(f);
-      await widget.shareBackend.share(
-          path, f.mime, 'Sketchist export: ${widget.book.title}');
-      await cleanupTempExport(path);
+      try {
+        await widget.shareBackend.share(
+            path, f.mime, 'Sketchist export: ${widget.book.title}');
+      } finally {
+        await cleanupTempExport(path);
+      }
       if (!mounted) return;
       setState(() => _report = 'Handed to share sheet: $path');
     } on UnimplementedError {

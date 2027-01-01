@@ -1,0 +1,9 @@
+# Apple cross-builds (iOS device + simulator) via the x86sim dev toolchain.
+# The linker/compiler shims live in ~/.local/share/x86sim-dev/shims/rust — put
+# that directory on PATH (see `just ios-ffi`). Sections are target-scoped, so
+# Linux CI builds are unaffected. See HANDOVER.md "Remaining" item 9.
+[target.aarch64-apple-ios-sim]
+linker = "aarch64-apple-ios-sim-cc"
+
+[target.aarch64-apple-ios]
+linker = "aarch64-apple-ios-cc"

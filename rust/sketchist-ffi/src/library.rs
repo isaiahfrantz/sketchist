@@ -6,6 +6,7 @@
 //! plus the first-run storage configuration the welcome screen needs. The full
 //! document open/save flow lands with the authoring-shell milestone.
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
@@ -13,7 +14,7 @@ use flutter_rust_bridge::frb;
 
 use sketchist_storage::{
     cell_doc_id, page_doc_id, BookMeta, LibraryStore, LocalFsStore, PageBackground,
-    PageStore, PageVector, persistence::PagePersistence,
+    PageStore, PageVector, history::history_path, persistence::PagePersistence,
 };
 
 /// Book metadata as crossed over to Dart (camelCase via frb).
@@ -134,6 +135,15 @@ pub(crate) fn config_dir() -> PathBuf {
         if let Some(p) = guard.clone() {
             return p;
         }
+    }
+    // iOS sandbox denies custom dot-directories at the container home root;
+    // Library/Application Support is the sanctioned private-data location.
+    #[cfg(target_os = "ios")]
+    if let Ok(h) = std::env::var("HOME") {
+        return PathBuf::from(h)
+            .join("Library")
+            .join("Application Support")
+            .join("sketchist");
     }
     let dir = xdg_config_dir_for("sketchist", ".sketchist-config");
     static MIGRATED: OnceLock<()> = OnceLock::new();
@@ -419,7 +429,13 @@ fn is_dangerous_root(path: &std::path::Path) -> bool {
 /// Books on the shelf (LibraryStore index order).
 #[frb]
 pub fn library_list() -> Vec<BookMetaDto> {
-    library(|l| l.list_books()).iter().map(to_dto).collect()
+    library(|l| {
+        collect_orphaned_cell_documents(l);
+        l.list_books()
+    })
+    .iter()
+    .map(to_dto)
+    .collect()
 }
 
 /// Create an empty book; empty titles are refused.
@@ -456,7 +472,17 @@ pub fn library_rename_book(id: String, title: String) -> Option<BookMetaDto> {
 /// Remove a book from the shelf (and its raster docs).
 #[frb]
 pub fn library_delete_book(id: String) -> bool {
-    library(|l| l.delete_book(&id));
+    if !sketchist_storage::valid_id(&id) {
+        return false;
+    }
+    library(|l| {
+        l.delete_book(&id);
+        let prefix = format!("{id}/");
+        deleted_cell_snapshots()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|key, _| !key.starts_with(&prefix));
+    });
     true
 }
 
@@ -561,6 +587,11 @@ pub fn library_delete_page(book_id: String, page_id: String) -> bool {
         l.save_book(&mut file).is_ok()
     });
     if ok {
+        let prefix = format!("{book_id}/{page_id}/");
+        deleted_cell_snapshots()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|key, _| !key.starts_with(&prefix));
         with_local_store(|s| {
             purge_doc_tree(s, &page_doc_id(&book_id, &page_id));
             for c in &cell_ids {
@@ -572,10 +603,62 @@ pub fn library_delete_page(book_id: String, page_id: String) -> bool {
 }
 
 /// BUG-R3-06: remove every key under `docs/<doc_id>/` (page/cell rasters).
-fn purge_doc_tree(store: &mut LocalFsStore, doc_id: &str) {
+fn purge_doc_tree(store: &mut dyn PageStore, doc_id: &str) {
     let prefix = format!("docs/{doc_id}/");
     for key in store.list(&prefix) {
         store.remove(&key);
+    }
+}
+
+/// Remove orphaned cell documents when no session snapshot needs them.
+/// During an active undo session this is deliberately a no-op; after a process
+/// restart the registry is empty and stale deleted-cell trees are collected.
+fn collect_orphaned_cell_documents(l: &mut LibraryStore) {
+    if !deleted_cell_snapshots()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_empty()
+    {
+        return;
+    }
+    let books = l.list_books();
+    let mut active_pages = HashSet::new();
+    let mut active_cells = HashSet::new();
+    let mut cell_prefixes = Vec::new();
+    for meta in &books {
+        let Some(file) = l.load_book(&meta.id) else {
+            continue;
+        };
+        for page in file.pages.values() {
+            active_pages.insert(page_doc_id(&meta.id, &page.id));
+            cell_prefixes.push(format!("{}--{}--", meta.id, page.id));
+            for cell in &page.cells {
+                if let Some(cell_id) = cell.get("id").and_then(|v| v.as_str()) {
+                    active_cells.insert(cell_doc_id(&meta.id, &page.id, cell_id));
+                }
+            }
+        }
+    }
+    let mut orphans = HashSet::new();
+    for path in l.store_mut().list("docs/") {
+        let Some(doc_id) = path
+            .strip_prefix("docs/")
+            .and_then(|rest| rest.split('/').next())
+        else {
+            continue;
+        };
+        if active_pages.contains(doc_id) || active_cells.contains(doc_id) {
+            continue;
+        }
+        if cell_prefixes
+            .iter()
+            .any(|prefix| doc_id.starts_with(prefix))
+        {
+            orphans.insert(doc_id.to_string());
+        }
+    }
+    for doc_id in orphans {
+        purge_doc_tree(l.store_mut(), &doc_id);
     }
 }
 
@@ -744,7 +827,11 @@ pub fn page_set_setup(
     border_width: f64,
     border_color: String,
 ) -> bool {
-    if !sketchist_storage::valid_id(&book_id) || !sketchist_storage::valid_id(&page_id) {
+    if !sketchist_storage::valid_id(&book_id)
+        || !sketchist_storage::valid_id(&page_id)
+        || !gutter.is_finite()
+        || !border_width.is_finite()
+    {
         return false;
     }
     library(|l| {
@@ -778,6 +865,37 @@ pub(crate) fn next_cell_index(cells: &[serde_json::Value]) -> usize {
     n
 }
 
+/// Allocate an ID without reusing retained documents or pending undo snapshots.
+pub(crate) fn allocate_cell_id(
+    l: &mut LibraryStore,
+    book_id: &str,
+    page_id: &str,
+    cells: &[serde_json::Value],
+) -> String {
+    let mut next = next_cell_index(cells);
+    let prefix = format!("docs/{book_id}--{page_id}--cell-");
+    for path in l.store_mut().list("docs/") {
+        if let Some(rest) = path.strip_prefix(&prefix) {
+            if let Ok(value) = rest.split('/').next().unwrap_or("").parse::<usize>() {
+                next = next.max(value);
+            }
+        }
+    }
+    let snapshot_prefix = format!("{book_id}/{page_id}/cell-");
+    for key in deleted_cell_snapshots()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .keys()
+    {
+        if let Some(rest) = key.strip_prefix(&snapshot_prefix) {
+            if let Ok(value) = rest.parse::<usize>() {
+                next = next.max(value);
+            }
+        }
+    }
+    format!("cell-{}", next + 1)
+}
+
 /// Place a default rectangular cell on a page; returns its id.
 #[frb]
 pub fn library_add_cell(book_id: String, page_id: String) -> Option<String> {
@@ -786,10 +904,34 @@ pub fn library_add_cell(book_id: String, page_id: String) -> Option<String> {
     }
     library(|l| {
         let mut file = l.load_book(&book_id)?;
+        let idx = {
+            let page = file.pages.get(&page_id)?;
+            let mut next = next_cell_index(&page.cells);
+            // Deleted cell documents are retained for undo. Never reuse their
+            // IDs, even when the deleted cell was the highest numbered one.
+            let prefix = format!("docs/{book_id}--{page_id}--cell-");
+            for path in l.store_mut().list("docs/") {
+                if let Some(rest) = path.strip_prefix(&prefix) {
+                    if let Ok(value) = rest.split('/').next().unwrap_or("").parse::<usize>() {
+                        next = next.max(value);
+                    }
+                }
+            }
+            let snapshot_prefix = format!("{book_id}/{page_id}/cell-");
+            for key in deleted_cell_snapshots()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .keys()
+            {
+                if let Some(rest) = key.strip_prefix(&snapshot_prefix) {
+                    if let Ok(value) = rest.parse::<usize>() {
+                        next = next.max(value);
+                    }
+                }
+            }
+            next
+        };
         let page = file.pages.get_mut(&page_id)?;
-        // BUG-R3-06: ids must stay unique after deletes — scan the numeric
-        // suffix instead of trusting len()+1 (which collides).
-        let idx = next_cell_index(&page.cells);
         let id = format!("cell-{}", idx + 1);
         let slot = idx.saturating_sub(1);
         let x = 64.0 + 80.0 * (slot % 6) as f64;
@@ -810,7 +952,61 @@ pub fn library_add_cell(book_id: String, page_id: String) -> Option<String> {
     })
 }
 
-/// Remove a cell from a page.
+#[derive(Clone)]
+struct DeletedCellSnapshot {
+    cell: serde_json::Value,
+    index: usize,
+    tiles: Vec<(String, Vec<u8>)>,
+    history: Option<Vec<u8>>,
+}
+
+fn deleted_cell_snapshots() -> &'static Mutex<HashMap<String, DeletedCellSnapshot>> {
+    static SNAPSHOTS: OnceLock<Mutex<HashMap<String, DeletedCellSnapshot>>> = OnceLock::new();
+    SNAPSHOTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn deleted_cell_key(book_id: &str, page_id: &str, cell_id: &str) -> String {
+    format!("{book_id}/{page_id}/{cell_id}")
+}
+
+/// Capture everything needed to restore a deleted cell without losing its
+/// canvas. The document tree is deliberately retained until a later cleanup
+/// policy; the in-memory snapshot is what makes undo possible in this session.
+fn capture_deleted_cell(
+    store: &dyn PageStore,
+    book_id: &str,
+    page_id: &str,
+    cell_id: &str,
+    cell: serde_json::Value,
+    index: usize,
+) -> Option<DeletedCellSnapshot> {
+    let doc_id = cell_doc_id(book_id, page_id, cell_id);
+    let prefix = format!("docs/{doc_id}/tiles/");
+    let mut tiles = Vec::new();
+    for path in store.list(&format!("docs/{doc_id}/tiles")) {
+        if !path.starts_with(&prefix) {
+            continue;
+        }
+        let filename = path.strip_prefix(&prefix)?;
+        if filename.contains('/') {
+            return None;
+        }
+        let key = filename.strip_suffix(".png")?;
+        let (tx, ty) = sketchist_core::raster::TileGrid::parse_tile_index(key)?;
+        if sketchist_core::raster::TileGrid::tile_key(tx, ty) != key {
+            return None;
+        }
+        tiles.push((key.to_string(), store.read(&path)?));
+    }
+    Some(DeletedCellSnapshot {
+        cell,
+        index,
+        tiles,
+        history: store.read(&history_path(&doc_id)),
+    })
+}
+
+/// Remove a cell from a page, retaining a session snapshot for undo.
 #[frb]
 pub fn library_delete_cell(book_id: String, page_id: String, cell_id: String) -> bool {
     if !sketchist_storage::valid_id(&book_id)
@@ -819,30 +1015,129 @@ pub fn library_delete_cell(book_id: String, page_id: String, cell_id: String) ->
     {
         return false;
     }
-    let ok = library(|l| {
+    let key = deleted_cell_key(&book_id, &page_id, &cell_id);
+    library(|l| {
+        let Some(mut file) = l.load_book(&book_id) else {
+            return false;
+        };
+        let (index, cell) = {
+            let Some(page) = file.pages.get(&page_id) else {
+                return false;
+            };
+            let Some(index) = page
+                .cells
+                .iter()
+                .position(|c| c.get("id").and_then(|v| v.as_str()) == Some(cell_id.as_str()))
+            else {
+                return false;
+            };
+            (index, page.cells[index].clone())
+        };
+        let Some(snapshot) = capture_deleted_cell(
+            l.store_mut(),
+            &book_id,
+            &page_id,
+            &cell_id,
+            cell,
+            index,
+        ) else {
+            return false;
+        };
+        let Some(page) = file.pages.get_mut(&page_id) else {
+            return false;
+        };
+        page.cells.remove(index);
+        let gutter = page.setup.gutter;
+        crate::cells::recompute_page_cells(&mut page.cells, gutter);
+        if l.save_book(&mut file).is_err() {
+            return false;
+        }
+        deleted_cell_snapshots()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, snapshot);
+        true
+    })
+}
+
+/// Restore the exact cell captured by `library_delete_cell`, including its
+/// original ID, stacking position, raster tiles, and history.
+#[frb]
+pub fn library_restore_deleted_cell(
+    book_id: String,
+    page_id: String,
+    cell_id: String,
+) -> bool {
+    if !sketchist_storage::valid_id(&book_id)
+        || !sketchist_storage::valid_id(&page_id)
+        || !sketchist_storage::valid_id(&cell_id)
+    {
+        return false;
+    }
+    let key = deleted_cell_key(&book_id, &page_id, &cell_id);
+    library(|l| {
+        let Some(snapshot) = deleted_cell_snapshots()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned()
+        else {
+            return false;
+        };
         let Some(mut file) = l.load_book(&book_id) else {
             return false;
         };
         let Some(page) = file.pages.get_mut(&page_id) else {
             return false;
         };
-        let before = page.cells.len();
-        page.cells
-            .retain(|c| c.get("id").and_then(|v| v.as_str()) != Some(cell_id.as_str()));
-        if page.cells.len() == before {
+        if page
+            .cells
+            .iter()
+            .any(|c| c.get("id").and_then(|v| v.as_str()) == Some(cell_id.as_str()))
+        {
             return false;
         }
+        let index = snapshot.index.min(page.cells.len());
+        page.cells.insert(index, snapshot.cell.clone());
         let gutter = page.setup.gutter;
         crate::cells::recompute_page_cells(&mut page.cells, gutter);
-        l.save_book(&mut file).is_ok()
-    });
-    if ok {
-        // BUG-R3-06: purge the cell canvas's raster tree with its entry.
-        with_local_store(|s| {
-            purge_doc_tree(s, &cell_doc_id(&book_id, &page_id, &cell_id));
-        });
-    }
-    ok
+        let doc_id = cell_doc_id(&book_id, &page_id, &cell_id);
+        {
+            let store = l.store_mut();
+            for (tile_key, bytes) in &snapshot.tiles {
+                let Some((tx, ty)) =
+                    sketchist_core::raster::TileGrid::parse_tile_index(tile_key)
+                else {
+                    return false;
+                };
+                if sketchist_core::raster::TileGrid::tile_key(tx, ty) != *tile_key {
+                    return false;
+                }
+                if store
+                    .write(&format!("docs/{doc_id}/tiles/{tile_key}.png"), bytes)
+                    .is_err()
+                {
+                    return false;
+                }
+            }
+            let history = history_path(&doc_id);
+            if let Some(bytes) = &snapshot.history {
+                if store.write(&history, bytes).is_err() {
+                    return false;
+                }
+            } else {
+                store.remove(&history);
+            }
+        }
+        if l.save_book(&mut file).is_err() {
+            return false;
+        }
+        deleted_cell_snapshots()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
+        true
+    })
 }
 
 /// Open a page's raster doc into a fresh surface (stored tiles loaded back).
@@ -852,15 +1147,20 @@ pub fn doc_page_open(book_id: String, page_id: String) -> u32 {
         return 0;
     }
     let doc = page_doc_id(&book_id, &page_id);
-    let surface = crate::surface::surface_open(1600, 2200);
+    let mut grid = sketchist_core::raster::TileGrid::new(
+        sketchist_core::raster::PageSize {
+            width: 1600,
+            height: 2200,
+        },
+        256,
+    );
+    with_local_store(|store| {
+        PagePersistence::load(&mut grid, store, &doc);
+    });
+    let surface = crate::surface::surface_insert(grid);
     if surface == 0 {
         return 0;
     }
-    with_local_store(|store| {
-        crate::surface::with_grid(surface, |grid| {
-            PagePersistence::load(grid, store, &doc);
-        });
-    });
     crate::stroke::load_history_for_surface(surface, &doc);
     surface
 }
@@ -872,20 +1172,24 @@ pub fn doc_page_save(surface: u32, book_id: String, page_id: String) -> bool {
         return false;
     }
     let doc = page_doc_id(&book_id, &page_id);
-    let tiles_ok = crate::surface::with_grid(surface, |grid| {
+    // Snapshot dirty tiles under the surface lock, then release it BEFORE
+    // acquiring the local-store lock to prevent lock-order deadlocks.
+    let pending = crate::surface::with_grid(surface, |grid| {
         // save_pending (not the upload drain set): stroke_push/page_stamp
         // drain `dirty` for Dart uploads; saves track their own pending set.
         let keys = grid.take_save_pending();
         if keys.is_empty() {
-            return true;
+            return None;
         }
-        with_local_store(|store| {
-            let mut persist = PagePersistence::new(&doc);
-            persist.mark_dirty(grid, &keys);
-            persist.save_now(store)
-        })
-    })
-    .unwrap_or(false);
+        let mut persist = PagePersistence::new(&doc);
+        persist.mark_dirty(grid, &keys);
+        Some(persist)
+    });
+    let tiles_ok = match pending {
+        None => false,
+        Some(None) => true,
+        Some(Some(mut persist)) => with_local_store(|store| persist.save_now(store)),
+    };
     if tiles_ok {
         crate::stroke::save_history_for_surface(surface, &doc);
     }
@@ -918,6 +1222,34 @@ pub fn library_objects(book_id: String, page_id: String) -> Vec<String> {
     })
 }
 
+fn valid_top_object_numbers(value: &serde_json::Value) -> bool {
+    const MAX_NUMBER: f64 = 100_000.0;
+    for key in [
+        "x", "y", "w", "h", "tailX", "tailY", "tailWidth", "fontSize",
+        "gutterWidth", "borderWidth",
+    ] {
+        if let Some(number) = value.get(key).and_then(|v| v.as_f64()) {
+            if !number.is_finite() || number.abs() > MAX_NUMBER {
+                return false;
+            }
+        }
+    }
+    if let Some(width) = value.get("borderWidth").and_then(|v| v.as_f64()) {
+        if !(0.0..=24.0).contains(&width) {
+            return false;
+        }
+    }
+    if let Some(size) = value.get("fontSize").and_then(|v| v.as_f64()) {
+        if !(1.0..=512.0).contains(&size) {
+            return false;
+        }
+    }
+    value
+        .get("content")
+        .and_then(|v| v.as_str())
+        .is_none_or(|text| text.len() <= 1_000_000)
+}
+
 /// Add a top object (balloon or text) to a page; returns its id.
 /// `json` must carry an `"id"` and a `"kind"` ("balloon" | "text").
 #[frb]
@@ -928,7 +1260,13 @@ pub fn page_add_object(book_id: String, page_id: String, json: String) -> Option
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) else {
         return None;
     };
+    if !valid_top_object_numbers(&value) {
+        return None;
+    }
     let id = value.get("id")?.as_str()?.to_string();
+    if !sketchist_storage::valid_id(&id) {
+        return None;
+    }
     if value.get("kind").and_then(|k| k.as_str()) != Some("balloon")
         && value.get("kind").and_then(|k| k.as_str()) != Some("text")
     {
@@ -953,6 +1291,9 @@ pub fn page_update_object(book_id: String, page_id: String, json: String) -> boo
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) else {
         return false;
     };
+    if !valid_top_object_numbers(&value) {
+        return false;
+    }
     let Some(id) = value.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()) else {
         return false;
     };
@@ -1216,6 +1557,114 @@ mod tests {
         assert!(library_delete_page(book.id.clone(), page.id.clone()));
         let left = crate::library::with_local_store(|s| s.list("docs/"));
         assert!(left.is_empty(), "orphan tiles must go: {left:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn deleted_cell_restore_preserves_identity_order_tiles_and_history() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("gpen-cell-restore-{nanos}"));
+        set_config_dir_for_test(root.join("cfg"));
+        library_configure_storage(root.to_string_lossy().into_owned());
+        let book = library_create_book("B".into()).unwrap();
+        let page = library_add_page(book.id.clone()).unwrap();
+        let c1 = library_add_cell(book.id.clone(), page.id.clone()).unwrap();
+        let c2 = library_add_cell(book.id.clone(), page.id.clone()).unwrap();
+        let doc_id = cell_doc_id(&book.id, &page.id, &c1);
+        let tile_path = format!("docs/{doc_id}/tiles/0,0.png");
+        let history_path = history_path(&doc_id);
+        crate::library::with_local_store(|s| {
+            s.write(&tile_path, b"tile-bytes").unwrap();
+            s.write(&history_path, b"history-bytes").unwrap();
+        });
+        assert!(library_delete_cell(
+            book.id.clone(),
+            page.id.clone(),
+            c1.clone()
+        ));
+        assert!(crate::library::with_local_store(|s| s.read(&tile_path).is_some()));
+        assert!(library_restore_deleted_cell(
+            book.id.clone(),
+            page.id.clone(),
+            c1.clone()
+        ));
+        let restored = library_cells(book.id.clone(), page.id.clone());
+        let ids: Vec<String> = restored
+            .iter()
+            .filter_map(|j| {
+                serde_json::from_str::<serde_json::Value>(j)
+                    .ok()?
+                    .get("id")?
+                    .as_str()
+                    .map(str::to_string)
+            })
+            .collect();
+        assert_eq!(ids, vec![c1.clone(), c2.clone()]);
+        crate::library::with_local_store(|s| {
+            assert_eq!(s.read(&tile_path).as_deref(), Some(&b"tile-bytes"[..]));
+            assert_eq!(
+                s.read(&history_path).as_deref(),
+                Some(&b"history-bytes"[..])
+            );
+        });
+        assert!(library_delete_cell(
+            book.id.clone(),
+            page.id.clone(),
+            c2.clone()
+        ));
+        let c3 = library_add_cell(book.id.clone(), page.id.clone()).unwrap();
+        assert_ne!(c3, c2, "a pending undo snapshot must not lose its ID");
+        assert!(library_restore_deleted_cell(
+            book.id.clone(),
+            page.id.clone(),
+            c2.clone()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn orphan_cell_documents_are_collected_only_without_pending_snapshots() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("gpen-cell-cleanup-{nanos}"));
+        set_config_dir_for_test(root.join("cfg"));
+        library_configure_storage(root.to_string_lossy().into_owned());
+        let book = library_create_book("B".into()).unwrap();
+        let page = library_add_page(book.id.clone()).unwrap();
+        let cell = library_add_cell(book.id.clone(), page.id.clone()).unwrap();
+        let doc_id = cell_doc_id(&book.id, &page.id, &cell);
+        let tile_path = format!("docs/{doc_id}/tiles/0,0.png");
+        crate::library::with_local_store(|s| {
+            s.write(&tile_path, b"tile").unwrap();
+        });
+        assert!(library_delete_cell(
+            book.id.clone(),
+            page.id.clone(),
+            cell.clone()
+        ));
+        library_list();
+        assert!(
+            crate::library::with_local_store(|s| s.read(&tile_path).is_some()),
+            "pending undo must protect the document"
+        );
+        // Simulate a process restart: the Dart undo stack and Rust registry
+        // are both gone, so stale deleted-cell documents can be reclaimed.
+        deleted_cell_snapshots()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        library_list();
+        assert!(
+            crate::library::with_local_store(|s| s.read(&tile_path).is_none()),
+            "orphaned document should be collected after restart"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

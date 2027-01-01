@@ -81,20 +81,31 @@ pub fn decode_tile_png(png: &[u8], max_dim: u32) -> FormatResult<(Vec<u8>, u32, 
     if png.len() > MAX_INPUT_BYTES {
         return Err(FormatError::BadPng("png exceeds 16 MB".to_string()));
     }
-    let decoder = png::Decoder::new(png);
+    let max_dim = max_dim.min(MAX_DIM);
+    // Bound png::Decoder memory BEFORE read_info() so ancillary chunks
+    // (zTXt/iTXt/iCCP) cannot inflate 64 MiB before the IHDR dimension gate.
+    let max_bytes = (max_dim as usize)
+        .checked_mul(max_dim as usize)
+        .and_then(|px| px.checked_mul(4))
+        .and_then(|b| b.checked_add(64 * 1024))
+        .unwrap_or(MAX_INPUT_BYTES);
+    let limits = png::Limits { bytes: max_bytes };
+    let decoder = png::Decoder::new_with_limits(png, limits);
     let mut reader = decoder
         .read_info()
         .map_err(|e| FormatError::BadPng(e.to_string()))?;
     // copy IHDR facts out before next_frame() takes a mutable borrow
-    let (width, height, color) = {
+    let (width, height, color, depth) = {
         let info = reader.info();
-        (info.width, info.height, info.color_type)
+        (info.width, info.height, info.color_type, info.bit_depth)
     };
     if width == 0 || height == 0 || width > max_dim || height > max_dim {
         return Err(FormatError::DimTooLarge { dim: width.max(height) });
     }
-    if color != png::ColorType::Rgba {
-        return Err(FormatError::BadPng(format!("unsupported color type {color:?}")));
+    if color != png::ColorType::Rgba || depth != png::BitDepth::Eight {
+        return Err(FormatError::BadPng(format!(
+            "unsupported color/depth {color:?}/{depth:?}"
+        )));
     }
     let want = (width as usize)
         .checked_mul(height as usize)
@@ -104,7 +115,13 @@ pub fn decode_tile_png(png: &[u8], max_dim: u32) -> FormatResult<(Vec<u8>, u32, 
     let out = reader
         .next_frame(&mut decoded)
         .map_err(|e| FormatError::BadPng(e.to_string()))?;
-    decoded.truncate(out.buffer_size());
+    if out.buffer_size() != want {
+        return Err(FormatError::BadPng(format!(
+            "decoded size {} != expected {}",
+            out.buffer_size(),
+            want
+        )));
+    }
     Ok((decoded, width, height))
 }
 

@@ -7,9 +7,9 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `cell`, `config_dir`, `config_path`, `configured_root`, `copy_doc_tree`, `default_root`, `is_dangerous_root`, `library`, `migrate_legacy_config_dir`, `next_cell_index`, `purge_doc_tree`, `read_settings`, `settings_path`, `to_dto`, `with_local_store`, `xdg_config_dir_for`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `StoreCell`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `capture_deleted_cell`, `cell`, `config_dir`, `config_path`, `configured_root`, `copy_doc_tree`, `default_root`, `deleted_cell_key`, `deleted_cell_snapshots`, `is_dangerous_root`, `library`, `migrate_legacy_config_dir`, `next_cell_index`, `purge_doc_tree`, `read_settings`, `settings_path`, `to_dto`, `with_local_store`, `xdg_config_dir_for`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `DeletedCellSnapshot`, `StoreCell`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`
 
 /// All persisted app settings as a flat string map (slice H: shortcut
 /// overrides live under one namespaced key).
@@ -132,12 +132,24 @@ Future<String?> libraryAddCell({
   pageId: pageId,
 );
 
-/// Remove a cell from a page.
+/// Remove a cell from a page, retaining a session snapshot for undo.
 Future<bool> libraryDeleteCell({
   required String bookId,
   required String pageId,
   required String cellId,
 }) => RustLib.instance.api.crateLibraryLibraryDeleteCell(
+  bookId: bookId,
+  pageId: pageId,
+  cellId: cellId,
+);
+
+/// Restore the exact cell captured by `library_delete_cell`, including its
+/// original ID, stacking position, raster tiles, and history.
+Future<bool> libraryRestoreDeletedCell({
+  required String bookId,
+  required String pageId,
+  required String cellId,
+}) => RustLib.instance.api.crateLibraryLibraryRestoreDeletedCell(
   bookId: bookId,
   pageId: pageId,
   cellId: cellId,

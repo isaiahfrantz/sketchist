@@ -1,997 +1,135 @@
-# Sketchist (formerly GutterPen) — Design & Plan
+# Sketchist — Design
 
-Cross-platform comic drawing app. Target platforms: **iPadOS tablets, Android tablets, modern browsers, and desktop** (web app in a native wrapper). First build/test target is always **the browser, locally**; iPad comes later (no local Mac — plan is to rent one for builds/signing when needed).
-
-> This document is the living plan. Keep it, the tutorials under `docs/`, and the tests **updated with every change** — see `AGENTS.md`.
-
----
+> Active specification for the Flutter + Rust application.
+> Status: living design; implementation state and verified gates are in `HANDOVER.md`, and the review work is tracked in `FIXES_BURNDOWN.md`.
 
 ## 1. Vision
 
-A comic artist opens GutterPen, sees a **bookshelf**, opens a **book**, and draws pages: blank or started from a **template of pre-drawn cells (panels)**. Cells are first-class objects — designable, resizable, reshaped, edited in their own zoomed canvas, and everything drawn on a page can be clipped to them. Balloons, captions, and lettering sit on top. Tools (pens, pencils, pastels, chalk, brushes, stamps, airbrush) ship as **tool packs**, and users can make their own packs, stamps, and textures. No account required; an optional GutterPen account (future server project) adds sharing, read-links, discovery, and backup.
+Sketchist is an offline-first comic drawing application for artists. A user opens a bookshelf, opens a book, and draws pages containing raster artwork, editable panel cells, balloons, captions, and lettering. The application must work without an account or network connection.
+
+The product targets **Linux, macOS, Windows, Android, and iOS**, with Linux as the development and primary desktop test target. Mobile and stylus behavior must be verified on real devices rather than inferred from desktop results.
 
 Guiding principles:
-- **Offline-first.** A complete app with zero network and zero account.
-- **Native core everywhere.** One Rust engine, one Flutter UI, all targets (tablet/desktop/mobile).
-- **Stylus-grade input.** Pressure everywhere; tilt/azimuth/coalescing/hover where the platform allows.
-- **Extensible by design.** Tools, templates, and storage backends are plugins/registries from day one.
 
----
+- One native Rust engine and one Flutter UI across supported platforms.
+- Offline-first local persistence; network providers are optional.
+- Deterministic raster and geometry behavior covered by native tests.
+- Stylus-grade input where the platform exposes pressure, tilt, coalescing, and related capabilities.
+- Declarative tools and templates; no arbitrary third-party code execution.
 
-## 2. Platform & framework decision
+## 2. Architecture
 
-**Current decision (2026-12-08, superseding the 2026-12-06 web-core decision): Flutter (Dart) UI + Rust engine, bridged by flutter_rust_bridge v2. Targets: Linux, macOS, Windows, Android, iOS.**
-
-The original 2026-12-06 decision (TypeScript web core + React shell + Capacitor + Electron; the old stack diagram survives in git) shipped M0–M7 as a browser-first app. It was retired 2026-12-11 (deleted at `f005dbe`, preserved in git history) after the migration was approved through `migration_handoff.md` (Phase 1 `SPEC.md` → Phase 2 `ARCHITECTURE_PLAN.md` → Phase 3 milestones M1a–M7c + gap-fix slices A–J + user batches; §11 entries 2026-12-08→12) and two review rounds (TS-era + Flutter-era). The three migration planning docs and the TS-era review handoff were deleted 2026-12-17 as dead artifacts — recover from git history (`git show a036e0c:SPEC.md` etc.); `ARCHITECTURE_PLAN.md` is kept because it documents the *current* stack and is cited by code comments. What decided it: one native engine covering iPad/Android/desktop with real stylus APIs, replacing the browser-pointer-event workarounds (Capacitor/Electron/OPFS), plus a Rust core whose determinism and perf are testable without a browser.
-
-### 2.2 The chosen stack (current — Flutter + Rust)
-
-```
-┌────────────────────────────────────────────────────────┐
-│ UI: Flutter widgets + CustomPainter (bookshelf, editor, │
-│   toolbars, dialogs) — never on the stroke hot path     │
-├────────────────────────────────────────────────────────┤
-│ Engine: Rust workspace sketchist-core: tiled straight-  │
-│   alpha RGBA raster (256px tiles), dab brushes, scanline│
-│   flood fill, cell geometry/reforming, lettering,       │
-│   selection, undo — deterministic, one engine, all OSes │
-├────────────────────────────────────────────────────────┤
-│ FFI: flutter_rust_bridge v2 (sketchist-ffi →            │
-│   flutter/lib/bridge/): batched pointer samples, dirty- │
-│   tile RGBA buffers, async autosave/export/sync         │
-├────────────────────────────────────────────────────────┤
-│ Persistence: library/index.json + books/<id>/book.json  │
-│   + docs/<docId>/tiles/*.png (+ history.json undo       │
-│   diffs). .gpen archive / CBZ export still open (§5.2)  │
-├────────────────────────────────────────────────────────┤
-│ Providers: sketchist-storage — local FS, WebDAV, Google │
-│   Drive (token), iCloud (probe); .books/ SHA-256 book   │
-│   sync (push/pull/pull-as/offload, conflict copies)     │
-└────────────────────────────────────────────────────────┘
+```text
+Flutter widgets and CustomPainter
+        │
+        │ flutter_rust_bridge v2
+        ▼
+sketchist-ffi
+        │
+        ├── sketchist-core       input, raster, geometry, selection, lettering
+        ├── sketchist-format     bounded PNG/tile codecs
+        ├── sketchist-export     PNG/SVG/PDF/CBZ/webtoon composition
+        └── sketchist-storage    local files, providers, autosave, .books sync
 ```
 
-Key technical calls:
+Crate responsibilities:
 
-- **Engine in Rust, UI in Flutter.** The stroke/geometry/serialization hot path is native and shared by all five targets; Flutter `CustomPainter` + `ui.Image` tile textures present it. Widget rebuilds never touch per-frame draw code.
-- **Crate split** (`rust/`): `sketchist-core` (engine, DOM-free) · `sketchist-format` (PNG/tile codecs) · `sketchist-export` (PNG/SVG/PDF compositor + encoders) · `sketchist-storage` (local FS + providers + `.books/` sync) · `sketchist-ffi` (frb surface).
-- **Raster stays software-tiled**: 256 px straight-alpha RGBA tiles, dirty-tile upload to GPU textures; determinism contract — same inputs → same bytes (clip/golden behaviors shared with the TS compositor are locked by core tests).
-- **Vector overlay** (cells, balloons, text) stays exact paths: hit-testing, clipping, crisp at any zoom; never re-rasterized into the paint layer unless explicitly flattened (keeps cells editable forever).
-- **State**: library/books/pages persist as JSON + tile trees (layout: `docs/format-v0.md`); raster undo = Rust-side tile-diff history, object-deletion undo = Dart-side snapshots (broader vector undo is an open parity gap — HANDOVER Remaining #5).
+- **`sketchist-core`**: deterministic input stabilization, dab rendering, tiled raster operations, cell geometry/clipping, selection masks, and lettering geometry/rendering.
+- **`sketchist-format`**: straight-alpha RGBA PNG encoding/decoding with input and dimension limits.
+- **`sketchist-export`**: page and book compositors and encoders.
+- **`sketchist-storage`**: local filesystem store, provider implementations, JSON/tile persistence, history persistence, and `.books/` synchronization.
+- **`sketchist-ffi`**: the only Rust surface consumed directly by Flutter. Generated bindings live under `flutter/lib/bridge/` and are regenerated after FFI signature changes.
 
-### 2.3 Stylus & input capability plan
-
-Input arrives as Flutter `PointerEvent`/`PointerSampleEvent` samples (`PointerDeviceKind.stylus`: pressure + tilt; palm rejection = pointer-kind filtering). Everything downstream of the pointer — stabilizer → tool dynamics → dabs — lives in `sketchist-core` (Rust), shared by every target; input never touches widget rebuilds. Pencil double-tap/squeeze needs iOS platform channels (open — M6). The live per-device checklist is `docs/testing/device-matrix.md`. The browser-era capability matrix (coalescing, `pointerrawupdate`, Safari floors, OS-driver quirks) was removed with the other TS-era artifacts on 2026-12-17 and survives in git history; a few of its findings still apply at the OS layer (e.g. Windows: a tablet driver without Windows Ink enabled presents the pen as a mouse with pressure stuck at 0.5).
-
----
+The stroke hot path is intentionally synchronous and batched: pointer samples cross the boundary together, Rust returns dirty tiles, and Flutter uploads those tiles as textures. Network I/O, large exports, and other heavy work must not be allowed to block that path; see the open burndown item for the remaining asynchronous-FFI migration.
 
 ## 3. Document model
 
-```
-Library (bookshelf)
+```text
+Library
 └── Book
-    ├── metadata (title, author, size/preset, page order, RTL flag)
-    ├── Cover (a special Page flagged cover; front, optional back/spine later)
+    ├── metadata (title, author, page order, RTL flag, page setup)
+    ├── Cover (a page flagged as cover)
     └── Pages[]
-        ├── background: blank | templateId
-        ├── PaintLayers[]      (raster: line art, colors, …)
-        ├── Cells[]            (vector objects, see below)
-        ├── TopObjects[]       (balloons, captions, text, SFX, images)
-        └── page-local assets
+        ├── background: blank | template
+        ├── PaintLayers / page raster tiles
+        ├── Cells[]                 editable vector shapes and cell canvases
+        └── TopObjects[]            balloons, captions, text, images
 ```
 
-### 3.1 Cells
-- A **cell** = a closed vector path + a **cell canvas** (its own raster/vector drawing surface) + a viewport transform `{offset, scale, rotation}` into that canvas.
-- **Cell edit mode** (the user's "full size page"): opens the cell canvas full-size; on exit the page shows the transformed, clipped result. Page pinch-zoom/rotate/pan of the *view transform* decides what portion of the drawing is visible through the cell — independent from editing what's drawn.
-- **Clip-window outline** (cell edit mode): a grey dashed rectangle/shape shows the cell's visible window inverse-mapped into the canvas (`pageToCanvas(cellShape)`), so the artist sees exactly what will show through the cell and what gets clipped. Pan/zoom in cell edit mode keeps this outline **fixed on screen** while the drawing slides/zooms beneath it (the gesture changes `cell.transform`; the viewport is compensated so the outline is a stable frame) — "change what is shown relative to the cell."
-- **Clipping**: drawings under a cell are clipped to it by default (setting, on by default, per cell).
-- **Cell designer**:
-  - Create on a blank page or select an existing cell (template page or in-progress page) → edit only in cell-edit mode.
-  - **Page-bound**: cells live inside the page content area — the page inset by a 4% margin (`PAGE_MARGIN_FRAC`, engine `pageContentBounds`/`clampShapeToBox`/`clampPointToBox`). Move drags translate the cell but stop at the margins; resize corners and vertex drags clamp to the content box; freehand cells drawn in the margin band get pulled back to it. Stock templates already sit inside the box (unit-tested). Bleed/full-bleed panels are a future page-preset concern (§10.10), not the default.
-  - **Segment-stamp builder** (Repeat cell… in the cells toolbar): draw ONE segment in a small window, pick a shape (rect / ellipse / polygon), set repeats (rect: tiles across the sides; ellipse: curve repeats around the circumference; polygon: tiles along each of N sides), and stamp the result — a real vertex-editable cell, placed page-bound. Recipes save to a **custom cell-template library** (`CellTemplateStore`, library-wide like user templates) for reuse across books.
-  - **Shape**: rectangle, oval, circle, polygon set (triangle/hex/…), **freehand** path, and **point-editable** shapes — every vertex draggable, with add/remove vertex and straight↔curve (bezier handles) per vertex.
-  - **Border line styles**: solid, weight variants, **calligraphy** (angle nib), **lightning-bolt / jagged / rope / sketchy** generated styles; line color, width, dash; per-edge widths later.
-- Cells can be added **over existing drawings** (clip on by default) or drawn around (templates).
+Cells are closed vector paths with an associated raster canvas and viewport transform. Cell editing, clipping, resizing, vertex editing, border styles, z-order, and intersection/gap behavior belong to the engine and persisted document model.
 
-### 3.2 Balloons, captions & text
-- **Text tool**: normal + stylized (SFX) text, any rotation/free orientation, per-text font/color/size/outline/shadow; SFX styles are just preset generators fed from the same style registry as line styles.
-- **Balloons**: resizable; live-editable text; fill modes **opaque** or **transparent** (show-through: no fill, content underneath shows); select + pinch-scale + rotate + drag anywhere.
-- **Tail**: draggable anchor point at the speaking character; tail length, direction, curvature, and style (pointy, rounded, thought-puffs, shout-zigzag) all editable; the whole balloon drags independently of the tail.
-- **Contain in cell** property: default **off** (balloon floats over cell borders — standard comics behavior); when on, the balloon clips to the cell path.
-- Balloons/text are always topmost (their own stacking order on top of everything).
-- Lettering niceties: all-caps default with small-caps option, auto-fit/balance text inside balloon (re-wraps as you resize), max-font auto-shrink.
+Balloons and text remain vector overlays. Balloon tails, thought trails, text wrapping/fitting, parented text, containment, and stacking order must preserve the same scene when exported.
 
-### 3.3 Selection & clipboard
-- **Normal select**: rect, lasso, ellipse. **Smart select**: magic-wand by color/anti-aliased region, and "select the stroke I tap" (hit-test stroke objects).
-- Copy/cut/paste **across any drawings** (page canvas, any cell canvas, clipboard carries both raster selection and vector objects), duplicated copies can be recolored/flipped before commit.
-- Transform on selection: move, scale, rotate, **flip H/V**, skew; recolor (line color, fill); opacity.
-- **Drawings menu (side menu)**: the user's hub — lists every page and cell drawing; open any one, select/copy/paste into any other.
+## 4. Rendering and input
 
-### 3.4 Undo, autosave, recovery
-- Command-pattern undo/redo across **every** edit surface (paint strokes, cell design, text edits, transforms, page ops), with merged coalesced operations (a slider drag = one undo step).
-- Raster undo: dirty-tile before-images, compacted to snapshots when history gets long.
-- Autosave continuously (debounced writes of changed chunks); crash-recovery journal so a kill never loses >2 s of work; per-book **version history** (last N snapshots, restorable).
+- Raster storage uses **256 px tiles** with straight-alpha RGBA in Rust.
+- Dirty tiles crossing to Flutter are premultiplied RGBA buffers suitable for texture upload.
+- Vector overlays remain exact paths for hit testing, clipping, and crisp rendering at different zoom levels.
+- Pointer samples are normalized in Dart and stabilized/dabbed in Rust. Pressure, tilt, coalesced samples, and pen-button state are preserved where available.
+- The CPU renderer is authoritative. GPU preview code must never feed pixels back into authoritative tiles, undo, or synchronization hashes; the experimental preview path is disabled by default.
 
----
+## 5. Persistence and synchronization
 
-## 4. Tools, tool packs, stamps & textures
+Current local layout:
 
-### 4.1 Initial tool set (bundled pack "core")
-Inking pens (smooth, taper, pressure-width/opacity), pencils (graphite + colored), **pastels/chalk** (grainy textured dabs), brushes (round, flat, loaded-wash, dry), erasers (pixel, cell-aware), **stamps** (hard and soft-edge), **airbrush** (flow-based spray), smudge/blender, fill bucket (tolerance, contiguous), gradients, eyedropper, line/shape drawing modes.
-
-### 4.2 Tool pack architecture (from day one)
-- A tool pack = **declarative manifest** (JSON) + optional assets:
-  `{ id, tools: [{ id, name, icon, dabRenderer: "solid|textured|spray|ribbon|smudge", textureAsset?, dynamics: {size/opacity/flow/color ← pressure|velocity|tilt|azimuth|time}, stabilizer: {streamline}, defaults }] }`
-- Everything the shipped tools are, third-party packs can be — pencils, chalk, and stamps are all just the `textured`/`spray` renderers with different parameters.
-- **No third-party JS execution in v1** (security/sandbox cost not worth it); declarative packs cover brushes. Reserved `runtime` field for a sandboxed (iframe/worker, permissioned) JS plugin API later.
-- Packs are files (`.gtoolkit` zip) importable/exportable; shareable like books.
-
-### 4.3 User-created stamps & textures
-- In-app editor: draw/select any selection → "Save as stamp / texture" (auto-trim, choose soft/hard edge, grayscale-height vs alpha mode, tileable flag for textures).
-- Saved into the user's library, usable by the stamp tool and as texture sources for other brushes; stored as assets in `.gpen`-adjacent user library and synced with backups.
-
----
-
-## 5. Storage, accounts & sharing
-
-### 5.1 StorageProvider interface (local-first)
-```ts
-interface StorageProvider {
-  id; displayName; requiresAccount: false;
-  list(prefix); read(path); write(path, bytes); delete(path);
-  watch?(path, cb);        // capability-optional
-}
+```text
+library/index.json
+books/<bookId>/book.json
+docs/<docId>/tiles/*.png
+docs/<docId>/history.json
+stamps/
+settings/
 ```
-Backends (phased):
-1. **Browser local** — OPFS (Origin Private File System) via File System Access API; **IndexedDB fallback implemented** for origins where OPFS cannot exist (non-secure contexts — plain http on a LAN IP, the tablet-testing case); memory only as last resort.
-2. **Device files** — Capacitor Filesystem (mobile), real fs (Electron). User-visible `.gpen` files.
-3. **WebDAV** — one protocol covers Nextcloud/Koofr/many hosts; cheap. **Browser caveat:** web fetch is CORS-bound — PROPFIND/PUT + `Authorization` trigger a preflight the server must answer (most servers don't; native clients ignore CORS). The Electron shell proxies through its main process (`desktop:dav-fetch`, Node fetch) so desktop needs no server config; browser use needs server CORS (snippets on the storage page) or a proxy. Fetch failures carry an actionable CORS/mixed-content/cert message.
-4. **Google Drive** — OAuth + Drive API (appdata folder so files are invisible to other apps but restorable). Per-user client-ID setup is optional: a build can bundle one (`VITE_GDRIVE_CLIENT_ID`, created once by the app author — client IDs are not secrets), reducing end users to a single Connect click. **API-key-free path:** any sync client (Google Drive for Desktop, rclone, Syncthing) + the local-folder backend — the provider's own client does the syncing.
-5. **iCloud Drive** — iOS: document-picker/`NSDocument` integration via Capacitor plugin (no account needed).
-6. **SFTP** — desktop only (Node `ssh2` in Electron main). Later: any desktop-side provider.
 
-Sync rules: last-write-wins per page with conflict snapshots kept (no silent data loss); books are content-addressed chunks so partial sync is cheap.
+Writes use atomic temporary-file-and-rename behavior. Local paths are confined to the library root and symlink-skipping traversal is used for listings. Provider credentials are stored outside the synced library in the configuration directory.
 
-### 5.2 `.gpen` file format
-- Zip: `manifest.json` (schemaVersion, appVersion, timestamps), `book.json` (metadata, page order), `pages/<id>/page.json` (vector scene: cells, objects, layer stack), `layers/<id>/` (tile PNG/WebP set or full-layer image), `assets/` (stamps/textures used), `previews/`.
-- **Versioned schema + migrations from v0.** Deterministic JSON (stable ordering) → diffs, dedupe, future CRDT-lite sync.
-- Book export/import = `.gpen` — **still open** (current persistence is the JSON + tile tree; see `docs/format-v0.md`). Page export = PNG (transparent option) / SVG / PDF. Book export = **PDF** (multi-page) + **CBZ** (`page-NNN.png` in reading order, deterministic deflate zip — pure-Rust writer on flate2, no new deps) + **webtoon vertical strip** (1080 px-wide stacked PNG, box-filter downscale, 30k px canvas cap — §6.15). All three wired into the export dialog's Page/Whole-book scope selector, landed 2026-12-12.
+The `.books/<bookId>/` synchronization format uses per-file SHA-256 manifests, conflict copies, and push/pull/offload operations. Remote manifest paths and remote transfers must be validated and bounded before they reach a provider. Pull downloads are staged under `sync-state/pull-staging/` and committed one file at a time, preserving atomicity without retaining a whole book in RAM. WebDAV, Google Drive, and SFTP are provider implementations behind the same storage abstraction; capability-specific behavior remains subject to device testing.
 
-### 5.3 Accounts (server = future separate project — design so it bolts on)
-- App is fully functional unsigned-in. Everything keyed by **UUIDs + change-log entries** so a future sync server has something to sync; account layer is a provider behind `AuthContext`.
-- Account features (later): cloud backup, **share books**, **read-only links that work without an account** (reader view: page-flip or vertical-scroll webtoon mode, optional watermark, link expiry/revocation), **discovery** (public gallery, opt-in, selective per book), selective privacy everywhere.
+The `.gpen` book archive and `.gtoolkit` tool-pack interchange formats are not yet complete; the current JSON + tile tree is the authoritative local format.
 
-### 5.4 Export & targets
-- **PDF export** with user quality controls: DPI presets, image quality/quantization, per-target size budget (e.g. "email < 10 MB" auto-searches quality), trim/bleed/crop marks, page-range. (pdf-lib in browser; rasterize at chosen DPI via engine renderer in a worker.)
-- **Send to**: system share sheet (mobile), default email client with attachment attached via `mailto:` (small) or share (big), desktop "send to…" (Electron). Email + "other targets" are destinations behind one `ShareTarget` registry.
+## 6. Export
 
----
+Supported export paths include PNG, SVG, PDF, CBZ, and vertical webtoon strips. Page and book composition should use the same document semantics as the editor, including cells and lettering overlays.
 
-## 6. Missing features & criteria (additions to the original brief)
+Export input is untrusted when it comes from a synced or imported document. Numeric geometry, object counts, image dimensions, and allocation sizes must be validated or bounded before rendering/encoding. Large exports must be asynchronous and must not retain unnecessary whole-book buffers.
 
-**Drawing fundamentals** (the brief omitted these; they're table stakes):
-1. **Undo/redo** everywhere, consistent semantics across modes.
-2. **Layers** on pages (and later inside cells): stack, visibility, opacity, blend modes.
-3. **Stroke stabilizer / streamline** (per-tool smoothing) — the single biggest "does it feel good" factor.
-4. **Zoom & pan** on the page canvas (pinch on tablet, wheel/keys on desktop), with an infinite-feeling viewport around the page bounds.
-5. **Eyedropper**, recent colors, saved **palettes/swatches** (incl. comic standards like Copic sets as importable packs).
-6. **Fill/bucket + gradients**; erase modes.
-7. **Rulers & guides**: straight guides, radial, symmetry drawing (vertical/horizontal mirror — faces!), snapping to guides and cell edges.
-8. **Import images/photos** as layers or references (trace-over workflows).
-9. **Flood of small quality-of-life**: rotate canvas (tilt the tablet/desk workflow), spacebar pan, tool-velocity taper for fingers.
+## 7. Undo, autosave, and recovery
 
-**Comic-specific**:
-10. **Page presets & standards**: US comic (with trim/bleed/safe areas), manga B5/A4, A4/Letter, 4-koma, square, webtoon vertical strip. Crop-mark export.
-11. **RTL books** (manga reading direction: page order + balloon tail defaults mirrored). Cheap to do at the format level, expensive to retrofit.
-12. **Page management UI**: thumbnail strip / grid, drag-reorder, duplicate page (keeps cells), "apply template to page", spread view (2-page).
-13. **Template library**: stock template packs (grid comics, 4-koma, manga, BD album) shipped as files, user-savable templates ("make this page a template").
-14. **Cover handling**: cover page flagged in book (special page sizes), plus a **story/notes layer** (hidden on export) for lettering notes per page.
-15. **CBZ export** (comic trading standard alongside PDF) and **webtoon vertical-strip export**.
-16. **Balloon text auto-fit/balance** (re-wrap on resize; comics lettering convention), all-caps lettering default.
+The intended model is a single chronological command journal covering raster strokes, vector edits/deletions, page operations, and view operations, with coalesced slider/gesture edits and persisted raster before-images.
 
-**Robustness / product criteria**:
-17. **Autosave + crash recovery + version history** (see §3.4).
-18. **Performance budget as a hard requirement**: 60 fps drawing on a mid-tier iPad at typical page sizes; input-to-pixel < 1–2 frames; document the budget and test it in stylus-lab.
-19. **iOS WKWebView memory limits** are the main technical risk → tiling + managed texture budgets are not optional; verify early on a real iPad (M0).
-20. **Accessibility**: keyboard shortcuts + command palette (desktop), large touch targets, reduced-motion, colorblind-safe UI; canvas gets a textual description hook for screen readers.
-21. **Keyboard/mouse/pen ergonomics on desktop/browser**: modifier-key tool switching (alt=eyedropper, [ ] size), scroll pan/zoom, **configurable pen barrel-button and eraser-end mappings** (desktop equivalent of the Pencil double-tap workflow), brush-tip custom cursor.
-22. **Import story**: open older `.gpen` (schema versioning), import PDF/PNG pages as references.
-23. **Font licensing discipline**: system fonts + Google Fonts (OFL) built-in; warn on commercial-use restrictions for user-imported fonts; fonts are referenced, never embedded, in `.gpen`.
-24. **Privacy**: no telemetry by default; all storage local until the user picks a provider; share links expirable/revocable.
-25. **Monetization hooks (decide later, don't block)**: tool-pack sharing format ready; "pro" feature split TBD.
+A chronological journal now orders raster strokes, vector-deletion snapshots, and view rotations, with page-aware dispatch and attribution-safe tap cleanup. Cell deletion retains a session-local snapshot of cell JSON, raster tiles, and history so native undo can restore identity and pixels. Orphaned documents are collected when no snapshot is pending, including after process restart. Non-deletion vector/page edits, journal persistence, and a Flutter pixel-level undo test remain open in `FIXES_BURNDOWN.md`.
 
-**Explicit non-goals for v1** (to keep scope honest): animation, real-time multi-user co-editing, 3D/poseable references, halftone/screen-tone engine (strong v2 candidate — it's the classic comic need; design layers so it can be added), story/dialogue management scripts, OCR lettering.
+Autosave is debounced and uses atomic writes; persisted raster history survives page close/reopen. A crash-recovery journal, version-history snapshots, and a stronger flush-on-quit guarantee remain open.
 
-### 6.26 Portrait tablet UI — M6 design spec (audited 2026-12-07)
+## 8. Performance requirements
 
-The current web shell (`apps/web/index.html` CSS + UI components) audited against the **platform-design-skills** rule packs (Apple HIG → `ipados`, Material 3 → `android`, WCAG 2.2/web → `web`; installed at `~/.claude/skills/`). Rule IDs cite those packs. The M6 Capacitor builds must meet this spec; the browser stays the dev/test target (AGENTS #5) — every change below is web tech, no native-shell-specific code.
+- Target 60 fps drawing on a mid-tier tablet at typical page sizes, with input-to-pixel latency within one or two frames.
+- Keep Flutter widget rebuilds off the per-sample raster hot path.
+- Use dirty-tile invalidation, bounded caches, and demand-driven repaints.
+- Measure release-mode native stroke performance and real-device stylus performance separately. A desktop benchmark is not a substitute for tablet validation.
+- Heavy network/export/library operations must run off the UI isolate; selection animation and painter invalidation must not rebuild the entire editor unnecessarily.
 
-**Audit — current state vs rules** (verified 2026-12-07 @ `47e40b5`):
+## 9. Testing and quality gates
 
-| # | Current state | Rule | Verdict |
-|---|---|---|---|
-| 1 | viewport meta: `maximum-scale=1, user-scalable=no` | web 2.6: never — breaks pinch-zoom (WCAG 1.4.4) | ✗ CRITICAL |
-| 2 | no `viewport-fit=cover`, zero `env(safe-area-inset-*)` | ipados 1.5; android R3.6/3.7 (edge-to-edge) | ✗ CRITICAL — toolbar sits under the iPad home indicator / Android gesture bar |
-| 3 | buttons ≈32px tall (6px pad + 13px font); drawings buttons ≈25px; book ✕ ≈22×19px | ipados HIG 44pt; android R6.5 (48dp); web 2.5 (44px; 24px AA floor); DESIGN §6 item 20 | ✗ CRITICAL |
-| 4 | book delete ✕ is `opacity:0` until `:hover` | web 9.4 (no hover-only); ipados 9.3 (hover never sole cue) | ✗ CRITICAL — unreachable on touch |
-| 5 | multitasking never enabled/tested; fixed 170px `#side`; zero `@media` queries | ipados §2 CRITICAL ("never opt out"), 1.1 (never hardcode), anti-patterns | ✗ CRITICAL |
-| 6 | `#topbar` 40px with 8+ items, no overflow handling | ipados 1.3 (744–834pt portrait widths); web 2.4 | ✗ HIGH — cramped/clipped on iPad portrait |
-| 7 | fixed-px typography (no rem); inputs 13px | ipados 9.2 (Dynamic Type); android R6.9; iOS auto-zooms focused inputs <16px | ✗ HIGH |
-| 8 | active tool/mode = background color only | android R6.8 (never color-only) | ✗ HIGH |
-| 9 | canvas has no accessibility description | DESIGN §6 item 20; ipados 9.1 | ✗ MEDIUM (backlog hook) |
-| 10 | `#view` has `touch-action:none` | web 9.1 (canvas/map: disable browser gestures) | ✓ |
-| 11 | Ctrl **and** Cmd shortcuts (1–0 tools, Ctrl+Z/Y/S/C/X/V, C/L/S modes, Del, Esc); no system-shortcut conflicts | ipados keyboard checklist | ✓ |
-| 12 | pressure + tilt plumbed through; Scribble works (standard inputs, unblocked); Pencil double-tap already tracked as M6 tail | ipados 6.3 / 6.1 / 6.2 | ✓ / ◐ |
-| 13 | bookshelf grid `auto-fill minmax(160px,1fr)`; `body overflow:hidden` | web 2.7 (reflow at 320px, no horizontal scroll) | ✓ |
-| 14 | modals are centered floating panels (max-w 520, 82vh, scrollable) | ipados anti-pattern: popovers ≠ full-screen sheets | ✓ |
-| 15 | contrast: `#7d8694` on `#14171c` ≈ 4.9:1; body text high | android R6.7 (4.5:1) | ✓ (11px labels still small) |
+Required gates:
 
-**Target spec** (portrait-first, tablets 744–1366pt; content-based breakpoints per web 2.4 / android 3.1 size classes):
+```bash
+just test                 # Rust workspace tests
+just lint                 # Rust Clippy with warnings denied
+just container-test       # canonical Flutter analyze + tests
+cargo test --release -p sketchist-ffi
+cargo test --release -p sketchist-ffi stroke_frame_budget_8ms_benchmark -- --ignored --nocapture
+```
 
-1. **Viewport & safe areas** — `width=device-width, initial-scale=1, viewport-fit=cover`; drop `maximum-scale`/`user-scalable` **only after** form controls go 16px (removes the iOS focus auto-zoom that motivated the hack). `#topbar` gets `padding-top: env(safe-area-inset-top)`; `#toolbar` `padding-bottom: env(safe-area-inset-bottom)`; horizontal insets in landscape. Canvas keeps `touch-action:none` so pinch/pan stay app-owned (already true). Capacitor: status bar + edge-to-edge configured per platform (android R3.6).
-2. **Touch targets** — ≥44×44 CSS px on every toolbar/topbar/modal/thumbnail control (48dp on Android, R6.5); ≥24px spacing between targets (web 2.5); enlarge hit area via padding or `::after` without changing visual size.
-3. **Layout breakpoints** — ≥64rem: current desktop layout, side panel open. 48–64rem (iPad portrait 744–834pt, Android tablet portrait): side panel **collapsed by default**, toggle opens it as an overlay; toolbar horizontal scroll (existing). <48rem: phone — bookshelf only / degraded editor, no v1 polish, never horizontal-scroll (web 2.7).
-4. **Topbar** — below 64rem collapse secondary page ops (Duplicate / Template… / Save as template / − Remove page) into an overflow menu; keep ← Library, title (ellipsis ✓), Export…, status.
-5. **Typography** — rem-based sizes so OS text scaling works (ipados 9.2 Dynamic Type; android R6.9 bold text); form inputs ≥16px on touch; 11px labels → ≥12px on coarse pointers.
-6. **Non-color state cues** — active tool/mode gets a marker (inset ring + weight, or a dot) in addition to the background color (android R6.8).
-7. **Touch-only delete** — `@media (pointer: coarse)` → book ✕ always visible (or long-press menu); never hover-only (web 9.4).
-8. **Multitasking** — enable Split View / Slide Over / Stage Manager in the Capacitor iOS build; fluid layout (no fixed widths); verify at 1/3, 1/2, 2/3 + Slide Over compact (ipados §2 + checklist). Never full-screen-only.
-9. **Orientation** — both supported (ipados 1.6); side-panel default adapts per orientation; canvas ResizeObserver already handles resizes; verify 744×1133 / 820×1180 / 834×1194 portrait + 1024–1366 landscape + one Android tablet.
-10. **Pencil** — double-tap → tool switch (ipados 6.2; already the M6 tail item); hover brush preview optional M6+ (6.4); pressure/tilt ✓ existing.
-11. **Accessibility** — ✓ quick wins landed 2026-12-07 (locked by `e2e/a11y-keyboard.mjs`, 26 checks): aria-label on icon-only buttons (book/storage delete, overflow ⋯); canvas `role="img"` hook (§6 item 20); `:focus-visible` ring (web 1.4/9.3); dialog role+label on all six modals; book cards keyboard-operable; placeholder-only inputs labeled. Reduced-motion trivially satisfied (no animations today). M6 backlog: focus trap + restore, landmark semantics (main/nav), dynamic canvas page-description.
-12. **No scope creep** — no phone-first redesign, no PencilKit (the custom engine is the product), no native chrome duplication (AGENTS #5).
+Rust unit/regression tests cover engine, format, export, storage, and FFI behavior. Flutter widget and real-FFI tests cover application flows. Golden-image stroke fixtures, recorded stylus input replay, integration/E2E flows, and real-device runs remain required backlog items.
 
-**M6 acceptance checklist** (mirrors into `docs/testing/device-matrix.md` when M6 runs):
+## 10. Roadmap and non-goals
 
-- [ ] pinch-zoom enabled on bookshelf/modals; canvas gestures unaffected
-- [ ] no chrome under the home indicator / gesture bar, portrait + landscape
-- [ ] all primary controls measure ≥44px hit area
-- [ ] book delete reachable without hover
-- [ ] side panel collapsed on iPad portrait; toggle works; nothing clipped
-- [ ] Split View 1/2 + Slide Over: layout adapts, drawing still works
-- [ ] both orientations × the reference devices above
-- [ ] OS larger/bold text doesn't break the chrome
-- [ ] iPad keyboard Cmd shortcuts work; no system conflicts
-- [ ] Pencil double-tap switches tools
-- [ ] 60 fps drawing at typical page size on a mid-tier iPad (§6 item 18 budget)
+Near-term work is tracked in `FIXES_BURNDOWN.md`: complete correct undo and cell deletion behavior, confine and bound remote synchronization, validate untrusted documents, move heavy FFI work off the UI isolate, and reduce editor rebuild/paint scope.
 
-**Status (2026-12-07): browser-verifiable subset implemented** — viewport zoom unlocked + `viewport-fit=cover`; safe-area insets on topbar/toolbar/side (`env()`, effective in the Capacitor shell); 44px coarse-pointer targets + 56px bars (`@media (pointer: coarse)`); book delete always visible on touch; topbar overflow menu below 64rem (native `<details>`); 16px form inputs on touch (the zoom unlock depends on it); active state = color + inset ring + bold. Covered by the new E2E spec `e2e/tablet-ui.mjs` (11 checks; CDP touch emulation flips `(pointer: coarse)`). The pass also fixed a latent bug the new checks exposed: topbar/toolbar buttons lacked `flex:none`, so over-wide bars compressed buttons into two-line boxes instead of scrolling. Remaining for M6: side-panel collapse below 64rem, rem/Dynamic-Type conversion (coarse-pointer font bumps are the interim), Capacitor multitasking config + device verification, Pencil double-tap, a11y labels + canvas description hook.
+Longer-term product work includes mobile/device verification, complete archive/tool-pack interchange, broader page/layer tools, accounts/sharing, and additional export destinations.
 
-### 6.27 Whole-app rotation — browser-side screen-rotation lock (2026-12-08)
-
-The layout is **landscape-native**; on a device held the other way the whole UI turns 90° instead of reflowing (user decision 2026-12-08: rotate, not reflow).
-
-- **Mechanics**: `#root.rotated { position:fixed; top/left:50%; width:100dvh; height:100dvw; transform:translate(-50%,-50%) rotate(90deg) }` — the swapped axis sizes let the landscape layout fill a portrait screen exactly (verified: rotated root's bounding box == viewport). The transform also makes `#root` the containing block for `position:fixed` descendants, so modals rotate with the app. State lives in `lib/orientation.ts`; the root class + `<html data-app-rotation>` mirror it for CSS and E2E.
-- **Who decides**: coarse-pointer devices (tablets/phones) **follow the orientation** — portrait window aspect (or `screen.orientation`) ⇒ 90°, so turning the device to landscape reads upright; a physical orientation change drops any manual override. Desktop (fine pointer) stays upright and the **⟳ button** (editor topbar + bookshelf) toggles an explicit override that survives window resizes. Headless Chromium reports `landscape-primary` regardless of the emulated viewport, so the window aspect (`matchMedia`) is the signal that is testable and that actually determines how the layout fills the window.
-- **Canvas**: the ResizeObserver-driven `resize()` refits the drawing canvas when the root rotates (locked by `e2e/rotation.mjs`: rotated canvas backing store == wrap client size × dpr).
-- **Not done (deliberate)**: safe-area insets are not swapped under rotation (device-specific polish, untestable headless); rotation is session-only (no persistence); stylus-lab app unaffected.
-- **Lock-in**: `e2e/rotation.mjs` (11 checks): upright default, exact viewport fill, content turn, aria-pressed, canvas refit, modal-rotates-with-app, toggle-back, override survives fine-pointer resize, tablet 768×1024 auto-90 + fill, tablet 1024×768 auto-0.
-
-### 6.28 Centered composition — controls wrapped around the drawing area (2026-12-08)
-
-User request: "the app should be centered in the page with the controls wrapped around the drawing area." (A clarifying question about the intended end-state was asked; the answer was lost in a conversation migration, so the literal reading was implemented — centered app composition + controls wrapping the drawing area. The alternative reading — canvas dead-center with topbar/toolbar/sidebar as *floating* panels hugging it — was considered and not chosen; revisit if the user meant that.)
-
-- **Editor**: `#editor` becomes a CSS grid — `grid-template-areas:"side top" / "side main" / "side tool"` — with `max-width:1500px; margin:0 auto; border-inline:1px solid #262b33`: a centered column on the page background on wide screens, full-bleed below the cap. `#side` moves out of `#main` (Editor.tsx DOM) to a full-height left column spanning all three rows; `#topbar`/`#toolbar` (`grid-area:top/tool`) span only the drawing column, so the controls **wrap around the drawing area** (above / below / left) instead of stretching edge-to-edge.
-- **Bookshelf**: `#shelf` gets `max-width:1200px; margin:0 auto` — the app reads centered on the page on every route.
-- **Unchanged deliberately**: the initial pan/zoom view stays `{scale:0.35, ox:20, oy:20}` (page top-left). Centering the drawing on open would rewrite ~25 hardcoded view computations across six green specs; logged as a follow-up candidate, not a silent regression.
-- **Lock-in**: `e2e/layout.mjs` (7 checks): shelf/editor centered + capped with equal margins, topbar+toolbar start at the sidebar's right edge, sidebar full-height, drawing area between the bars, canvas refits after the reflow, cap lifts on a narrow viewport with the wrap structure intact.
-
-### 6.29 View controls, portrait wrap & keyboard shortcuts (2026-12-08)
-
-- **View state lifted** into `lib/view.ts` (singleton `ViewTransform` + `setViewportSize` fed by CanvasView's ResizeObserver) so chrome can command the canvas: toolbar gets **Fit W / Fit H / − / percent dropdown / +** (`.viewctl`, pinned right), percent options 10–800 with a dynamic "current" entry for off-list zooms, and every mutator notifies subscribers so the dropdown stays in sync.
-- **Full-width mode is the default**: on open (and on orientation change) the sheet's width spans the drawing area, top-aligned, bottom overflowing (user request). `__gpen.viewReset()` restores the deterministic 0.35/(20,20) test view the e2e coordinate math assumes.
-- **Portrait wrap**: `<html class="app-portrait">` (set by `orientation.apply()` when rotated 90° or the window is portrait-shaped) switches `#editor` to a single column, lets topbar/toolbar `flex-wrap` into rows around the drawing area, and turns `#side` into a slide-in overlay; the bars get `z-index:7` above the overlay (`z-index:6`) — without that the overlay covered the topbar and ate its clicks (caught by tablet-ui's 800×1180 portrait context). `#editor.side-closed` (▤ button in the topbar, `p` shortcut) hides the column in landscape / slides the overlay out in portrait.
-- **Keyboard shortcuts** (`lib/shortcuts.ts`): registry of defaults covering edit (undo/redo/save/copy/cut/paste/delete), modes (c/l/s), tools (1…0, first ten registry tools) and view (fit W `[`, fit H `]`, zoom `=`/`-`, rotate `r`, panels `p`). Editor's keydown is now registry-driven (Escape stays built-in). Combos normalize to lowercase single chars with Ctrl==Cmd and Shift dropped for Ctrl+single-letter (so Ctrl+Shift+Z still redoes via the undo action's shift branch); the **config page** (`#/settings`, linked from the bookshelf) lists every action grouped, captures a rebind on click (Esc cancels), rejects conflicts with a message, and offers per-row + global reset; rebinds persist library-wide at `shortcuts.json` and are reloaded by the editor on mount.
-- **Lock-in**: `e2e/viewcontrols.mjs` (13 checks): config listing + rebind + conflict rejection, full-width default, fit H, zoom ±, percent 50, rebound key, `=` zoom, `r` rotate, side toggle, portrait wrap (class + wrapped bars + overlay sidebar). The seven coordinate-math specs now call `viewReset()` after every editor open (m2's first open lacked the hook — caught by its clip checks).
-
-### 6.30 Sidebar tool accordion + slim bottom bar (2026-12-08)
-
-- **User request**: "move the tool buttons from the bottom to a collapsible
-  accordion panel at the bottom of the left page/cell bar; only the undo/redo
-  and fit stuff should be at the bottom of the drawing area."
-- **Tool palette** (modes Draw/Cells/Repeat/Letter/Select, cell-view "Back to
-  page", the tool buttons, stamp picker / ＋Stamp… / Packs… / ⚙ Tool options…,
-  LetterControls, select/cell hints and the selected-cell border controls)
-  renders as `ToolPalette` inside `<details id="tools-accordion" open>` pinned
-  to the **bottom of `#side`** (native `<details>`, same pattern as the topbar
-  overflow menu: keyboard-accessible, zero state machinery, open by default so
-  every existing selector/click keeps working; collapsed state is DOM-owned).
-- **`#side` becomes a flex column**: `#side-list` (pages + drawings) scrolls;
-  the accordion is `flex:none` with `max-height:48%` + its own scroll, so the
-  palette stays reachable while the list scrolls. Coarse-pointer rule gives the
-  summary a 44px touch target.
-- **Bottom bar (`#toolbar`)** keeps only **Undo / Redo / separator /
-  ViewControls** (Fit W, Fit H, −, percent, +) — a slim history+view strip.
-- **Lock-in**: `e2e/layout.mjs` +4 checks (accordion inside `#side` and open by
-  default with a tool button inside it; bottom bar has undo + view controls and
-  **no** `[data-tool]` buttons; collapse hides the tools; re-open works).
-
-### 6.31 Cell management, touch designer gestures, gap & intersection (2026-12-08)
-
-- **User request**: manage cells from the sidebar (delete/duplicate per cell,
-  add via a shape picker on the parent page row); every cell selectable,
-  movable and resizable — "currently I can't move any of them"; a configurable
-  space between cells (down to zero, which then shares one border line); on
-  intersection, choose which cell is in front, clip the one behind, and draw a
-  line following the front cell's curve with the applicable space.
-- **Drawings-menu management**: cell rows carry `−` (delete) and `⧉`
-  (duplicate) mini buttons, page rows carry `＋` (add cell → popup); all with
-  `title` tooltips + aria-labels. Ops go through `commitVector` (undoable) and
-  persist with the book.
-- **Add-cell popup**: stock Rect / Ellipse / Polygon (regular hexagon), a
-  dropdown of saved custom templates (`CellTemplateStore` → `buildRepeatCell`),
-  and a "Create custom…" link into the repeat-cell builder. New cells land
-  page-centred with a cascade offset and are selected immediately.
-- **Touch designer gestures**: the touch branch of `onDown` sent *every* single
-  finger to pan/pinch, so cells could not be moved at all on touch devices (the
-  tablet regression behind "I can't move any of them"). The designer
-  interaction is now pointer-type agnostic: `beginCellsInteraction` (hit-test +
-  drag start), `applyCellDrag` (move/resize/vertex application) and
-  `finishCellDrag` (commit) are shared by the mouse/pen and touch paths — in
-  cells mode a finger on a cell selects + moves/resizes it, a finger on empty
-  space pans, and a second finger commits any in-flight drag and takes over
-  pinch/twist.
-- **Z-order + gap**: the tool palette (cells mode) gains ⤒ Front / ⤓ Back
-  (reorder the cells array = paint order; undoable) and a `gap` number input
-  (0–32 page px, persisted as `book.meta.cellGap`).
-- **Intersection rendering** (`paintPage`): every cell layer is clipped by the
-  complement of each in-front cell's `offsetPolygon(shape, gap)` (Path2D +
-  evenodd exclusion), so a behind cell's ink stops `gap` short of the front
-  cell's border; the offset outline is then stroked in the front border's
-  colour as a hairline (1 device px via the `hairline` opt) — the visible gap
-  line. At gap = 0 the stroke coincides with the front border: the shared-border
-  look. Borders draw inside each layer's clip so back-cell borders don't bleed
-  into the front cell's gap. Page raster keeps the plain union clip (documented
-  limitation: gap clipping applies to cell canvases, not page ink).
-- **Engine**: `offsetPolygon(poly, d)` — round-join outward offset,
-  winding-independent, four unit tests; `BookMeta.cellGap?`.
-- **Lock-in**: `e2e/cells-manage.mjs` (10 checks): row buttons + tooltips,
-  popup contents, add/duplicate/delete counts, touch move, gap=8 line vs
-  gap=0 none, send-to-back.
-
-### 6.32 Icon tool grid + slide-out tool-options panel (2026-12-08)
-
-- **User request**: "instead of words on the tool buttons, lets do grid of
-  small square buttons with a picture of the tool, like the way every art app
-  (eg gimp) does it. can we have a slide out vertical side panel on the right
-  with settings for the current tool (color, shape, thickness, textures,
-  etc…)".
-- **Icon grid**: the palette's word-labeled tool buttons become
-  `.tool-grid` — square buttons (34px desktop / 44px coarse) each holding a
-  `ToolIcon` SVG silhouette (pen nib, pencil, brush pad, eraser block, bucket,
-  pastel/chalk sticks, chisel tip, airbrush + spray dots, stamp; droplet
-  fallback for imported-pack tools). Tooltips (`title`) + `aria-label` +
-  `aria-pressed` keep them identifiable; the grid wraps with
-  `repeat(auto-fill, …)` so packs append cleanly.
-- **Slide-out panel**: the ⚙ Tool options *modal* is replaced by
-  `ToolOptionsPanel` — a vertical panel docked to the **right edge of the
-  drawing area** that slides in via transform (canvas never reflows; a thin
-  ⚙ edge tab opens it when closed, ✕ closes). It carries the current tool's
-  size / color / spacing / smoothing plus its renderer-specific control
-  (grain, flatness, density, tolerance) and reset — the same persisted
-  per-tool overrides (`tools/overrides.json`), now live-editing while you
-  draw instead of behind a dialog. Closed state is `inert` so its controls
-  leave the tab order, and `#main { overflow:hidden }` clips the slid-off
-  panel so collapsed it is fully **invisible** (user follow-up: it used to
-  keep painting past the drawing area's right edge, unclickable but visible)
-  — the ⚙ edge tab remains as the expand control.
-- **Lock-in**: `e2e/m3-tools.mjs` +3 (square icon buttons with no words;
-  edge tab slides the panel open; close slides back) and the override
-  section repointed from modal selectors to `data-open` transitions.
-
-### 6.33 Custom cell rename, gap default 10 + config, bigger builder, pen lift (2026-12-08)
-
-- **User requests**: rename "Repeat cell builder" → **Custom cell**; default
-  cell overlap gap **10** instead of 0, remembered and resettable in the
-  configuration page; the builder's segment drawing area **1.5× larger** both
-  ways; and pen-lift in segment drawing ("once you click to draw, it doesn't
-  stop drawing when you unclick").
-- **Rename**: palette button "◫ Custom cell…", builder modal title/aria-label
-  "Custom cell", add-cell popup hint updated. (`data-repeat-cell` / component
-  names unchanged — selectors stay stable.)
-- **Gap as a library setting**: `DEFAULT_CELL_GAP = 10` and
-  `CELLS_CONFIG = "settings/cells.json"` in `lib/editor.ts`; `BookEditor`
-  carries the effective `cellGap` (loaded on mount, exported to the renderer
-  and the page exporter). The palette input and a new **Cells** section on
-  `#/settings` both edit and persist the single library-wide value; the
-  settings section has **Reset to 10**. `book.meta.cellGap` is gone (it was
-  per-book and defaulted to 0).
-- **Builder window**: segment canvas 260×120 → **390×180** (1.5×), modal
-  widened to fit. HiDPI rule honoured (CSS size + dpr backing store).
-- **Pen lift**: the segment canvas added points on *every* pointermove once a
-  stroke existed — releasing the button never stopped it. A `penDown` ref now
-  gates `onPointerMove` (plus `onPointerUp`/`onPointerCancel`), so a stroke
-  only draws while the button/pen is down; pressing again **continues** the
-  segment (Clear starts over).
-- **Lock-in**: `e2e/repeat-cell.mjs` +1 (button-less moves don't draw);
-  `e2e/cells-manage.mjs` +4 (default 10 in the palette; edit persists to
-  settings/cells.json; config page shows the stored value; config reset
-  returns 10).
-
-### 6.34 Sketch-area strokes + wrapped segment tiling + rotation option (2026-12-08)
-
-- **User requests**: (1) the segment drawer must be a *normal sketch area* —
-  lifting the pen and starting elsewhere must not connect a line between the
-  strokes; (2) when constructing a cell the vertical lines should be the
-  segment rotated 90°, wrapping clockwise (right → top → left → …), with the
-  rotation selectable as an advanced option.
-- **Sketch strokes**: the builder keeps `strokes: Pt[][]`; every press starts
-  an independent stroke and moves only append to the *last* stroke while the
-  button/pen is down, so no connector can ever appear between strokes. All
-  strokes render (latest in full ink = the active segment; earlier strokes
-  faint as history); `spec.segment` is the latest stroke; Clear wipes all;
-  loading a custom template seeds a single stroke from its spec.
-- **Wrapped tiling**: `buildRepeatCell`'s rect kind previously tiled only the
-  top edge (mirrored bottom, straight verticals). Now **all four edges** tile
-  the profile in edge-local coordinates (run along the edge, bump along the
-  inward normal), traversed clockwise — so the vertical sides read as the
-  segment rotated 90° and the band wraps corner-to-corner. Deviations span ±
-  half a tile, so the built box grows by one tile per axis (documented in the
-  unit tests; page-bound clamping still keeps cells inside the page).
-- **Rotation option**: `RepeatCellSpec.rot` (advanced select on the builder:
-  0 / 90° / 180° / 270° clockwise) rotates the built polygon about its centre
-  after tiling; default 0 keeps current behaviour.
-- **Lock-in**: engine unit tests (four-edge tiling count + bbox; rot swaps the
-  bbox at 90°); `e2e/repeat-cell.mjs` +3 (second stroke independent via
-  `data-stroke-count`, create enabled with two strokes, rotation selector
-  offers 0/90/180/270) and the rect point-count check updated to 4·R·48.
-
-### 6.35 Export feedback + re-entry guard (2026-12-08)
-
-- **User report**: exporting to PDF gave no indication it was working, so the
-  button was clicked repeatedly and the browser warned about duplicate
-  downloads of the same file.
-- **In-dialog feedback**: `runExport(label, fn)` now tracks an in-flight
-  export; the Export modal shows a progress line ("Exporting PDF — page 3/12…
-  buttons are disabled until it finishes.") fed by a new
-  `PdfOptions.onProgress(done, total)` hook in the exporter, and **every
-  export button disables** while one is in flight (the backdrop also stops
-  closing the modal mid-export).
-- **Re-entry guard**: `runExport` returns immediately when an export is in
-  flight, checked through a **synchronous ref** (`exportingRef`) because React
-  state flushes after the tick — an impatient double-click in one task must
-  not start two exports.
-- **Lock-in**: `e2e/m5-export.mjs` +4 (progress line appears; buttons +
-  `data-exporting` busy state; buttons re-enable after completion; a
-  same-task double-click yields exactly one download).
-
-### 6.36 Long-press tool settings popup (2026-12-08)
-
-- **User request**: "add an addition way to set the drawing tools settings.
-  when long press on the tool button, open a popup with that tool's settings
-  (make sure it's large enough to be comfortably usable), when you click off
-  the popup it closes."
-- **Gesture**: holding a tool-grid button 450ms without moving >10px opens
-  that tool's settings; a quick tap still selects the tool (the click that
-  follows a fired long-press is suppressed, so long-press never switches
-  tools). `contextmenu` is suppressed on the buttons so the OS long-press menu
-  can't steal the gesture. Works with touch, pen and mouse.
-- **Popup**: roomy dialog (`min(92vw, 560px)`, two-column auto-fit grid, 44px
-  coarse targets) with size / colour / spacing / smoothing + the renderer-
-  specific control (grain, flatness, density, tolerance) + reset — the same
-  persisted per-tool overrides as the slide-out panel, edited live. Closes on
-  backdrop click ("click off the popup"), Escape, ✕ or Done; controls inside
-  stay usable while it is open.
-- **Build guard**: apps/web's `build` now runs `tsc --noEmit` before vite
-  (the root `typecheck` script always assumed builds typechecked). This caught
-  two real defects: a prop added to a component's type but not its
-  destructured params (the long-press callback was undefined at runtime), and
-  union-narrowing errors left by the §6.31 drag refactor (fixed with a const
-  capture in `applyCellDrag`).
-- **Lock-in**: `e2e/m3-tools.mjs` +4 (quick tap selects with no popup;
-  long-press opens that tool's popup; it does not switch the active
-  tool; clicking off closes it).
-
-### 6.37 Magic select + smudge; GIMP palette mapping (2026-12-08)
-
-- **User requests**: a GIMP-like magic select that grabs a shape's perimeter so
-  complex shapes can be copied and pasted; and "mirror the tool pallet of
-  gimp — I think that we are missing the smudge tool".
-- **Magic select** (`core.magic`, wand icon): a tool, not a mode. CanvasView
-  intercepts its pointerdowns (before any paint path): the topmost cell shape
-  under the pointer becomes `editor.selectionShape`, drawn as a dashed blue
-  perimeter; a miss clears it; rect drags replace it. Ctrl+C/Ctrl+X route
-  through the new `copyShapeSelection` (engine `extractShape` / `eraseShape`:
-  tight straight-alpha clip of the pixels inside the polygon, or erase-inside
-  for cut); Ctrl+V pastes as usual. The renderer never runs — the spec ships
-  with a harmless solid renderer so registry/pack plumbing stays uniform.
-- **Smudge** (`core.smudge`, fingertip-swirl icon): new `"smudge"` dab
-  renderer — each dab copies the disk behind it (along the stroke direction)
-  and source-over blends it at the dab, pushing pixels like GIMP's smudge.
-  Stateless (direction comes from the dab angle) so live drawing and redo
-  render identically; `RENDERERS` + smoke test updated (smudge needs existing
-  ink to push) plus a unit test asserting the ink centroid shifts with the
-  drag.
-- **GIMP palette mapping** (current state): brush family = pen/pencil/brush/
-  pastel/chalk/flatbrush/airbrush/stamp; eraser = Eraser; bucket = Fill
-  Bucket; smudge = Smudge (new); fuzzy select / wand = Magic Select (new);
-  rectangle select = select-mode rect drag; text = Letter mode; move =
-  select/cells-mode drags; zoom/pan = view controls + gestures. **Not yet
-  mapped (roadmap)**: free/lasso select, path tool, dodge/burn, blur/sharpen,
-  sponge, clone, colour picker, measure, crop, transform, align.
-- **Lock-in**: engine unit test (smudge centroid shift); `e2e/m3-tools.mjs` +4
-  (both tools in the grid; magic click sets the perimeter selection; magic
-  copy+paste duplicates ink; smudge drag shifts the ink centroid). The m3
-  pixel helpers gained an alpha gate — transparent canvas margin was being
-  counted as ink and drowned the centroid signal.
-
-### 6.37b Magic-select touch fix + Delete/Escape parity (2026-12-08)
-
-- **Bug (user-reported: "magic select isnt doing anything")**: the touch
-  branch of `onDown` returned before the magic intercept — on a tablet a
-  finger tap with the wand just panned the view, so the tool appeared dead.
-  The intercept is now a `tryMagicSelect(e)` helper called from **both** the
-  one-finger touch path (before the cell-move/pan gestures claim the tap;
-  two-finger pinch/zoom still win) and the mouse/pen path.
-- **GIMP-parity additions**: Delete/Backspace erases everything inside the
-  perimeter (`eraseShapeSelection` — cut without the clipboard); Escape
-  clears the selection; Ctrl+C/X on an empty interior now says
-  "no ink inside the selection" instead of silently doing nothing.
-- **Spec-geometry note**: the m3 smudge re-seed stroke must CROSS the smudge
-  drag — re-seeding on the drag's own line re-blends ink in place and moves
-  no centroid (this is what briefly turned the smudge check red).
-- **Lock-in**: `e2e/m3-tools.mjs` +3 (Escape clears; finger tap with the wand
-  selects; Delete erases the interior).
-
-### 6.37c Magic-select visibility, touchpad diagnosis, tool-icon cursors (2026-12-08)
-
-- **User report**: laptop **touchpad** (which the browser should treat as a
-  mouse) still selected nothing with the wand; plus "is it possible to use the
-  tool icon as the mouse cursor?"
-- **Diagnosis**: the headless mouse path verifiably works (selection state +
-  outline screenshot-checked), so the gap is input-type + diagnosability: some
-  Linux touchpad/driver configurations deliver taps as `pointerType: "touch"`
-  (BTN_TOUCH), which the pre-§6.37b build panned on instead of selecting.
-  After §6.37b both pointer types select; to make any future failure
-  self-explanatory:
-  - **status-line feedback** — new `notify` prop on CanvasView: every magic
-    click reports "shape selected — copy, cut or Delete it" / "no shape under
-    the pointer" / "panel selected".
-  - **marching ants** — the perimeter outline now animates (`lineDashOffset`
-    from a `performance.now()` timestamp) over a white halo, so a live
-    selection is unmistakable.
-  - **wand inside a cell canvas** selects the cell being edited (the tool sync
-    effect re-applies the wand to the new surface on `version` bump).
-- **Tool-icon cursors**: new `apps/web/src/ui/toolCursors.ts` renders each
-  tool's glyph as a 24×24 **SVG data-URI cursor** (white halo pass + dark ink
-  pass, per-tool hotspot at the contact point — wand tip, pen nib, …).
-  CanvasView swaps `canvas.style.cursor` whenever the active tool changes.
-  SVG cursors render in Chromium + Firefox; Safari falls through to
-  `crosshair` (the CSS fallback chain).
-- **Lock-in**: `e2e/m3-tools.mjs` +2 (status-line feedback; cursor is an
-  `data:image/svg` URI).
-
-### 6.38 Content-aware magic select + selection effects (2026-12-08)
-
-- **User clarification**: the wand must NOT select the whole cell — "it should
-  select the perimeter of the drawn line/object inside of the cell… if there
-  was a line drawing of a house, a sun, and a tree and I clicked anywhere on
-  the house… it would select the perimeter of just the house and let me copy,
-  paste, and apply effects (shrink, grow, change color, stretch, invert,
-  rotate, flip) to the selected object".
-- **Engine** `raster/selection.ts`: `SelMask` (page-space per-pixel mask +
-  tight bounds + precomputed boundary pixels for the ants); `floodSelect` =
-  GIMP fuzzy select — seeded 8-connected BFS over ink matching the seed
-  colour (tolerance 48), then **gap bridging**: a frontier dilation crosses
-  empty gaps ≤ 6 px and then follows contiguous same-colour ink indefinitely
-  (a house drawn in near-touching roof/wall lines selects as one object;
-  different colours stay separate). Morphology `growMask`/`shrinkMask`
-  (iterated 3×3); pixel ops `extractMask`/`eraseMask`/`recolorMask` (keeps
-  per-pixel alpha so soft edges survive)/`invertMask`/`flipMask`/
-  `rotateMask` (90/180/270)/`stretchMask` — all dirty-rect tracked; the
-  transform ops read the bbox to scratch, erase, and write the mirrored /
-  rotated / scaled pixels back.
-- **App**: `editor.selectionMask`; the wand click floods the grid under the
-  pointer (miss = clear + status message); copy/cut/paste, Delete and Escape
-  all route through the mask; marching ants draw from the precomputed edge
-  pixels (white halo + animated blue dashes, screen-space pass).
-- **Selection toolbar** (`#selection-bar`, floats over the canvas while a
-  selection exists): ⤢ grow · ⤡ shrink · 🎨 recolor with the current tool
-  colour · ◐ invert · ⇄/⇅ flip · ⟳ rotate 90° · ↔/↕ stretch · ✕ clear.
-- **Bugs found while locking this in**: (1) `growMask`/`shrinkMask` returned
-  the mask in scratch coordinates (`tighten(0,0,…)`) instead of page coords —
-  a grown mask jumped to the page corner and the following flip operated on
-  empty space; the unit tests now pin positions, and the dilation scan is
-  full-range (edge rings used to be skipped). (2) The m3 harness clicked with
-  viewport coords and no canvas-rect offset — the old shape-based check had
-  passed by luck (the cell is huge); content-based selection exposed it.
-  (3) The Delete check now asserts grid-pixel alpha instead of the canvas ink
-  count — marching-ants pixels (blue + halo) pollute a paper-diff scan.
-- **Lock-in**: engine `selection.test.ts` (10 tests: flood separation /
-  bridging / colour tolerance, grow+shrink positions and counts, extract/
-  erase, recolor/invert, flip, rotate, stretch); m3 e2e 44→47 (+selection bar
-  appears, +grow expands, +flip moves the ink; the copy/paste, Delete, Escape
-  and touch-tap checks re-pointed at the mask).
-
-### 6.38b Recolor colour-chooser + wand pointer cursor (2026-12-08)
-
-- **User requests**: the selection bar's 🎨 button "doesn't bring up a color
-  chooser to select the color to change it", and "when I click the select
-  button the mouse cursor should change to the normal pointer icon".
-- **Colour chooser**: the 🎨 button (which silently applied the current tool
-  colour) is replaced by a native `<input type="color">` styled as a toolbar
-  button (`#selection-color`, swatch shows the active tool's colour); picking
-  a colour recolors the selection immediately (alpha-preserving, so soft
-  edges survive).
-- **Wand cursor**: `toolCursors.ts` drops the magic glyph — `core.magic` now
-  resolves to `default` (the normal pointer); painting tools keep their
-  icon cursors. Selection tools read better with the system arrow.
-- **Lock-in**: m3 e2e 47→49 (pen keeps an SVG-icon cursor; the wand computes
-  to `default`; driving the colour input recolors the ink at the stroke to
-  red on the grid).
-
-### 6.38c Cell creation lands in the designer; the wand stops blocking cell gestures (2026-12-08)
-
-- **User report**: "I created a cell on the third page but I can't select and
-  move it." Two compounding causes, both fixed:
-  1. **Add-cell left the mode alone**: `AddCellModal.add()` set
-     `selectedCellId` but the editor stayed in **draw** mode — where the
-     selection chrome never renders (it is cells-mode-only) and a drag only
-     paints. Creating a cell now switches to **cells** mode, so the new cell
-     is visibly selected and draggable immediately.
-  2. **The wand swallowed the designer's pointer**: the page tool persists
-     across modes (the tool grid is draw-mode/cell-canvas-only by design), so
-     with the wand active from magic-select testing, every pointerdown in
-     cells mode hit the magic intercept before `beginCellsInteraction` —
-     cells could not be moved even in the right mode. `tryMagicSelect` now
-     returns false in cells/letter modes (the mode's own gestures win), and
-     the cell-canvas branch got an explicit "the wand never paints" guard.
-- **Repro notes**: the magic intercept runs before the mode dispatch in
-  `onDown` (both mouse and touch paths); hit-testing a drag needs
-  `viewReset()` first (fit-width leaves a different scale — the debug
-  harnesses kept tripping on this).
-- **Lock-in**: `e2e/cells-manage.mjs` +2 (adding a cell lands in cells mode;
-  with the wand as the persisted tool a touch drag still moves the cell
-  exactly +100px). 14→16 checks.
-
-### 6.38d Cell-row navigation, shape presets, builder aspect fix + edges scope (2026-12-08)
-
-Four user requests in one pass:
-
-1. **Child cell rows show just the cell number** — the Drawings menu rows for
-   cells were labelled "Page N · cell"; they now read "cell 1", "cell 2"…
-   (the 1-based index within the page). The page row keeps its page label.
-2. **Clicking a cell row navigates** — instead of opening the cell's drawing
-   canvas, a row click now opens the cell's PAGE, switches to cells mode,
-   selects the cell and centres it in the viewport (`centerOnPageRect` in
-   lib/view — pans, keeps the zoom), i.e. ready to move / resize / edit
-   vertices and borders. The cell's own canvas is still one double-click away
-   on the canvas itself.
-3. **Triangle + trapezoid cells** — the add-cell popup offers △ Triangle and
-   ▱ Trapezoid presets (vertex-editable polygons) next to rect/ellipse/
-   polygon. (Line thickness + pattern were already editable: select the cell
-   in cells mode → the palette's border controls.)
-4. **Custom-segment tiling fixed + scope control** — the "strange wrapping"
-   was an aspect bug: `unitProfile` normalised the deviation by the drawn
-   bbox HEIGHT, so tiling amplified it by spanX/spanY — a gentle 10:1 wave
-   became a ±0.5-tile zigzag tangle. It now normalises by the drawn WIDTH
-   (clamped ±0.5), so tiles are laid end to end **as drawn**. The builder
-   also gains an **edges** selector for rect cells: "all four" (the §6.34
-   wrap, default) or "top only" — the segment tiled along one edge and
-   closed with straight sides (`RepeatCellSpec.edges?: 1 | 4`).
-- **Lock-in**: engine cells.test.ts +2 (aspect regression: a 200×20 wave
-  stays ≤0.06 of the tile; edges=1 builds 3×48+2 points with a flat bottom);
-  repeat-cell e2e +2 (edges selector offers 4/1; top-only creation has the
-  straight return); cells-manage e2e +2 (row label is just the number; row
-  click selects + enters cells mode + centres — verified via screenToPage at
-  the viewport centre; the section restores viewReset for the pixel-scanning
-  sections that follow).
-
-### 6.38e Deterministic row navigation; visible resize corners; shape-rotate handle (2026-12-08)
-
-- **User reports**: "scrolling to a page or cell using the buttons in the list
-  is pretty flakey" + "I still dont see how to resize a cell or rotate it".
-- **Navigation**: (1) `BookEditor.openPage`/`openCellCanvas` now take an
-  `openSeq` generation — rapid successive row clicks land on the LAST clicked
-  page, not whichever load finished last, and both return a boolean so callers
-  bail out when superseded. (2) A **page** row click now `fitWidth()`s after
-  opening (deterministic full-width landing) instead of keeping whatever pan
-  the previous page had. (3) A **cell** row click fits first, then centres the
-  cell (`centerOnPageRect`), so the landing is reproducible.
-- **Resize, visible**: selected rect/ellipse cells now draw **four white corner
-  squares** (polygon/freehand vertices were already drawn by the
-  designVertex pass). A grab on the selected rect/ellipse's corner/edge now
-  resizes **even when the point sits exactly on the outline** —
-  `pointInShape` is ambiguous at the boundary and the corner handles are drawn
-  centred on it; without the `nearCellEdge` fallback for the selected cell,
-  grabbing a corner spawned a stray freehand cell instead (found by the new
-  e2e check, which grabs the exact corner).
-- **Rotate, real**: the blue top-centre handle turns the cell's VIEW (the
-  drawing inside the panel — kept, m2 depends on it). The new **orange disc
-  beyond the top-right corner** rotates the cell SHAPE about its centre
-  (engine `rotateCellShape`; rect → its four rotated corners, ellipse → a
-  sampled rotated outline, polygon/freehand → rotated points; Shift snaps to
-  15°; the gesture rides the `cellDrag` system so it commits one undo step
-  and saves like the others).
-- **Lock-in**: engine cells.test.ts +3 (rotateCellShape rect/polygon/ellipse);
-  cells-manage e2e +2 (corner-handle drag resizes exactly +100/+100; orange
-  handle rotates the rect into 4 freehand corners with the centroid pinned to
-  the pivot). 18→20 checks.
-
-### 6.38f Multi-use knob, outline popup, textured borders (2026-12-08)
-
-- **User requests**: make the blue knob multi-use ("glick and reacg left to
-  right to rotate, towards and away to shring and grow") so the orange one is
-  not needed; keep the vertex handles; and long-press the knob without moving
-  to open a popup for outline thickness/color/pattern/texture, switching to a
-  saved segment template, or drawing a new one.
-- **Multi-use knob** (the orange handle is retired): a plain drag decomposes
-  into the **angular** component (rotate the shape about its centre, Shift
-  snaps 15°) and the **radial** component (grow/shrink, factor clamped
-  0.1–10) — both applied to the gesture-start shape, so no drift. A pure
-  radial drag keeps the kind (a scaled rect is still a rect:
-  `rotateCellShape` no-ops at ≈0). **Alt+drag on the knob keeps the legacy
-  cell-VIEW rotation** — and the knob hit is exempted from both alt-pan
-  blocks in `onDown` (the cell-view pan and the page pan), which used to
-  swallow it. Vertex handles unchanged.
-- **Cell-outline popup** — long-press the knob (450ms, <10px movement, the
-  tool-button pattern): thickness, colour, pattern (solid/dashed/calligraphy/
-  jagged/none), **texture** (new `CellBorder.texture` flag → deterministic
-  hash jitter in `borderPolylines`, so it flows through render AND export),
-  a saved **segment template** (its built shape replaces the outline, fitted
-  to the current box via `fitShapeToBox`), and **"Draw new…"** which opens
-  the repeat builder in **replace mode** (Create fits the sketched segment
-  over the cell's existing box instead of adding a cell). Every edit commits
-  one undo step.
-- **Engine additions**: `scaleCellShape`, `fitShapeToBox`, the zero-angle
-  guard, `CellBorder.texture` + `textured()` jitter.
-- **Lock-in**: engine cells.test.ts +3 (scale about pivot, fit-to-box,
-  textured borders deterministic + differ from smooth); cells-manage e2e 20→25
-  (knob-outward grow to the exact computed box, knob-sideways rotation with
-  the centroid pinned, long-press opens the popup, thickness/pattern/texture
-  land on the border, template apply = 4·3·48 points, Draw-new replace fits
-  the old box); m2's view-rotation checks re-pointed at the Alt+knob drag.
-
-### 6.38g Overlap gap lines belong to the behind cell; bubbles verified above/outside (2026-12-08)
-
-- **User requests**: when a cell infiltrates another, "the under one should
-  draw a line parallel to the shape with the under cell's border width and
-  the default gap. The gap should be removable which would result in no
-  border line for the under cell." Plus: word bubbles resizable/moveable like
-  cells, able to be outside of and above cells.
-- **Gap line (§6.38g)**: it used to be a 1px hairline in the FRONT cell's
-  colour — easy to miss and not the behind cell's. Now the BEHIND cell draws
-  the separation line: `lineWidth` = the behind cell's border width, colour =
-  its border colour, path = the front cell's outline offset by
-  `gap + width/2` so the whole line sits just outside the clip hole (outside
-  the gap band) at full width. `gap = 0` (the existing 0–32 setting) or a
-  borderless behind cell draws **no** line — the gap is removable.
-- **Bubbles**: move/resize already worked in Letter mode (drag the body,
-  corner handles, rotate knob, tail anchor — verified by probe before any
-  change), the lettering layer draws OVER cells, and `containInCell`
-  defaults off, so bubbles can sit outside cells and cross their edges. The
-  request became a lock-in instead of a rewrite: two pixel checks prove a
-  straddling bubble renders pure-white OUTSIDE the cell and OVER the cell's
-  border (the "in cell" checkbox remains the opt-in clip).
-- **Probe fixes found while locking in**: the old gap e2e sampled the line's
-  antialiased rim after the geometry change (dark=0) — moved to the stroke's
-  solid core; the bubble "outside" sample sat on the page outline, which
-  strokes over everything — moved inside the page.
-- **Lock-in**: cells-manage +2 (line takes the behind cell's width+colour;
-  borderless behind draws none); m4-letter +2 (outside the cell; above the
-  border).
-
----
-
-### 6.38h Bubble click jumps to Letter with the gesture; lettering scales; long-press page templates (2026-12-08)
-
-`CanvasView.onDown`: on any mode except Letter, a pointerdown that hits a top
-object (`hitTestTopObjects`) flips `editor.mode` to `"letter"` and falls through
-to the letter branch, which selects the object and starts the drag — the gesture
-the user started IS the manipulation (no mode-button round trip). The touch path
-got the same grab (a finger on a bubble selects + starts an object drag), and
-the object-drag apply loop was extracted into `applyObjDrag(e)` shared by the
-mouse and touch move paths — bubbles are draggable/resizable by finger now.
-Corner-resizing a bubble scales `text.fontSize` by the width ratio computed from
-the gesture-start object (`drag.orig`, no drift, clamp 6–200); move/rotate
-already carried the lettering via the rotated frame. `SidePanel` +
-`PageTemplatePopup`: long-press (450 ms, <10 px) a page thumb or the ＋Add page
-button opens the stock page-template modal (Blank included); from the button it
-creates a new page via `editor.addPage(tplId)`, from a thumb it re-templates
-that page in one undo step (`commitVector`); a quick click/tap keeps its normal
-action (the long-press sets a `fired` flag the click handler swallows).
-
-### 6.38i Text objects are children of bubbles (2026-12-08)
-
-`TextObject.parent?: { id, dx, dy }` — centre offsets in the parent bubble's
-**unrotated** frame, so every bubble transform carries the text with it (move
-and rotate need no extra code; the local frame *is* the parentage).
-`compositor.ts`: `textWorldFrame` / `textCenter` / `syncTextParent`; child text
-draws inside the bubble's rotated frame and hit-tests in it. Parentage
-lifecycle: `+ Text` onto a bubble parents at creation; dragging a text clear of
-its bubble detaches it (world position frozen); dropping a free text into a
-bubble parents it (`onUp` runs `syncTextParent` before the undo commit, so one
-Ctrl+Z reverts); dragging a child moves it in the bubble's local frame;
-corner-resize scales children's offsets and font sizes by the same no-drift
-ratio. E2E note: with a child mid-bubble a centre pointerdown grabs the *child*
-(topmost wins) — correct UX; the carry check grabs the bubble clear of it.
-
-### 6.39 Object-activation gestures — single vs double click/tap model (2026-12-18, RECORDED, not yet implemented)
-
-User-requested redesign of how the Select tool interacts with objects. Recorded
-verbatim from the user conversation before any implementation work so context
-survives session loss. Current behaviour that motivated it: hovering/clicking a
-cell with the Select tool active picks the cell up and drags it
-(`_grabSelectObject` takes the gesture before the selection-box branch, DESIGN
-§11 2026-12-12 “select tool as general object interactor”), so you cannot box
-a selection over a cell.
-
-**Behavioral requirements (user spec, 2026-12-18):**
-
-1. **Single click/tap + drag with Select active** draws a selection box — including
-   *over cells*. A single press must never pick up and move a cell, balloon, or
-   text field. Single-press behavior = canvas-level work only: box/magic select,
-   and the existing copy/paste/transform bar once a selection exists. Drawing and
-   stamping tools keep their normal single-press behavior (this change is about
-   Select-mode object grabs).
-2. **Double click/tap on an object activates it**: cell, balloon, or text field.
-   Activation means: its row in the left sidebar list becomes active AND the
-   floating action bar for that object type appears — the same end-state today’s
-   single-click produces.
-3. **Balloon two-stage activation**: first double click/tap on a balloon activates
-   its **child text field** (text mode for the child); a further double
-   click/tap — or selecting the balloon’s row in the left sidebar — activates the
-   **balloon itself**.
-4. **Double click/tap on empty drawable space** (any tool active) leaves **no
-   mark** and switches back to the default Select tool. (With a draw tool, the
-   first press may land a dot/stroke-start — see Open questions Q1.)
-5. **Double-press detection**: the second press counts only if it lands within a
-   small distance of the first and within the time limit (standard double-tap
-   semantics).
-6. **Accessibility setting**: the app config gains a **double-click speed slider**
-   (slower ⇄ faster) that adjusts the time window used by rule 5.
-
-**Open questions to settle during eval/implementation:**
-- Q1: double-tap with a draw tool on drawable space — does the first tap leave a
-  dot (tap-to-stamp tools naturally do)? Spec says the gesture “will not leave a
-  mark” → likely need to defer/undo the first press’s mark, or only suppress the
-  second; decide + document.
-- Q2: interaction with hover auto-tool-switch (`_autoToolArmed`, DESIGN §11
-  2026-12-13) — may become redundant or must respect the new model.
-- Q3: where double-tap lives for gizmo handles/vertices (cell vertex editing, balloon
-  tail anchor, text corner handles) — those are direct-manipulation affordances;
-  assume they still take single presses when already active.
-- Q4: sidebar-row single click still activates (“go edit this”) or also double?
-  Assume single stays (list UI, not canvas).
-- Q5: which config surface hosts the slider (no general app-settings dialog
-  exists today — StorageDialog is provider-only); where settings persist
-  (currently no global prefs store found — decision needed, likely a small JSON
-  in the library dir via FFI).
-
-**Eval (2026-12-18, code survey — not yet implemented):**
-
-- *Where object grabs happen*: Select-mode pointer-down runs
-  `_grabSelectObject(e, p)` (`home.dart` ≈ L3903, called ≈ L4823) before the
-  selection-box branch. Its tail blocks — balloon body (`_hitBalloon`), text
-  body (`textFieldBodyHit`), cell (`hitTestCells`) — are exactly what must stop
-  taking single presses. The HEAD blocks (gizmo handles of the ALREADY-selected
-  cell, selected balloon corner handles, selected text corner handles) are
-  direct manipulation of active objects and stay single-press (answers Q3).
-- *No double-press machinery exists*: nothing in `flutter/lib/` uses
-  `onDoubleTap`/timers for the canvas — it is a raw `Listener`
-  (`onPointerDown` ≈ L4633), so recognition is custom in `PageEditorState`: on
-  tap-up (travel ≤ r, duration ≤ t) record {pt, time, target}; second tap-up
-  matching window+distance ⇒ double-press. First press must NOT pre-arm drags.
-- *Activation state already centralised*: sidebar active row + floating bar key
-  off `_selectedCellId` / `_selectedBalloonId` / `_selectedTextId` (+ mode).
-  “Activate” = set those without entering drag state, reusing the existing
-  sidebar `onSelectCell`/`onSelectTop` handlers’ end-state.
-- *Balloon two-stage* (req 3): on balloon double-press, if it has child texts
-  and the balloon is not already activated, select the frontmost child text;
-  track last-activated id+time so a subsequent double-press on the same balloon
-  promotes to the balloon. Sidebar row selection bypasses stage order (already
-  per-object).
-- *Double-tap-empty switches tool* (req 4) with Q1 answer proposal: a draw-tool
-  tap DOES start a stroke (dot). Proposal — recognise on the SECOND tap-up,
-  then remove the first tap’s mark via the existing per-stroke undo
-  (`surface_undo`, history already stores whole-stroke tile pairs) and switch
-  to Select. Misfire risk (rapid intentional dots) bounded by the stillness +
-  short-duration gates; log as decision when implemented (§11).
-- *Q2*: hover auto-tool-switch (`_autoToolArmed`, L891/L3102) conflicts less
-  than feared (it only switches tools on hover) but its “armed by sidebar
-  select” premise survives the new model; keep as-is, re-check after landing.
-- *Q4*: sidebar rows keep single-click activation — list UI, not canvas.
-- *Settings* (req 6, Q5 answered): persisted app-settings store already exists:
-  `app_settings_read/write` FFI over `config_dir()/settings.json`
-  (`rust/sketchist-ffi/src/library.rs` L126–160, Dart `appSettingsWrite` used
-  for shortcuts since slice H). Store e.g. `doubleTapMs` (≈150–900 ms slider,
-  default ≈300) + fixed distance radius (start 40 px screen-constant; could get
-  its own slider later). Needs a host UI — no general settings dialog exists;
-  smallest fit is a new “Interaction” section wherever shortcut settings are
-  edited (see `home.dart` ≈L1939 consumer).
-- *Touch parity*: Flutter `PointerDownEvent.kind`; tablet taps take the same
-  path — verify with a touch-emulated widget test; inverted-stylus eraser path
-  must never enter double-press logic.
-- *Test plan* (rule 2): pure helper `DoublePressTracker` (window/distance
-  gates) unit-tested; widget tests: single drag over cell draws box not move;
-  double-tap cell activates sidebar+bar; balloon two-stage promotion; empty
-  double-tap switches to select + no pixels changed; slider changes recognized
-  window. Update the tests written for §11 2026-12-12 “select-grab” (they lock
-  the OLD contract and will intentionally flip).
-- *Effort*: medium — one state-machine helper, rewire of the select branch, one
-  settings key + slider UI, test updates. No Rust engine change except reusing
-  existing undo; riskiest piece is Q1 mark-removal timing.
-
-**Status (2026-12-18): IMPLEMENTED except the slider UI.** Landed: pure
-`DoublePressTracker` (`flutter/lib/double_press.dart`, own unit tests) wired
-into the canvas Listener (arm on down / resolve on up, multi-pointer
-invalidates); double press activates cell/balloon/text via `_activateObjectAt`
-(mirrors the sidebar “go edit this” end state; balloons two-stage: child text
-first, balloon on the next double press); `_grabSelectObject` body-grabs gated
-to ALREADY-active objects so single presses box over everything; head blocks
-(handles of the active object) stay single-press direct manipulation; double
-tap on empty canvas returns to Select from any tool, undoing exactly the first
-tap’s dot/flood via a raster-only undo (never the object-undo stack). Flood
-fill confirmed undoable (`flood_fill_is_cell_confined_and_undoable`). Timing
-uses `PointerEvent.timestamp` (fake-async-safe), NOT wall clock. Distance gate
-fixed at 40 px. `doubleTapMs` settings key is read live at editor boot
-(`appSettingsRead`, clamped 150–1200 ms, default 300) — **remaining: slider UI
-host** (no general settings dialog exists; needs one, tracked in HANDOVER).
-Q1 resolved as proposed (undo-first-tap-mark), user approved. Old §11
-“select-grab” contract test rewritten to the new model.
-Note: double-click-DRAG no longer moves an inactive object in one motion —
-activate first (two taps), then drag; accepted v1 trade-off.
-
-**Fix (2026-12-18, live user report):** a previously-SELECTED cell still
-hijacked select-mode drags (body-grab "active" gate + gizmo interior move
-handle). Under the Select tool, BODIES are now never grabbed at all — a body
-drag always boxes, even over an active/previously-selected object; corner and
-rotate handles of active objects still take presses; the gizmo's interior move
-kind is ignored while selecting. Direct manipulation of an activated object
-lives in its own tool mode (activation/sidebar switches to it), which keeps
-§6.39 req 1 absolute: *select tool ⇒ drags are selection boxes*.
-
-## 7. Testing & quality (kept current per AGENTS.md)
-
-| Layer | What | Tooling | Status |
-|---|---|---|---|
-| Unit | engine (raster/cells/lettering/selection/undo), format, export, storage, FFI surface — **234 tests** | `cargo test --workspace` (`just test`) | ✅ green |
-| Perf | release frame budget: 25 ms cap in-suite + ignored 8 ms hard benchmark | `cargo test --release -p sketchist-ffi [-- --ignored]` | ⚠️ benchmark ~11 ms vs the 8 ms contract (HANDOVER Remaining #1); the debug tier is report-only (host speed ≠ regressions) |
-| Static analysis | Dart | `flutter analyze` (container) | ✅ 0 issues |
-| Widget + real-FFI round-trip | app widgets, backends, real `libsketchist_ffi.so` — **125 tests** | `flutter test` via `just container-test` (canonical; host SDK drifts) | ✅ green |
-| **Golden-image stroke tests** | fixed input-event recordings → rendered output vs. stored PNG (brush engine regressions catch real-world breakage) | — | ❌ open gap: TS fixtures deleted with the app; none ported to Rust yet |
-| Input replay | recorded Apple Pencil / S Pen sessions replayed through the pipeline; assert dab output | — | ❌ open gap: never committed (TS `packages/engine/testdata` died with the app) |
-| E2E | bookshelf→book→page→draw→cell→lettering→export happy paths | — | ❌ open gap: no `integration_test/` yet; the 16 TS-era Playwright flows are unmapped |
-| Device matrix | real iPad/Android/stylus hardware | manual, checklist in `docs/testing/device-matrix.md` (probe tooling retired with stylus-lab) | ⏳ pending M6 runs |
-
-Recorded device traces from the iPad (M6) get committed as regression fixtures.
-
----
-
-## 8. Build & distribution
-
-- **Dev**: `just dev` (Linux desktop: host-built `.so` + `flutter run` with hot reload). The **podman container is the canonical Dart path** — `just container-test` (gates), `just container-build` / `container-run` (release bundle) — because host SDK versions drift (Containerfile).
-- **Linux release**: relocatable bundle at `build/linux/bundle/` (`libsketchist_ffi.so` staged inside `bundle/lib/`; `flutter/lib/native_lib.dart` resolves it per-OS, falling back to `rust/target/release/` in dev/test).
-- **Linux release automation**: `.github/workflows/release-linux.yml` — on `release: published`, guarded to releases cut from `main` (the release's commit must be an ancestor of `origin/main`; robust to `target_commitish` being a branch or a tag). Builds the release FFI + Flutter Linux bundle on `ubuntu-latest`, stages the `.so` into `bundle/lib/`, and attaches to the release (from a workspace `release/` staging dir): `sketchist-linux-x86_64.tar.gz` (relocatable bundle + `install.sh` desktop integration — user-level install to `~/.local/opt/sketchist` + `.desktop` entry + hicolor icon registration, no root) and `Sketchist-x86_64.AppImage` (bundle intact under `usr/share/sketchist/` behind a `usr/bin/sketchist` wrapper so the `$ORIGIN/lib` RUNPATH + FFI/icon resolution keep working). The app icon lives inside both packages — AppImage: repo-root `sketchist.png` baked in as the desktop-entry/`.DirIcon` icon; tarball: `data/icons/` window icon + `install.sh` launcher registration — no standalone icon release asset.
-- **Android**: Flutter toolchain straight from Linux (`flutter build apk/appbundle`) — no Capacitor. Play Console $25 one-time. Real-device runs pending (M6).
-- **iPad**: needs Apple Developer Program ($99/yr) + a Mac for Xcode build/signing. No local Mac → **rented Mac** options: CI macOS runners (build+sign via fastlane; private repo minutes ~$0.08/min), or on-demand Mac rental (Scaleway/MacinCloud/MacStadium) for interactive debugging. First iPad test = **TestFlight build** before the app itself ships anything.
-- **Desktop**: Flutter Linux (done); macOS/Windows builds exist but are untested. The Electron shell + SFTP kind were retired at `f005dbe` — SFTP is an open parity gap (HANDOVER Remaining #5).
-- CI: **GitHub Actions** — `origin` = `github.com/isaiahfrantz/sketchist`; `.github/workflows/ci.yml`: rust (clippy + workspace test + release-FFI artifact) → flutter (pub get + analyze + test). The only run on record (2026-12-12, `f005dbe`) was red at `cargo test` — the debug frame-budget cap (since fixed: report-only; see §11). Note: the 2026-12-07 user plan was a NAS-local git server + self-hosted runner (§11); a GitHub remote now exists — reconcile if the NAS plan revives (user decision). GitHub-hosted Actions stays the current CI; the rented-Mac macOS job for iPad builds is manual until then.
-- Monorepo layout: `rust/` (5-crate workspace), `flutter/` (app + generated `lib/bridge/`), `justfile`, `scripts/`, `Containerfile`.
-
----
-
-## 9. Roadmap
-
-> M0–M7 below record the **TypeScript-era** roadmap (app retired 2026-12-11, `f005dbe`); the Flutter+Rust migration re-implemented the same scope. Current status = HANDOVER.md *Remaining* + the §11 migration entries.
-
-- **M0 — Foundations (browser):** ✅ code-complete 2026-12-06 — pnpm monorepo scaffold, CI, `apps/stylus-lab` probe page (smoke-tested in Chromium: capabilities, pen sample flow, stats, export all verified), `.gpen` v0 format + 23 unit tests green. ⏳ pending: live runs on user's stylus hardware + browsers (fills device matrix).
-- **M1 — Engine core:** ✅ complete 2026-12-06 — input pipeline (coalesced expansion, streamline, incremental dabbing with cross-event spacing carry), tiled RGBA raster (256px tiles, software stamping), brush v1 core pack (pen/pencil/soft brush/eraser/fill, declarative `ToolSpec` dynamics incl. velocity taper + grain), tile-diff undo/redo, debounced incremental autosave with OPFS crash recovery (PNG codec). Verified: 49 unit tests + deterministic browser E2E (stroke → save → reload → restore, canvas pixel-identical). ⏳ pending: stylus-lab latency recheck with the real pipeline on hardware (folds into M0's device runs).
-- **M2 — Books & cells:** ✅ complete 2026-12-06 — bookshelf (create/delete books, cover thumbs, first-page templates), book editor (page thumbs, add/duplicate/remove pages, apply/save user templates), cell designer (select/move/resize/drag-vertex/edit, freehand cells by dragging empty space, border styles solid/calligraphy/jagged/dashed, per-cell clip toggle), cell edit mode (double-click or drawings menu → cell's own canvas; drawings compose back through the cell transformed+clipped), cell view transform (alt-drag/alt-wheel, touch 1-finger/2-finger pinch), drawings side menu (every page + cell canvas). Verified: 76 unit tests + 23-check headless-Chromium E2E (`pnpm test:e2e`): draw→clip→save→reload→restore, cell canvas→composite→transform→persist cycles. M2 leftovers closed 2026-12-07: cell view **rotation** (rotate-handle drag about the cell center, Shift snaps 15°; touch two-finger twist composed with pinch-zoom; engine `rotateCellView` is anchor-invariant + unit-tested) and border **width/color + calligraphy nib-angle** toolbar controls (vector-undoable) — verified: 153 unit tests + 36-check M2 E2E (124 total).
-- **M3 — Toolset:** ✅ complete 2026-12-06 — full core pack (10 tools: pen/pencil/soft brush/eraser/fill + **Pastel, Chalk, Flat Brush, Airbrush, Stamp**), three new deterministic software dab renderers (spray/ribbon/stamp-image), declarative **tool-pack format** (validated manifest → ToolSpec, `ToolRegistry`, `.gtoolkit` zip import/export via fflate — third-party packs need no JS), **stamp maker** (scratch-canvas editor → auto-trim → PNG + meta via `StampStore`, picker wired to the stamp tool), pack import adds working tools to the toolbar. Verified: 98 unit tests (22 new) + 22-check E2E (`pnpm test:e2e` runs the M2 + M3 specs, 45 checks total).
-- **M4 — Lettering:** ✅ complete 2026-12-06 — letter mode (`L`): balloons (ellipse; opaque/**transparent** fill; border+lettering; **fill/border color controls**) and text objects; **tails** (pointed/rounded/thought/shout, deterministic geometry, draggable anchor); lettering styles (size/color/bold/all-caps/align/auto-fit/outline) + **style presets** (Plain/Inked/SFX/Outline — pure generators per §3.2 "preset generators fed from the same style registry"); selection + move + corner-resize + rotate + tail-anchor manipulation; **inline text editing** (double-click → textarea overlay); **contain-in-cell** clip; **clipboard across drawings** (select-mode rect: Ctrl+C/X/V raster copy/cut/paste into any page or cell canvas; object clipboard page→page with fresh ids); Ctrl+S save. Verified: 137 unit tests + 34-check E2E (M4 18 + M4b 16). Deferred (HANDOVER): flip H/V (visually inert for symmetric balloon shapes), auto-balance niceties (re-wrap-on-resize already satisfied by draw-time auto-fit), raster-paste undo.
-- **M5 — Output & storage:** ✅ export + storage providers complete 2026-12-06 — **PNG page / CBZ book / PDF book / webtoon vertical strip** exports (dpi presets 72/150/300, JPEG quality presets, §6.15 strip) + **storage systems** (`#/storage` setup page): unlimited configurations of local disk (default; OPFS, optional real Documents folder via File System Access API), WebDAV (full client, tested against a real server), Google Drive (OAuth client-ID config + drive.file scope; connect flow wired), iCloud (iOS-gated, ships with M6). External systems ask for the target directory (default `gutterpen`), test-connection creates it; export dialog + full backup have a destination dropdown, an add-storage link, and email/share-as-zip (Web Share, download fallback). Verified: 129 unit tests + 16-check storage E2E (CBZ/backup asserted server-side on a live test WebDAV server). ⏳ remaining: real-GDrive-credentials validation (needs a Google OAuth client), iCloud + mobile GDrive auto-suggest (M6), share/reader view (hosting decision). DESIGN §5.
-- **M6 — Mobile (Flutter-native; supersedes the Capacitor plan):** Android builds + real-device verification; iPad via rented Mac/CI + TestFlight (Apple Developer decision pending); real stylus-hardware runs; device matrix green; Pencil double-tap plugin. §6.26's audit was browser-era — re-audit the Flutter shell against it. **Status: not started.**
-- **M7 — Desktop + server-ready:** Flutter Linux desktop bundle done (relocatable, container-built — 2026-12-12); macOS/Windows builds untested. The Electron shell + SFTP were retired (`f005dbe`); SFTP is an open parity gap. ⏳ remaining: account/sync interface freeze (design task), Pencil double-tap (ships with M6). DESIGN §2.
-- **Migration (TypeScript → Flutter + Rust):** ✅ core-loop complete — M1a–M7c + gap-fix slices A–J + editor/user batches landed 2026-12-08→12 (§11); TS app frozen as reference, retired 2026-12-11 (`f005dbe`). ⏳ outstanding: perf-contract re-measurement (HANDOVER Remaining #1), real-device verification (M6), the parity list (HANDOVER Remaining #5).
-
-## 10. Open questions
-
-1. Page raster resolution standard (e.g. 300 dpi US-comic ≈ 2200×3400 px vs. higher for zoom editing) — decide in M1 perf spike. *Still open: the Flutter app hardcodes 1600×2200 and has no page-preset UI (HANDOVER Remaining #5).*
-2. Cell canvas size policy: fixed oversize canvas per cell vs. allocate-on-edit.
-3. v1 web deployment: static hosting + Service Worker PWA — where does it live?
-4. Monetization split (free vs. pro tool packs) — deferred.
-5. Server/sync protocol (future project) — keep change-log format honest enough that sync is bolt-on; revisit at M5.
-6. Desktop stylus hardware inventory: which devices (pen tablet vs. pen display vs. pen PC), brand/driver, and X11 vs. Wayland on the Linux dev box — answered in M0 via stylus-lab. *stylus-lab retired with the TS app; the inventory is still unfilled — fill it via the M6 real-device runs.*
+Explicit non-goals include animation, real-time multi-user co-editing, 3D/poseable references, halftone/screen-tone rendering, scripted dialogue management, and OCR lettering.
 
 ## 11. Decision log
 
@@ -1186,3 +324,14 @@ Recorded device traces from the iPad (M6) get committed as regression fixtures.
 - 2026-12-29 (iOS sideload white-screen fix: Rust FFI framework bundling + iOS sandbox paths + startup error surface) — field report: sideloaded unsigned `.ipa` from GitHub Actions showed a permanent white launch screen on iPadOS 27. Root cause was NOT UIScene (Info.plist / AppDelegate / SceneDelegate already use Flutter's `FlutterImplicitEngineDelegate` + `FlutterSceneDelegate` template); `release-platforms.yml`'s `ios-release` job never built `sketchist-ffi` for `aarch64-apple-ios` or embedded it in `Runner.app/Frameworks/`, so `await RustLib.init(...)` in `main.dart` threw before `runApp()` ever painted a frame. Secondary iOS blockers caught in review: `library.rs`'s `is_dangerous_root()` rejected `/var/...` (blocking the entire iOS sandbox `/var/mobile/Containers/Data/Application/<UUID>/...`), and `xdg_config_dir_for` / `default_root` / `providers.rs::host_key_file` targeted read-only `$HOME/.config` and `$HOME/.local/share`. Fixes: (1) `release-platforms.yml` `ios-release` now builds `sketchist-ffi` for `aarch64-apple-ios` (`IPHONEOS_DEPLOYMENT_TARGET=15.0`) and embeds `sketchist_ffi.framework` (`@rpath/sketchist_ffi.framework/sketchist_ffi` + `Info.plist`) in `Payload/Runner.app/Frameworks/` before zipping `sketchist-ios-unsigned.ipa`; (2) `native_lib.dart` resolves `Frameworks/sketchist_ffi.framework/sketchist_ffi` on iOS; (3) Rust uses `$HOME/Library/Application Support/sketchist` (config/SFTP known_hosts) and `$HOME/Documents/Sketchist` (default books root) on `target_os = "ios"`, permits clean subdirectories inside `$HOME` (handling `/private/var` aliasing) while still denying `/var` outside the sandbox and `..` traversals, and skips spawning `fc-list` on iOS; (4) `main.dart` catches `RustLib.init` errors into `StartupErrorApp` and `HomeGate` / `WelcomeScreen` surface async FFI errors with retry instead of stalling silently.
 - 2026-12-29 (iPad touch drawing, 2-finger pan/zoom, Apple Pencil palm rejection, and Stylus-only toggle) — field report on iPadOS 27 (`v1.0.4-dev`): selecting a pen and drawing moved the page instead of leaving marks. Root causes in `flutter/lib/home.dart`: (1) `_isDrawKind` rejected `PointerDeviceKind.touch`, routing every finger/passive-stylus drag into `GestureDetector.onScaleUpdate` (1-finger pan); (2) `_kind = e.kind` on every pointer-down let a resting palm overwrite an active stylus `_kind` and pan the page while `_drawing` was true, and `onPointerMove`/`Up`/`Cancel` didn't isolate `_drawPointerId`. Fixes: (1) default mode (`_stylusOnly == false`) lets 1-finger touch draw/interact (normalizing touch pressure to the 0.5 sentinel) while 2+ fingers pan & pinch-zoom, aborting any 1st-finger touch stroke/drag and attribution-gated undoing any stray 1st-finger dot on `_feedQ`; (2) active pointer map `_activePointers` + `_drawPointerId`/`_drawPointerKind` ignore simultaneous palm touch while a stylus is active and let stylus take priority over an early palm; (3) added persisted `stylusOnly` (`appSettingsRead`/`Write`) toggle (**Stylus only (palm rejection)**) at the top of `Shortcuts & settings` (`_HelpDialog`), switching 1-finger touch back to pan/zoom for Apple Pencil-only workflows; (4) invalidated `_dblPress` on tool switch and touch abort so a prior-tool tap never pairs with a new-tool press.
 - 2026-12-29 (iOS container UUID rebasing on app update/reinstall) — field report on iPadOS 27 after installing `v1.0.5-dev` over `v1.0.4-dev`: app skipped the Welcome screen, showed "No books yet", and creating a book silently did nothing. Root cause: iOS assigns a new random sandbox container UUID (`/var/mobile/Containers/Data/Application/<NEW-UUID>`) on reinstall/update while migrating existing files (including `config.json`), so `config.json`'s stored absolute `storeRoot` still pointed at `<OLD-UUID>/Documents/Sketchist`, causing reads to return empty and writes to fail with `EPERM`; `BookshelfScreen._createBook` also returned silently on `book == null`. Fix: `configured_root()` in `rust/sketchist-ffi/src/library.rs` now calls `resolve_stored_root_for_platform`, which rebases any `/Containers/Data/Application/<OLD-UUID>/<rel>` path onto current `$HOME` (recovering existing books automatically across every future iOS update) and falls back to `$HOME/Documents/Sketchist` for stale paths outside the sandbox; `BookshelfScreen._createBook` now surfaces `null`/thrown failures in a SnackBar.
+- **2026-12-08 through 2026-12-12 — Flutter + Rust migration.** Adopt a Flutter UI with a Rust engine bridged by `flutter_rust_bridge` v2. The native engine owns deterministic raster, geometry, serialization, and storage logic; Flutter owns widgets and texture presentation.
+- **2026-12-18 — raster performance work.** Batch stroke snapshot registration and use optimized blend spans/SIMD where available while preserving pixel equivalence. GPU preview remains non-authoritative and disabled by default.
+- **2026-12-21 — review hardening phase.** Add shared remote-path validation, bounded SFTP reads/listing, load-side history budgets, defensive export numeric limits, and checked raw RGBA dimensions with regression tests. Larger undo and asynchronous-FFI changes remain explicitly tracked rather than partially hidden.
+- **2026-12-21 — cell deletion snapshot phase.** Retain deleted cell documents and capture their JSON, tiles, and history under the library lock. Native restore preserves cell ID, stacking position, raster, and history; redo deletes cells absent from the target snapshot and ID allocation avoids pending snapshots. Orphan collection runs when no snapshot is pending.
+- **2026-12-21 — input, credential, and UI hardening.** Validate persisted cell/object numbers, reject URL userinfo and unsafe cleartext hostname trust, create credential temporary files with restrictive permissions from creation, and drive selection animation/raster invalidation without full-editor rebuilds.
+- **2026-12-21 — bounded pull staging.** Both regular and pull-as modes now hash-check downloads into disk-backed staging before committing files individually. Success and hash-failure cleanup tests cover the staging lifecycle.
+- **2026-12-21 — FFI execution-model verification and balloon repaint fix.** The pinned Flutter Rust Bridge documentation confirms that normal non-`async` Rust endpoints use its Rust thread pool with asynchronous Dart bindings, so a blanket async migration is unnecessary. Balloon painting now compares final model fields, listens to the viewport notifier, and avoids unconditional repaints.
+- **2026-12-21 — floating-paste isolate offload.** Preview premultiplication and large floating-paste resampling run through `Isolate.run` with typed data/primitive snapshots only. Small pastes retain the synchronous path to avoid isolate startup overhead; a cross-isolate equivalence test covers the pixel algorithm.
+- **2026-12-21 — chronological undo journal milestone.** Added typed raster/vector/view commands and a single dispatcher, with raster-end callbacks, page-aware undo/redo, and attribution-safe tap cleanup. A delete → draw → double-undo widget regression verifies operation ordering; non-deletion vector/page edits and persistence remain follow-up work.
+- **2026-12-31 — tablet input model UX-TOUCH-01 (real-iPad bring-up).** Pen and finger are both ink on tablets: touch joined stylus/mouse as drawable, replacing the earlier stylus-only rule that made Pencil-less iPads unable to draw, stamp, or place balloons. Navigation is explicit: a pan tool (toolbar), an optional pivot-arc two-finger pan where a still finger plus a moving finger/stylus drags the page 1:1, pinch zoom that never rotates, plus middle-drag/wheel on desktop. The pan tool carries a persisted "require pan tool" selector (exclusive by default). Zoom +/−, the orientation toggle, and the pan tool were grouped into a new screen-tools dropdown; first run now provisions the platform default storage silently with the welcome editor kept as fallback, and iOS config moved from an XDG dot-dir (sandbox-denied) to `Library/Application Support`.
+- **2026-12-21 — independent-review triage.** Fixed cell restoration ID handling, cell ID allocation across creation paths, snapshot eviction, journal re-entrancy/viewport notification, SFTP root paths/parent creation, serialization-failure data loss, tile-length validation, and object ID validation. Other reviewer findings remain tracked in `FIXES_BURNDOWN.md`.

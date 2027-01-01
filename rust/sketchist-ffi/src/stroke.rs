@@ -460,19 +460,22 @@ fn build_fill_region(
 
 #[frb]
 pub fn surface_flood_fill(opts: FloodFillDto) -> Vec<DirtyTile> {
+    let Some((w, h)) = crate::surface::with_grid_ro(opts.surface, |grid| {
+        (grid.size.width as usize, grid.size.height as usize)
+    }) else {
+        return Vec::new();
+    };
+    // Build the cell region BEFORE locking the surface grid so we never nest
+    // surface -> library::CELL locks.
+    let region = build_fill_region(
+        w,
+        h,
+        opts.book.as_deref(),
+        opts.page.as_deref(),
+        opts.x,
+        opts.y,
+    );
     crate::surface::with_grid(opts.surface, |grid| {
-        let w = grid.size.width as usize;
-        let h = grid.size.height as usize;
-        // User report: confine the fill to the tapped cell (or background)
-        // and make it undoable like any other stroke.
-        let region = build_fill_region(
-            w,
-            h,
-            opts.book.as_deref(),
-            opts.page.as_deref(),
-            opts.x,
-            opts.y,
-        );
         // Undo contract (same as stroke_open/close): the batch captures the
         // before-image of every tile the fill touches.
         grid.begin_batch();
@@ -512,7 +515,7 @@ pub fn surface_flood_fill(opts: FloodFillDto) -> Vec<DirtyTile> {
             // toolbar Undo never enables on a no-op tap.
             if n > 0 && !keys.is_empty() {
                 let after = grid.snapshot_tiles(&keys);
-                let mut hist = stroke_history().write().unwrap();
+                let mut hist = stroke_history().write().unwrap_or_else(|e| e.into_inner());
                 let h = hist
                     .entry(opts.surface)
                     .or_insert_with(|| StrokeHistory {
@@ -629,19 +632,25 @@ pub fn stroke_close(session: u32) -> bool {
     let surface = sess.surface;
     drop(reg);
     // Undo step: tile before-images (batch) + the after-image right after the
-    // stroke, so redo can re-apply exactly what was painted.
-    if let Some((before, keys)) =
-        crate::surface::with_grid(surface, |grid| grid.end_batch()).flatten()
+    // stroke in one grid lock so another mutation cannot interleave between them.
+    if let Some((before, after)) = crate::surface::with_grid(surface, |grid| {
+        let (before, keys) = grid.end_batch()?;
+        let after = grid.snapshot_tiles(&keys);
+        Some((before, after))
+    })
+    .flatten()
     {
-        let after = crate::surface::with_grid(surface, |grid| grid.snapshot_tiles(&keys))
-            .unwrap_or_default();
-        let mut hist = stroke_history().write().unwrap();
+        let mut hist = stroke_history().write().unwrap_or_else(|e| e.into_inner());
         let h = hist.entry(surface).or_insert_with(|| StrokeHistory {
             undo: Vec::new(),
             redo: Vec::new(),
             dirty: false,
         });
         h.undo.push((before.into_iter().collect(), after.into_iter().collect()));
+        if h.undo.len() > sketchist_storage::history::MAX_HISTORY_STEPS {
+            let extra = h.undo.len() - sketchist_storage::history::MAX_HISTORY_STEPS;
+            h.undo.drain(..extra);
+        }
         h.redo.clear();
         h.dirty = true;
     }
@@ -675,7 +684,7 @@ pub struct HistoryDto {
 pub fn surface_history(surface: u32) -> HistoryDto {
     stroke_history()
         .read()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .get(&surface)
         .map(|h| HistoryDto {
             undo: h.undo.len() as i32,
@@ -684,45 +693,20 @@ pub fn surface_history(surface: u32) -> HistoryDto {
         .unwrap_or(HistoryDto { undo: 0, redo: 0 })
 }
 
-fn dirty_from(images: &[(String, Vec<u8>)]) -> Vec<DirtyTile> {
-    images
-        .iter()
-        .filter_map(|(k, data)| {
-            let mut it = k.split(',');
-            let tx = it.next()?.parse().ok()?;
-            let ty = it.next()?.parse().ok()?;
-            Some(DirtyTile {
-                tx,
-                ty,
-                data: data.clone(),
-            })
-        })
-        .collect()
-}
-
-/// `TileImages` (HashMap) → stable-ordered `DirtyTile` list for upload.
-pub(crate) fn dirty_from_images(images: &sketchist_core::raster::TileImages) -> Vec<DirtyTile> {
-    let mut v: Vec<(String, Vec<u8>)> = images
-        .iter()
-        .map(|(k, d)| (k.clone(), d.clone()))
-        .collect();
-    v.sort_by(|a, b| a.0.cmp(&b.0));
-    dirty_from(&v)
-}
-
 fn apply_step(surface: u32, images: &[(String, Vec<u8>)]) -> Vec<DirtyTile> {
     let owned: sketchist_core::raster::TileImages = images.iter().cloned().collect();
     crate::surface::with_grid(surface, |grid| {
         grid.restore_tiles(&owned);
-    });
-    dirty_from(images)
+        drain_dirty(grid)
+    })
+    .unwrap_or_default()
 }
 
 /// Undo the last stroke on a surface; returns the restored tiles.
 #[frb]
 pub fn surface_undo(surface: u32) -> Vec<DirtyTile> {
     let step = {
-        let mut hist = stroke_history().write().unwrap();
+        let mut hist = stroke_history().write().unwrap_or_else(|e| e.into_inner());
         let Some(h) = hist.get_mut(&surface) else {
             return Vec::new();
         };
@@ -740,7 +724,7 @@ pub fn surface_undo(surface: u32) -> Vec<DirtyTile> {
 #[frb]
 pub fn surface_redo(surface: u32) -> Vec<DirtyTile> {
     let step = {
-        let mut hist = stroke_history().write().unwrap();
+        let mut hist = stroke_history().write().unwrap_or_else(|e| e.into_inner());
         let Some(h) = hist.get_mut(&surface) else {
             return Vec::new();
         };
@@ -756,7 +740,10 @@ pub fn surface_redo(surface: u32) -> Vec<DirtyTile> {
 
 /// Drop a surface's history (called when the surface closes).
 pub(crate) fn forget_history(surface: u32) {
-    stroke_history().write().unwrap().remove(&surface);
+    stroke_history()
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&surface);
 }
 
 /// Restore persisted undo/redo stacks for `doc_id` onto `surface`.
@@ -768,7 +755,7 @@ pub(crate) fn load_history_for_surface(surface: u32, doc_id: &str) {
     if undo.is_empty() && redo.is_empty() {
         return;
     }
-    let mut hist = stroke_history().write().unwrap();
+    let mut hist = stroke_history().write().unwrap_or_else(|e| e.into_inner());
     hist.insert(
         surface,
         StrokeHistory {
@@ -783,7 +770,7 @@ pub(crate) fn load_history_for_surface(surface: u32, doc_id: &str) {
 pub(crate) fn save_history_for_surface(surface: u32, doc_id: &str) {
     let tile_size = crate::surface::with_grid_ro(surface, |g| g.tile_size).unwrap_or(256);
     let snapshot = {
-        let mut hist = stroke_history().write().unwrap();
+        let mut hist = stroke_history().write().unwrap_or_else(|e| e.into_inner());
         let Some(h) = hist.get_mut(&surface) else {
             return;
         };

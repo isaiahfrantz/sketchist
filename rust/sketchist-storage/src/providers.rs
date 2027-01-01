@@ -35,7 +35,7 @@ pub trait Transport: Send + Sync {
 
 /// SEC-R3-03 / PERF-R3-01: hard connect/read timeouts and a response cap so
 /// a hung or malicious endpoint cannot freeze the FFI thread or OOM us.
-pub const MAX_HTTP_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_HTTP_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 
 fn http_client() -> &'static reqwest::blocking::Client {
     static CLIENT: std::sync::OnceLock<reqwest::blocking::Client> =
@@ -234,15 +234,40 @@ pub fn normalize_webdav_url(raw: &str) -> String {
     }
 }
 
-/// True for loopback and private RFC-1918 / link-local / mDNS LAN hosts where
-/// cleartext `http://` / `dav://` is common (e.g. a home NAS on `192.168.x.x`).
+/// Validate a provider-relative path before it reaches a remote transport.
+/// Empty paths are allowed for listing the configured root; manifest callers
+/// additionally reject empty file names. Percent-encoded separators and URL
+/// query/fragment markers are rejected because their interpretation differs
+/// between SFTP and WebDAV servers.
+pub(crate) fn safe_remote_path(path: &str) -> bool {
+    if path.starts_with('/')
+        || path.contains('\\')
+        || path.contains('\0')
+        || path.contains('%')
+        || path.contains('?')
+        || path.contains('#')
+        || path.contains("//")
+    {
+        return false;
+    }
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return path.is_empty();
+    }
+    trimmed
+        .split('/')
+        .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+const MAX_SFTP_READ_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_SFTP_LIST_ENTRIES: usize = 100_000;
+const MAX_SFTP_LIST_DEPTH: usize = 16;
+
+/// True only for literal loopback/private/link-local addresses or localhost.
+/// Hostname suffixes such as `.local` are not proof of a private network.
 fn is_local_or_lan_host(host: &str) -> bool {
     let h = host.trim_matches(['[', ']']).to_ascii_lowercase();
-    if matches!(h.as_str(), "localhost" | "127.0.0.1" | "::1")
-        || h.ends_with(".local")
-        || h.ends_with(".lan")
-        || h.ends_with(".home")
-    {
+    if matches!(h.as_str(), "localhost" | "127.0.0.1" | "::1") {
         return true;
     }
     if let Ok(ip) = h.parse::<std::net::Ipv4Addr>() {
@@ -255,7 +280,7 @@ fn is_local_or_lan_host(host: &str) -> bool {
 }
 
 /// Per-endpoint connection settings, persisted as JSON next to the config.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProviderConfig {
     /// Unique endpoint identifier (e.g. `"webdav-home-nas"`). Empty on legacy
     /// single-endpoint configs; filled on load/configure.
@@ -275,6 +300,21 @@ pub struct ProviderConfig {
     pub folder: String,
 }
 
+impl std::fmt::Debug for ProviderConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderConfig")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("kind", &self.kind)
+            .field("url", &self.sanitized_url())
+            .field("user", &self.user)
+            .field("pass", &if self.pass.is_empty() { "" } else { "<redacted>" })
+            .field("token", &if self.token.is_empty() { "" } else { "<redacted>" })
+            .field("folder", &self.folder)
+            .finish()
+    }
+}
+
 impl ProviderConfig {
     pub fn blank(kind: ProviderKind) -> Self {
         Self {
@@ -289,8 +329,30 @@ impl ProviderConfig {
         }
     }
 
+    /// URL suitable for display/logging without embedded userinfo.
+    pub fn sanitized_url(&self) -> String {
+        let Some((scheme, rest)) = self.url.split_once("://") else {
+            return self.url.clone();
+        };
+        let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (authority, suffix) = rest.split_at(authority_end);
+        let Some((_, host)) = authority.rsplit_once('@') else {
+            return self.url.clone();
+        };
+        format!("{scheme}://{host}{suffix}")
+    }
+
     /// Validation gate before a config can be persisted/used.
     pub fn validate(&self) -> Result<(), String> {
+        let has_url_userinfo = self.url.split_once("://").is_some_and(|(_, rest)| {
+            rest.split(['/', '?', '#'])
+                .next()
+                .unwrap_or("")
+                .contains('@')
+        });
+        if has_url_userinfo || (self.kind == ProviderKind::Sftp && self.url.contains('@')) {
+            return Err("credentials must not be embedded in the provider URL".into());
+        }
         match self.kind {
             ProviderKind::Local => Ok(()),
             ProviderKind::Sftp => {
@@ -852,17 +914,25 @@ impl WebDavStore {
     }
 
     fn list_scoped(&mut self, prefix: &str, allowed_roots: Option<&[&str]>) -> Vec<String> {
+        const MAX_WEBDAV_LIST_ENTRIES: usize = 100_000;
+        const MAX_WEBDAV_LIST_REQUESTS: usize = 2_000;
         // Depth:1 walk, recursed client-side (Depth:infinity is not universal).
         let mut out = Vec::new();
         let start = prefix.trim_matches('/').to_string();
         let mut stack = vec![(start, 0usize)];
         let mut visited: std::collections::HashSet<String> =
             std::collections::HashSet::new();
+        let mut requests = 0usize;
         while let Some((dir, depth)) = stack.pop() {
-            // BUG-R3-02 loop protection: visited set + depth ceiling.
-            if depth > 16 || !visited.insert(dir.clone()) {
+            // BUG-R3-02 loop protection: visited set + depth/request/entry ceilings.
+            if depth > 16
+                || requests >= MAX_WEBDAV_LIST_REQUESTS
+                || out.len() >= MAX_WEBDAV_LIST_ENTRIES
+                || !visited.insert(dir.clone())
+            {
                 continue;
             }
+            requests += 1;
             let url = self.dir_url(&dir);
             let Ok(resp) = self.req_url(
                 "PROPFIND",
@@ -892,6 +962,9 @@ impl WebDavStore {
                     continue;
                 }
                 let clean = rel.trim_end_matches('/').to_string();
+                if !safe_remote_path(&clean) {
+                    continue;
+                }
                 // the collection's own href (dir or dir/) must not re-push itself
                 if !own.is_empty() && clean == own {
                     continue;
@@ -927,6 +1000,9 @@ impl RemoteStore for WebDavStore {
         !self.base.is_empty()
     }
     fn read(&mut self, path: &str) -> Option<Vec<u8>> {
+        if !safe_remote_path(path) {
+            return None;
+        }
         let Ok(r) = self.req("GET", path, &[], Vec::new()) else {
             return None;
         };
@@ -937,6 +1013,9 @@ impl RemoteStore for WebDavStore {
         }
     }
     fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        if !safe_remote_path(path) {
+            return Err(format!("unsafe remote path: {path:?}"));
+        }
         self.mkdirs(path)?;
         let r = self.req("PUT", path, &[], bytes.to_vec())?;
         if (200..300).contains(&r.status) {
@@ -948,6 +1027,9 @@ impl RemoteStore for WebDavStore {
         }
     }
     fn remove(&mut self, path: &str) {
+        if !safe_remote_path(path) {
+            return;
+        }
         let _ = self.req("DELETE", path, &[], Vec::new());
     }
     fn list(&mut self, prefix: &str) -> Vec<String> {
@@ -1004,7 +1086,7 @@ impl RemoteStore for WebDavStore {
             } else {
                 continue;
             };
-            if child.is_empty() || child.contains('/') {
+            if child.is_empty() || child.contains('/') || !safe_remote_path(child) {
                 continue;
             }
             let is_dir = is_coll || rel.ends_with('/');
@@ -1266,14 +1348,16 @@ impl DriveStore {
             }
             let resp = self.send("GET", &url, Vec::new(), "application/json");
             if !(200..300).contains(&resp.status) {
-                break;
+                return out;
             }
             let Ok(v) = serde_json::from_slice::<serde_json::Value>(&resp.body) else {
-                break;
+                return out;
             };
             for f in v["files"].as_array().into_iter().flatten() {
                 if let (Some(id), Some(name)) = (f["id"].as_str(), f["name"].as_str()) {
-                    out.push((id.to_string(), Self::decode(name)));
+                    if crate::valid_id(id) {
+                        out.push((id.to_string(), Self::decode(name)));
+                    }
                 }
             }
             token = v["nextPageToken"].as_str().map(|s| s.to_string());
@@ -1308,6 +1392,9 @@ impl RemoteStore for DriveStore {
         !self.token.trim().is_empty()
     }
     fn read(&mut self, path: &str) -> Option<Vec<u8>> {
+        if path.is_empty() || !safe_remote_path(path) {
+            return None;
+        }
         let id = self
             .enumerate()
             .into_iter()
@@ -1326,6 +1413,9 @@ impl RemoteStore for DriveStore {
         }
     }
     fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        if path.is_empty() || !safe_remote_path(path) {
+            return Err(format!("unsafe Drive path: {path:?}"));
+        }
         let existing = self
             .enumerate()
             .into_iter()
@@ -1354,17 +1444,26 @@ impl RemoteStore for DriveStore {
                     "parents": [self.folder_or_root()],
                     "mimeType": "application/octet-stream",
                 });
+                let mut boundary = "gpen_boundary".to_string();
+                let mut attempt = 0u32;
+                while bytes
+                    .windows(boundary.len())
+                    .any(|w| w == boundary.as_bytes())
+                {
+                    attempt += 1;
+                    boundary = format!("gpen_boundary_{attempt}");
+                }
                 let mut body: Vec<u8> = format!(
-                    "--gpen_boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n--gpen_boundary\r\nContent-Type: application/octet-stream\r\n\r\n"
+                    "--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n--{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n"
                 )
                 .into_bytes();
                 body.extend_from_slice(bytes);
-                body.extend_from_slice(b"\r\n--gpen_boundary--\r\n");
+                body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
                 let resp = self.send(
                     "POST",
                     "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart",
                     body,
-                    "multipart/related; boundary=gpen_boundary",
+                    &format!("multipart/related; boundary={boundary}"),
                 );
                 if (200..300).contains(&resp.status) {
                     // keep the session cache warm so the next sync does not
@@ -1372,7 +1471,7 @@ impl RemoteStore for DriveStore {
                     if let Ok(v) =
                         serde_json::from_slice::<serde_json::Value>(&resp.body)
                     {
-                        if let Some(id) = v["id"].as_str() {
+                        if let Some(id) = v["id"].as_str().filter(|id| crate::valid_id(id)) {
                             self.cache
                                 .get_or_insert_with(Vec::new)
                                 .push((id.to_string(), path.to_string()));
@@ -1386,6 +1485,9 @@ impl RemoteStore for DriveStore {
         }
     }
     fn remove(&mut self, path: &str) {
+        if path.is_empty() || !safe_remote_path(path) {
+            return;
+        }
         if let Some((id, _)) = self.enumerate().into_iter().find(|(_, p)| p == path) {
             self.send(
                 "DELETE",
@@ -1571,8 +1673,23 @@ impl russh::client::Handler for SftpTofu {
             .public_key()
             .fingerprint(russh::keys::HashAlg::Sha256)
             .to_string();
+        static TOFU_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+        let _guard = TOFU_LOCK
+            .get_or_init(|| std::sync::Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let path = host_key_file();
-        let existing = std::fs::read_to_string(&path).unwrap_or_default();
+        let existing = match std::fs::read_to_string(&path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => {
+                *self.reject.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!(
+                    "cannot read SFTP host-key pins from {}: {e}",
+                    path.display()
+                ));
+                return Err(russh::Error::Inconsistent);
+            }
+        };
         let pins: Vec<(String, String)> = existing
             .lines()
             .filter_map(|l| l.trim().split_once(' ').map(|(h, f)| (h.to_string(), f.split_whitespace().next().unwrap_or("").to_string())))
@@ -1584,19 +1701,21 @@ impl russh::client::Handler for SftpTofu {
                     let _ = std::fs::create_dir_all(parent);
                 }
                 use std::io::Write;
-                match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-                    Ok(mut f) => {
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::PermissionsExt;
-                            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-                        }
-                        let _ = writeln!(f, "{} {}", self.hostport, fp);
-                        Ok(true)
-                    }
+                let mut opts = std::fs::OpenOptions::new();
+                opts.create(true).append(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    opts.mode(0o600);
+                }
+                match opts.open(&path).and_then(|mut f| {
+                    writeln!(f, "{} {}", self.hostport, fp)?;
+                    f.sync_all()
+                }) {
+                    Ok(()) => Ok(true),
                     // Cannot persist the pin → do not silently run unpinned.
                     Err(e) => {
-                        *self.reject.lock().unwrap() = Some(format!(
+                        *self.reject.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!(
                             "cannot write SFTP host-key pins to {}: {e}",
                             path.display()
                         ));
@@ -1605,7 +1724,7 @@ impl russh::client::Handler for SftpTofu {
                 }
             }
             TofuVerdict::Reject(msg) => {
-                *self.reject.lock().unwrap() = Some(msg);
+                *self.reject.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg);
                 Err(russh::Error::Inconsistent)
             }
         }
@@ -1667,11 +1786,17 @@ impl SftpStore {
 
     /// Resolve the endpoint URL against a sync-relative path.
     fn full_path(&self, path: &str) -> Result<String, String> {
+        if !safe_remote_path(path) {
+            return Err(format!("unsafe SFTP path: {path:?}"));
+        }
         let (_host, _port, base) = normalize_sftp_url(&self.url)
             .ok_or_else(|| "SFTP endpoint has no host URL".to_string())?;
         let p = path.trim_matches('/');
-        if base == "/" || p.is_empty() {
+        if p.is_empty() {
             return Ok(base);
+        }
+        if base == "/" {
+            return Ok(format!("/{p}"));
         }
         Ok(format!("{}/{p}", base.trim_end_matches('/')))
     }
@@ -1695,47 +1820,51 @@ impl SftpStore {
             .map_err(|e| format!("sftp runtime: {e}"))?;
         let reject = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
         rt.block_on(async move {
-            let mut handle = match russh::client::connect(
-                std::sync::Arc::new(russh::client::Config::default()),
-                (host.as_str(), port),
-                SftpTofu {
-                    hostport: format!("{host}:{port}"),
-                    reject: reject.clone(),
-                },
-            )
-            .await
-            {
-                Ok(h) => h,
-                Err(e) => {
-                    // Surface the TOFU verdict (changed key, unwritable pin
-                    // file) verbatim when the handler stashed one.
-                    if let Some(msg) = reject.lock().unwrap().take() {
-                        return Err(msg);
+            tokio::time::timeout(std::time::Duration::from_secs(60), async move {
+                let mut handle = match russh::client::connect(
+                    std::sync::Arc::new(russh::client::Config::default()),
+                    (host.as_str(), port),
+                    SftpTofu {
+                        hostport: format!("{host}:{port}"),
+                        reject: reject.clone(),
+                    },
+                )
+                .await
+                {
+                    Ok(h) => h,
+                    Err(e) => {
+                        // Surface the TOFU verdict (changed key, unwritable pin
+                        // file) verbatim when the handler stashed one.
+                        if let Some(msg) = reject.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                            return Err(msg);
+                        }
+                        return Err(format!("sftp connect {host}:{port}: {e}"));
                     }
-                    return Err(format!("sftp connect {host}:{port}: {e}"));
+                };
+                if !matches!(
+                    handle
+                        .authenticate_password(&user, &pass)
+                        .await
+                        .map_err(|e| format!("sftp auth: {e}"))?,
+                    russh::client::AuthResult::Success
+                ) {
+                    return Err("SFTP authentication failed (check user/password)".to_string());
                 }
-            };
-            if !matches!(
-                handle
-                    .authenticate_password(&user, &pass)
+                let channel = handle
+                    .channel_open_session()
                     .await
-                    .map_err(|e| format!("sftp auth: {e}"))?,
-                russh::client::AuthResult::Success
-            ) {
-                return Err("SFTP authentication failed (check user/password)".to_string());
-            }
-            let channel = handle
-                .channel_open_session()
-                .await
-                .map_err(|e| format!("sftp channel: {e}"))?;
-            channel
-                .request_subsystem(true, "sftp")
-                .await
-                .map_err(|e| format!("sftp subsystem: {e}"))?;
-            let sftp = russh_sftp::client::SftpSession::new(channel.into_stream())
-                .await
-                .map_err(|e| format!("sftp session: {e}"))?;
-            f(sftp).await.map_err(|e| e.to_string())
+                    .map_err(|e| format!("sftp channel: {e}"))?;
+                channel
+                    .request_subsystem(true, "sftp")
+                    .await
+                    .map_err(|e| format!("sftp subsystem: {e}"))?;
+                let sftp = russh_sftp::client::SftpSession::new(channel.into_stream())
+                    .await
+                    .map_err(|e| format!("sftp session: {e}"))?;
+                f(sftp).await.map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|_| "sftp operation timed out".to_string())?
         })
     }
 }
@@ -1752,21 +1881,33 @@ impl RemoteStore for SftpStore {
     fn read(&mut self, path: &str) -> Option<Vec<u8>> {
         use tokio::io::AsyncReadExt;
         let full = self.full_path(path).ok()?;
-        self.run(move |sftp| {
-            Box::pin(async move {
-                let mut file = sftp
-                    .open_with_flags(&full, russh_sftp::protocol::OpenFlags::READ)
-                    .await?;
-                let mut buf = Vec::new();
-                file.read_to_end(&mut buf).await?;
-                Ok(buf)
+        let buf = self
+            .run(move |sftp| {
+                Box::pin(async move {
+                    let file = sftp
+                        .open_with_flags(&full, russh_sftp::protocol::OpenFlags::READ)
+                        .await?;
+                    let mut limited = file.take(MAX_SFTP_READ_BYTES + 1);
+                    let mut buf = Vec::new();
+                    limited.read_to_end(&mut buf).await?;
+                    Ok(buf)
+                })
             })
-        })
-        .ok()
+            .ok()?;
+        if buf.len() as u64 > MAX_SFTP_READ_BYTES {
+            None
+        } else {
+            Some(buf)
+        }
     }
 
     fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
         use tokio::io::AsyncWriteExt;
+        if let Some((parent, _)) = path.rsplit_once('/') {
+            if !parent.is_empty() {
+                self.ensure_dir(parent)?;
+            }
+        }
         let full = self.full_path(path)?;
         let data = bytes.to_vec();
         self.run(move |sftp| {
@@ -1803,14 +1944,29 @@ impl RemoteStore for SftpStore {
         let Ok(base) = self.full_path("") else {
             return Vec::new();
         };
-        let start = self.full_path(prefix).unwrap_or_else(|_| base.clone());
+        let Ok(start) = self.full_path(prefix) else {
+            return Vec::new();
+        };
         self.run(move |sftp| {
             let base2 = base.clone();
             Box::pin(async move {
                 let mut out: Vec<String> = Vec::new();
-                let mut stack = vec![start];
-                while let Some(dir) = stack.pop() {
+                let mut stack = vec![(start, 0usize)];
+                let mut visited = std::collections::HashSet::new();
+                let mut entries_seen = 0usize;
+                while let Some((dir, depth)) = stack.pop() {
+                    if depth > MAX_SFTP_LIST_DEPTH || !visited.insert(dir.clone()) {
+                        continue;
+                    }
                     for entry in sftp.read_dir(&dir).await? {
+                        entries_seen += 1;
+                        if entries_seen > MAX_SFTP_LIST_ENTRIES {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "SFTP listing entry cap exceeded",
+                            )
+                            .into());
+                        }
                         let name = entry.file_name().to_string();
                         if name.is_empty() || name == "." || name == ".." {
                             continue;
@@ -1820,18 +1976,23 @@ impl RemoteStore for SftpStore {
                         } else {
                             format!("{dir}/{name}")
                         };
-                        let is_dir = sftp
-                            .metadata(&child)
-                            .await
-                            .map(|m| m.is_dir())
-                            .unwrap_or(false);
-                        if is_dir {
-                            stack.push(child);
+                        let Ok(meta) = sftp.symlink_metadata(&child).await else {
+                            continue;
+                        };
+                        if meta.is_symlink() {
+                            continue;
+                        }
+                        if meta.is_dir() {
+                            stack.push((child, depth + 1));
                         } else {
                             let rel = child
                                 .strip_prefix(base2.trim_end_matches('/'))
-                                .unwrap_or(&child);
-                            out.push(rel.trim_start_matches('/').to_string());
+                                .unwrap_or(&child)
+                                .trim_start_matches('/')
+                                .to_string();
+                            if safe_remote_path(&rel) {
+                                out.push(rel);
+                            }
                         }
                     }
                 }
@@ -1876,6 +2037,11 @@ pub fn build_remote(
     cfg: &ProviderConfig,
     t: Box<dyn Transport>,
 ) -> Box<dyn RemoteStore> {
+    // Loaded JSON is untrusted input. Never construct a network client for an
+    // invalid legacy/edited configuration, even if a caller forgot to validate.
+    if cfg.validate().is_err() {
+        return Box::new(NullRemote);
+    }
     match cfg.kind {
         ProviderKind::WebDav => {
             Box::new(WebDavStore::new(cfg.url.clone(), cfg.user.clone(), cfg.pass.clone(), t))
@@ -2460,6 +2626,30 @@ mod tests {
     }
 
     #[test]
+    fn sftp_root_endpoint_preserves_relative_paths() {
+        let cfg = ProviderConfig {
+            url: "sftp://example.test/".into(),
+            ..ProviderConfig::blank(ProviderKind::Sftp)
+        };
+        let store = SftpStore::new(&cfg);
+        assert_eq!(store.full_path("books/a/book.json").unwrap(), "/books/a/book.json");
+        assert_eq!(store.full_path("").unwrap(), "/");
+    }
+
+    #[test]
+    fn remote_paths_reject_traversal_and_url_tricks() {
+        for valid in ["", "books/a/book.json", ".books/b/docs/x/tiles/0,0.png", "dir/"] {
+            assert!(safe_remote_path(valid), "valid path rejected: {valid}");
+        }
+        for invalid in [
+            "../x", "/absolute", "a/../b", "a//b", "a/%2e%2e/b", "a\\b",
+            "a?query", "a#fragment", ".",
+        ] {
+            assert!(!safe_remote_path(invalid), "unsafe path accepted: {invalid}");
+        }
+    }
+
+    #[test]
     fn validate_enforces_https_and_safe_folder_ids() {
         let mut c = ProviderConfig::blank(ProviderKind::WebDav);
         c.url = "http://cloud.example.com/dav".into();
@@ -2476,6 +2666,11 @@ mod tests {
         assert!(c.validate().is_ok(), "davs:// maps to https://");
         c.url = "https://x.example/dav".into();
         assert!(c.validate().is_ok());
+        c.url = "http://nas.home/dav".into();
+        assert!(c.validate().is_err(), "hostname suffix is not LAN proof");
+        c.url = "https://user:pass@cloud.example/dav".into();
+        assert!(c.validate().is_err(), "URL userinfo is forbidden");
+        assert_eq!(c.sanitized_url(), "https://cloud.example/dav");
         c.url = "ftp://x.example".into();
         assert!(c.validate().is_err(), "scheme required");
         let mut d = ProviderConfig::blank(ProviderKind::GoogleDrive);

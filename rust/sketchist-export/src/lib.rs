@@ -136,10 +136,17 @@ pub fn encode_pdf_multi(pages: &[PdfPage]) -> Result<Vec<u8>, String> {
         )
         .as_bytes(),
     );    for (idx, pg) in pages.iter().enumerate() {
+        if pg.w == 0 || pg.h == 0 {
+            return Err(format!("page {idx}: dimensions must be non-zero"));
+        }
         if !pg.scale.is_finite() || pg.scale <= 0.0 {
             return Err(format!("page {idx}: scale must be a positive finite number"));
         }
-        if pg.rgba.len() != pg.w as usize * pg.h as usize * 4 {
+        let expected = (pg.w as usize)
+            .checked_mul(pg.h as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| format!("page {idx}: dimensions overflow"))?;
+        if pg.rgba.len() != expected {
             return Err(format!(
                 "page {idx}: rgba buffer length {} != {}*{}*4",
                 pg.rgba.len(),
@@ -387,22 +394,27 @@ pub const BLEED_PX: u32 = 36;
 /// Paper tone for the background layer (comic paper white, not pure #FFF).
 pub const PAPER_RGB: [u8; 3] = [250, 248, 242];
 
-/// Straight-alpha over: `src` on top of `dst` (both RGBA, dst opaque or clear).
+/// Straight-alpha over: `src` on top of `dst` (both straight-alpha RGBA).
 fn blend_px(dst: &mut [u8], src: &[u8]) {
-    let a = src[3] as f64 / 255.0;
-    if a <= 0.0 {
+    let sa = src[3] as f64 / 255.0;
+    if sa <= 0.0 {
         return;
     }
-    if a >= 1.0 {
+    if sa >= 1.0 {
         dst[..3].copy_from_slice(&src[..3]);
         dst[3] = 255;
         return;
     }
-    for i in 0..3 {
-        dst[i] = (src[i] as f64 * a + dst[i] as f64 * (1.0 - a)).round() as u8;
-    }
     let da = dst[3] as f64 / 255.0;
-    dst[3] = ((a + da * (1.0 - a)) * 255.0).round().min(255.0) as u8;
+    let out_a = sa + da * (1.0 - sa);
+    if out_a <= 0.0 {
+        return;
+    }
+    for i in 0..3 {
+        let c = (src[i] as f64 * sa + dst[i] as f64 * da * (1.0 - sa)) / out_a;
+        dst[i] = c.round().clamp(0.0, 255.0) as u8;
+    }
+    dst[3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
 }
 
 /// One styled cell border entry for the export compositor.
@@ -421,10 +433,12 @@ pub struct ExportBorder {
 /// the total arc length. Returns open sub-polylines (empty when the input has
 /// fewer than 2 distinct vertices).
 pub fn dash_polyline(pts: &[f64], width: f64) -> Vec<Vec<f64>> {
+    const MAX_DASH_RUNS: usize = 32_768;
     let n = pts.len() / 2;
-    if n < 2 {
+    if n < 2 || !width.is_finite() {
         return Vec::new();
     }
+    let width = width.clamp(0.5, 64.0);
     let dash = (width * 3.0).max(1.0);
     let gap = (width * 2.4).max(1.0);
     let mut out: Vec<Vec<f64>> = Vec::new();
@@ -432,18 +446,22 @@ pub fn dash_polyline(pts: &[f64], width: f64) -> Vec<Vec<f64>> {
     let mut drawing = true;
     let mut remain = dash;
     let mut i = 0;
-    while i < n {
+    while i < n && out.len() < MAX_DASH_RUNS {
         let a = (pts[2 * i], pts[2 * i + 1]);
         let j = (i + 1) % n;
         let b = (pts[2 * j], pts[2 * j + 1]);
+        if !a.0.is_finite() || !a.1.is_finite() || !b.0.is_finite() || !b.1.is_finite() {
+            i += 1;
+            continue;
+        }
         let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
-        if len <= 1e-9 {
+        if !len.is_finite() || len <= 1e-9 || len > 65_536.0 {
             i += 1;
             continue;
         }
         let dir = ((b.0 - a.0) / len, (b.1 - a.1) / len);
         let mut t = 0.0;
-        while t < len {
+        while t < len && out.len() < MAX_DASH_RUNS {
             let take = remain.min(len - t);
             if drawing {
                 if run.is_empty() {
@@ -494,15 +512,22 @@ fn stamp_polyline(
     if verts.len() < 2 {
         return;
     }
+    let half = half.clamp(0, 64);
     let segs = verts.len();
     let last = if closed { segs } else { segs - 1 };
     for s in 0..last {
         let a = verts[s];
         let b = verts[(s + 1) % segs];
+        if !a.0.is_finite() || !a.1.is_finite() || !b.0.is_finite() || !b.1.is_finite() {
+            continue;
+        }
         let dx = b.0 - a.0;
         let dy = b.1 - a.1;
         let len = (dx * dx + dy * dy).sqrt();
-        let steps = (len * 2.0).ceil().max(1.0) as usize;
+        if !len.is_finite() || len > 65_536.0 {
+            continue;
+        }
+        let steps = ((len * 2.0).ceil().max(1.0) as usize).min(65_536);
         for i in 0..=steps {
             let t = i as f64 / steps as f64;
             let x = (a.0 + dx * t).round() as i64;
@@ -625,7 +650,11 @@ pub struct WebtoonStrip {
 /// content — the paper-composited default — and acceptable at semi-
 /// transparent edges.)
 pub fn downsample_rgba(src: &[u8], w: u32, h: u32, dw: u32, dh: u32) -> Vec<u8> {
-    assert_eq!(src.len(), (w * h * 4) as usize, "downsample: buffer size");
+    let expected = (w as usize)
+        .checked_mul(h as usize)
+        .and_then(|n| n.checked_mul(4))
+        .expect("downsample: dimensions overflow");
+    assert_eq!(src.len(), expected, "downsample: buffer size");
     if dw == 0 || dh == 0 {
         return Vec::new();
     }
@@ -682,14 +711,34 @@ pub fn compose_webtoon(
     if pages.is_empty() {
         return Err("webtoon: no pages".into());
     }
+    if page_w == 0 || page_h == 0 || target_w == 0 || max_h == 0 {
+        return Err("webtoon: dimensions must be non-zero".into());
+    }
+    let expected_page = (page_w as usize)
+        .checked_mul(page_h as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| "webtoon: page dimensions overflow".to_string())?;
+    for (i, page) in pages.iter().enumerate() {
+        if page.len() != expected_page {
+            return Err(format!("webtoon: page {i} buffer length mismatch"));
+        }
+    }
     let n = pages.len() as f64;
-    let s = (target_w as f64 / page_w as f64)
-        .min(max_h as f64 / (page_h as f64 * n))
-        .max(0.001);
+    let s = (target_w as f64 / page_w as f64).min(max_h as f64 / (page_h as f64 * n));
+    if !s.is_finite() || s <= 0.0 {
+        return Err("webtoon: invalid scale".into());
+    }
     let dw = ((page_w as f64) * s).round().max(1.0) as u32;
     let dh = ((page_h as f64) * s).round().max(1.0) as u32;
-    let total_h = dh * pages.len() as u32;
-    let mut rgba = vec![0u8; (dw * total_h * 4) as usize];
+    let page_count = u32::try_from(pages.len()).map_err(|_| "webtoon: too many pages".to_string())?;
+    let total_h = dh
+        .checked_mul(page_count)
+        .ok_or_else(|| "webtoon: strip height overflow".to_string())?;
+    let total_bytes = (dw as usize)
+        .checked_mul(total_h as usize)
+        .and_then(|v| v.checked_mul(4))
+        .ok_or_else(|| "webtoon: strip buffer overflow".to_string())?;
+    let mut rgba = vec![0u8; total_bytes];
     for (i, page) in pages.iter().enumerate() {
         let small = downsample_rgba(page, page_w, page_h, dw, dh);
         let row_bytes = (dw * 4) as usize;

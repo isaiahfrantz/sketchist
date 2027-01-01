@@ -78,6 +78,21 @@ pub fn read_json<T: serde::de::DeserializeOwned>(store: &dyn PageStore, path: &s
     serde_json::from_slice(&raw).ok()
 }
 
+/// Like `read_json`, but distinguishes a missing file (`Ok(None)`) from a
+/// corrupt/unparseable JSON file (`Err(...)`) so callers never silently wipe
+/// an existing index on parse failure.
+pub fn read_json_checked<T: serde::de::DeserializeOwned>(
+    store: &dyn PageStore,
+    path: &str,
+) -> Result<Option<T>, String> {
+    let Some(raw) = store.read(path) else {
+        return Ok(None);
+    };
+    serde_json::from_slice(&raw)
+        .map(Some)
+        .map_err(|e| format!("corrupt json at {path}: {e}"))
+}
+
 pub fn write_json(store: &mut dyn PageStore, path: &str, value: &(impl Serialize + ?Sized)) -> Result<(), String> {
     let bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
     store.write(path, &bytes)?;
@@ -123,13 +138,6 @@ impl LocalFsStore {
 
     pub fn root(&self) -> &std::path::Path {
         &self.root
-    }
-
-    /// SEC-NEW-01.1: only plain relative components; `Path::join` with an
-    /// absolute or `..`-containing rel would ESCAPE the root entirely.
-    fn path_for(&self, rel: &str) -> Result<std::path::PathBuf, String> {
-        let rel = safe_rel(rel).ok_or_else(|| format!("unsafe store path: {rel:?}"))?;
-        Ok(self.root.join(rel))
     }
 
     /// SEC-NEW-01.2/3: never follow symlinks, never list temp files.
@@ -191,18 +199,41 @@ pub fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ',' | '-'))
 }
 
+impl LocalFsStore {
+    /// Reject any path whose existing ancestor or leaf inside `self.root` is a
+    /// symlink, preventing symlink confinement bypasses on read/write/list/remove.
+    fn reject_symlinks(&self, rel: &str) -> Result<(), String> {
+        let mut cur = self.root.clone();
+        for comp in std::path::Path::new(rel).components() {
+            cur.push(comp.as_os_str());
+            match std::fs::symlink_metadata(&cur) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(format!("refusing symlink inside library root: {}", cur.display()));
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Ok(())
+    }
+}
+
 impl PageStore for LocalFsStore {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
-        let Ok(dest) = self.path_for(path) else { return None };
-        std::fs::read(dest).ok()
+        let rel = safe_rel(path)?;
+        self.reject_symlinks(rel).ok()?;
+        std::fs::read(self.root.join(rel)).ok()
     }
 
     fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
-        let dest = self.path_for(path)?;
+        let rel = safe_rel(path).ok_or_else(|| format!("unsafe path: {path:?}"))?;
+        self.reject_symlinks(rel)?;
+        let dest = self.root.join(rel);
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        // atomic + race-free: unique sibling temp, then rename over dest
+        // atomic + race-free: unique sibling temp, flush+sync, then rename over dest
         static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let tmp = {
             let mut name = dest.file_name().unwrap_or_default().to_os_string();
@@ -213,9 +244,16 @@ impl PageStore for LocalFsStore {
             ));
             dest.with_file_name(name)
         };
-        if std::fs::write(&tmp, bytes).is_err() {
-            let _ = std::fs::remove_file(&tmp);
-            return Err("temp write failed".to_string());
+        {
+            use std::io::Write;
+            let write_res = std::fs::File::create(&tmp).and_then(|mut f| {
+                f.write_all(bytes)?;
+                f.sync_all()
+            });
+            if let Err(e) = write_res {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(format!("temp write failed: {e}"));
+            }
         }
         if let Err(e) = std::fs::rename(&tmp, &dest) {
             let _ = std::fs::remove_file(&tmp);
@@ -225,8 +263,10 @@ impl PageStore for LocalFsStore {
     }
 
     fn remove(&mut self, path: &str) {
-        if let Ok(dest) = self.path_for(path) {
-            let _ = std::fs::remove_file(dest);
+        if let Some(rel) = safe_rel(path) {
+            if self.reject_symlinks(rel).is_ok() {
+                let _ = std::fs::remove_file(self.root.join(rel));
+            }
         }
     }
 
@@ -239,19 +279,25 @@ impl PageStore for LocalFsStore {
         }
         // PERF-NEW-04.4: start the walk AT the prefix, not at the root
         let Some(rel) = safe_rel(norm) else { return Vec::new() };
+        if self.reject_symlinks(rel).is_err() {
+            return Vec::new();
+        }
         let start = self.root.join(rel);
         let mut out = Vec::new();
-        if start.is_dir() {
-            Self::walk(&start, &self.root, &mut out);
-        } else if start.is_file() {
-            out.push(norm.to_string());
+        if let Ok(meta) = std::fs::symlink_metadata(&start) {
+            if meta.is_dir() {
+                Self::walk(&start, &self.root, &mut out);
+            } else if meta.is_file() {
+                out.push(norm.to_string());
+            }
         }
         out
     }
 
     fn modified_ms(&self, path: &str) -> Option<u64> {
-        let dest = self.path_for(path).ok()?;
-        let meta = std::fs::metadata(dest).ok()?;
+        let rel = safe_rel(path)?;
+        self.reject_symlinks(rel).ok()?;
+        let meta = std::fs::symlink_metadata(self.root.join(rel)).ok()?;
         let mtime = meta.modified().ok()?;
         let dur = mtime.duration_since(std::time::UNIX_EPOCH).ok()?;
         Some(dur.as_millis() as u64)
@@ -324,6 +370,12 @@ impl<'a> LibraryStore<'a> {
         Self { store }
     }
 
+    /// Access the underlying store for document-level operations that must
+    /// share the library lock (for example, cell deletion snapshots).
+    pub fn store_mut(&mut self) -> &mut dyn PageStore {
+        self.store
+    }
+
     pub fn list_books(&mut self) -> Vec<BookMeta> {
         read_json::<Vec<BookMeta>>(self.store, LIBRARY_INDEX).unwrap_or_default()
     }
@@ -361,10 +413,11 @@ impl<'a> LibraryStore<'a> {
 
     pub fn save_book(&mut self, file: &mut BookFile) -> Result<(), String> {
         file.meta.updated_at = now_ms().to_string();
-        let bytes = serde_json::to_vec(&file).unwrap_or_default();
+        let bytes = serde_json::to_vec(file).map_err(|e| e.to_string())?;
         // BUG-STORAGE-01.4: a failed write must not touch the index
         self.store.write(&book_path(&file.meta.id), &bytes)?;
-        let mut books = self.list_books();
+        let mut books = read_json_checked::<Vec<BookMeta>>(self.store, LIBRARY_INDEX)?
+            .unwrap_or_default();
         match books.iter().position(|b| b.id == file.meta.id) {
             Some(i) => books[i] = file.meta.clone(),
             None => books.insert(0, file.meta.clone()),
@@ -377,7 +430,8 @@ impl<'a> LibraryStore<'a> {
     /// `books/{id}/book.json` (used by sync pull so the pulled `book.json`
     /// keeps its exact SHA-256 digest).
     pub fn upsert_index(&mut self, meta: &BookMeta) -> Result<(), String> {
-        let mut books = self.list_books();
+        let mut books = read_json_checked::<Vec<BookMeta>>(self.store, LIBRARY_INDEX)?
+            .unwrap_or_default();
         match books.iter().position(|b| b.id == meta.id) {
             Some(i) => books[i] = meta.clone(),
             None => books.insert(0, meta.clone()),
@@ -390,7 +444,7 @@ impl<'a> LibraryStore<'a> {
         // BUG-13: purge the book's raster docs too, or their tiles leak in
         // OPFS/IDB and in every backup zip forever
         let prefix = format!("docs/{id}--");
-        for p in self.store.list("") {
+        for p in self.store.list("docs") {
             if p.starts_with(&prefix) {
                 self.store.remove(&p);
             }
@@ -670,6 +724,9 @@ pub mod history {
 
     /// Bounded history depth per stack (undo / redo) to keep synced bundles lean.
     pub const MAX_HISTORY_STEPS: usize = 40;
+    const MAX_HISTORY_FILE_BYTES: usize = 64 * 1024 * 1024;
+    const MAX_HISTORY_TILES_PER_STEP: usize = 256;
+    const MAX_HISTORY_DECODED_BYTES: usize = 512 * 1024 * 1024;
 
     /// One tile snapshot in a history step: `(tile_key "tx,ty", straight RGBA bytes or empty)`.
     pub type RawHistoryStep = (Vec<(String, Vec<u8>)>, Vec<(String, Vec<u8>)>);
@@ -863,10 +920,47 @@ pub mod history {
         if !crate::valid_id(doc_id) {
             return (Vec::new(), Vec::new());
         }
-        let Some(doc) = crate::read_json::<StoredHistory>(store, &history_path(doc_id)) else {
+        let Some(raw) = store.read(&history_path(doc_id)) else {
             return (Vec::new(), Vec::new());
         };
-        if doc.version != 1 || doc.tile_size != expected_tile_size {
+        if raw.len() > MAX_HISTORY_FILE_BYTES {
+            return (Vec::new(), Vec::new());
+        }
+        let Ok(doc) = serde_json::from_slice::<StoredHistory>(&raw) else {
+            return (Vec::new(), Vec::new());
+        };
+        if doc.version != 1
+            || doc.tile_size != expected_tile_size
+            || doc.undo.len() > MAX_HISTORY_STEPS
+            || doc.redo.len() > MAX_HISTORY_STEPS
+        {
+            return (Vec::new(), Vec::new());
+        }
+        let Some(tile_bytes) = (expected_tile_size as usize)
+            .checked_mul(expected_tile_size as usize)
+            .and_then(|n| n.checked_mul(4))
+            .filter(|n| *n > 0)
+        else {
+            return (Vec::new(), Vec::new());
+        };
+        let mut decoded_tiles = 0usize;
+        for step in doc.undo.iter().chain(doc.redo.iter()) {
+            if step.before.len() > MAX_HISTORY_TILES_PER_STEP
+                || step.after.len() > MAX_HISTORY_TILES_PER_STEP
+            {
+                return (Vec::new(), Vec::new());
+            }
+            let non_empty = step.before.iter().filter(|t| !t.png.is_empty()).count()
+                + step.after.iter().filter(|t| !t.png.is_empty()).count();
+            let Some(next) = decoded_tiles.checked_add(non_empty) else {
+                return (Vec::new(), Vec::new());
+            };
+            decoded_tiles = next;
+        }
+        if decoded_tiles
+            .checked_mul(tile_bytes)
+            .is_none_or(|bytes| bytes > MAX_HISTORY_DECODED_BYTES)
+        {
             return (Vec::new(), Vec::new());
         }
         let undo = doc
@@ -979,6 +1073,25 @@ mod persistence_tests {
         assert_eq!(&rgba[o1..o1 + 4], &[10, 10, 10, 255]);
         let o2 = (5 * 64 + 5) * 4;
         assert_eq!(&rgba[o2..o2 + 4], &[0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn history_loader_rejects_excess_steps_before_decoding() {
+        use super::history::{load_history, history_path};
+
+        let mut store = MemoryStore::new();
+        let steps = vec![serde_json::json!({"before": [], "after": []}); 41];
+        let raw = serde_json::to_vec(&serde_json::json!({
+            "version": 1,
+            "tileSize": 256,
+            "undo": steps,
+            "redo": []
+        }))
+        .unwrap();
+        store.write(&history_path("history-cap"), &raw).unwrap();
+        let (undo, redo) = load_history(&store, "history-cap", 256);
+        assert!(undo.is_empty());
+        assert!(redo.is_empty());
     }
 
     #[test]

@@ -57,7 +57,11 @@ fn styled_cell_borders(
     let Some(page) = file.pages.get(page_id) else {
         return out;
     };
-    let page_w = page.setup.border_width;
+    let page_w = if page.setup.border_width.is_finite() {
+        page.setup.border_width.clamp(0.0, 24.0)
+    } else {
+        2.0
+    };
     let page_rgb = crate::cells::hex_to_rgb(&page.setup.border_color);
 
     // Sort by stacking layer: onBottom (0) < normal (1) < onTop (2).
@@ -149,7 +153,10 @@ fn styled_cell_borders(
 fn parse_overlay_object(v: &serde_json::Value) -> Option<OverlayObject> {
     let kind = v.get("kind").and_then(|k| k.as_str())?;
     let num = |key: &str, def: f64| -> f64 {
-        v.get(key).and_then(|x| x.as_f64()).unwrap_or(def)
+        v.get(key)
+            .and_then(|x| x.as_f64())
+            .filter(|n| n.is_finite())
+            .unwrap_or(def)
     };
     let boolean = |key: &str, def: bool| -> bool {
         v.get(key).and_then(|x| x.as_bool()).unwrap_or(def)
@@ -192,7 +199,7 @@ fn parse_overlay_object(v: &serde_json::Value) -> Option<OverlayObject> {
                 trail_count: v.get("trailCount").and_then(|t| t.as_i64()).unwrap_or(3) as i32,
                 fill: rgb_of("fill", "#FFFFFF"),
                 border: rgb_of("border", "#101014"),
-                border_width: num("borderWidth", 4.0),
+                border_width: num("borderWidth", 4.0).clamp(0.0, 24.0),
                 on_top: boolean("onTop", true),
             }))
         }
@@ -216,13 +223,17 @@ fn parse_overlay_object(v: &serde_json::Value) -> Option<OverlayObject> {
                     .and_then(|f| f.as_str())
                     .unwrap_or("Comic Neue")
                     .to_string(),
-                font_size: num("fontSize", 32.0),
+                font_size: num("fontSize", 32.0).clamp(1.0, 512.0),
                 align,
                 color: rgb_of("color", "#101014"),
                 bold: boolean("bold", false),
                 border_color: rgb_of("border", "#101014"),
-                border_width: num("borderWidth", 2.0),
-                inset: if gutter { num("gutterWidth", 0.0) } else { 0.0 },
+                border_width: num("borderWidth", 2.0).clamp(0.0, 24.0),
+                inset: if gutter {
+                    num("gutterWidth", 0.0).clamp(0.0, 200.0)
+                } else {
+                    0.0
+                },
                 on_top: boolean("onTop", true),
             }))
         }
@@ -231,18 +242,17 @@ fn parse_overlay_object(v: &serde_json::Value) -> Option<OverlayObject> {
 }
 
 /// The page's top objects as two lettering overlays (under / over the cell
-/// borders), page space. No objects → empty overlays (callers skip blending).
+/// borders), page space. No objects → empty Vecs (zero allocation).
 fn lettering_overlays_for(
     store: &mut dyn PageStore,
     book_id: &str,
     page_id: &str,
 ) -> (Vec<u8>, Vec<u8>) {
-    let empty = || vec![0u8; (EXPORT_PAGE_W * EXPORT_PAGE_H * 4) as usize];
     let Some(file) = sketchist_storage::LibraryStore::new(store).load_book(book_id) else {
-        return (empty(), empty());
+        return (Vec::new(), Vec::new());
     };
     let Some(page) = file.pages.get(page_id) else {
-        return (empty(), empty());
+        return (Vec::new(), Vec::new());
     };
     let objs: Vec<OverlayObject> = page
         .objects
@@ -250,7 +260,7 @@ fn lettering_overlays_for(
         .filter_map(parse_overlay_object)
         .collect();
     if objs.is_empty() {
-        return (empty(), empty());
+        return (Vec::new(), Vec::new());
     }
     sketchist_core::lettering::render::render_overlays(&objs, EXPORT_PAGE_W, EXPORT_PAGE_H)
 }
@@ -276,7 +286,7 @@ fn compose_page_full(
     PagePersistence::load(&mut grid, store, &doc_id);
     let mut rgba = compose_page(&grid, &page);
     let (under, over) = lettering_overlays_for(store, book_id, page_id);
-    if under.iter().any(|&a| a != 0) {
+    if !under.is_empty() && under.iter().any(|&a| a != 0) {
         sketchist_core::lettering::render::blend_overlay(
             &mut rgba,
             page.width,
@@ -295,7 +305,7 @@ fn compose_page_full(
     } else {
         rgba
     };
-    if over.iter().any(|&a| a != 0) {
+    if !over.is_empty() && over.iter().any(|&a| a != 0) {
         sketchist_core::lettering::render::blend_overlay(
             &mut out,
             page.width + 2 * b,
@@ -402,29 +412,6 @@ pub fn export_save(
     Ok(rel_path)
 }
 
-/// Compose every page of a book in `page_order`, identically to the
-/// single-page path: raster → styled cell borders → paper/bleed composite
-/// (same rule as `encode_page`: composite when paper, bleed, or borders
-/// are present). Shared by the whole-book PDF/CBZ endpoints.
-fn compose_book_pages(
-    store: &mut dyn PageStore,
-    book_id: &str,
-    paper: bool,
-    bleed: bool,
-) -> Result<Vec<Vec<u8>>, String> {
-    let Some(order) = sketchist_storage::LibraryStore::new(store)
-        .load_book(book_id)
-        .map(|f| f.page_order)
-    else {
-        return Err(format!("no such book: {book_id}"));
-    };
-    let mut pages = Vec::with_capacity(order.len());
-    for pid in &order {
-        pages.push(compose_page_full(store, book_id, pid, paper, bleed));
-    }
-    Ok(pages)
-}
-
 /// Whole-book export bytes: one PDF page per book page (`quality` = raster
 /// scale) or a **CBZ** — the comic-archive standard (DESIGN §5.2): page
 /// PNGs named `page-NNN.png` in reading order, deterministic deflate zip
@@ -442,15 +429,46 @@ pub fn export_book_bytes(
     if format != "pdf" && format != "cbz" && format != "webtoon" {
         return Err(format!("unknown book export format: {format}"));
     }
-    let pages = with_local_store(|store| compose_book_pages(store, &book_id, paper, bleed))?;
+    let b = if bleed { sketchist_export::BLEED_PX } else { 0 };
+    let (ow, oh) = (EXPORT_PAGE_W + 2 * b, EXPORT_PAGE_H + 2 * b);
+    let order = with_local_store(|store| {
+        sketchist_storage::LibraryStore::new(store)
+            .load_book(&book_id)
+            .map(|f| f.page_order)
+            .ok_or_else(|| format!("no such book: {book_id}"))
+    })?;
+    if format == "cbz" {
+        // Encode each page to PNG immediately so we never retain all
+        // uncompressed RGBA pages in RAM or hold the store lock while encoding.
+        let mut entries: Vec<(String, Vec<u8>)> = Vec::with_capacity(order.len());
+        for (i, pid) in order.iter().enumerate() {
+            let rgba = with_local_store(|store| {
+                compose_page_full(store, &book_id, pid, paper, bleed)
+            });
+            let png = encode_png(&rgba, ow, oh)?;
+            entries.push((format!("page-{:03}.png", i + 1), png));
+        }
+        let bytes = sketchist_export::zip::write_zip_deflate(&entries)?;
+        return Ok(ExportFileDto {
+            filename: format!("{book_id}-book.cbz"),
+            mime: "application/vnd.comicbook+zip".into(),
+            bytes,
+        });
+    }
+    let mut pages = Vec::with_capacity(order.len());
+    for pid in &order {
+        pages.push(with_local_store(|store| {
+            compose_page_full(store, &book_id, pid, paper, bleed)
+        }));
+    }
     if format == "webtoon" {
         // §6.15 vertical strip: pages composed exactly like the book PDF/CBZ
         // pipeline, area-scaled to 1080 px wide, stacked in reading order;
         // tall books are uniformly downscaled to fit the canvas cap.
         let strip = sketchist_export::compose_webtoon(
             &pages,
-            EXPORT_PAGE_W,
-            EXPORT_PAGE_H,
+            ow,
+            oh,
             sketchist_export::WEBTOON_TARGET_W,
             sketchist_export::WEBTOON_MAX_H,
         )?;
@@ -461,28 +479,12 @@ pub fn export_book_bytes(
             bytes,
         });
     }
-    if format == "cbz" {
-        let entries: Vec<(String, Vec<u8>)> = pages
-            .iter()
-            .enumerate()
-            .map(|(i, rgba)| {
-                encode_png(rgba, EXPORT_PAGE_W, EXPORT_PAGE_H)
-                    .map(|png| (format!("page-{:03}.png", i + 1), png))
-            })
-            .collect::<Result<_, String>>()?;
-        let bytes = sketchist_export::zip::write_zip_deflate(&entries)?;
-        return Ok(ExportFileDto {
-            filename: format!("{book_id}-book.cbz"),
-            mime: "application/vnd.comicbook+zip".into(),
-            bytes,
-        });
-    }
     let sections: Vec<sketchist_export::PdfPage> = pages
         .into_iter()
         .map(|rgba| sketchist_export::PdfPage {
             rgba,
-            w: EXPORT_PAGE_W,
-            h: EXPORT_PAGE_H,
+            w: ow,
+            h: oh,
             scale: (quality.clamp(10, 100) as f32) / 100.0,
         })
         .collect();
@@ -744,6 +746,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn overlay_parser_bounds_untrusted_numeric_values() {
+        let value = serde_json::json!({
+            "kind": "balloon", "borderWidth": 1e300,
+            "x": 0.0, "y": 0.0, "w": 100.0, "h": 100.0
+        });
+        let Some(OverlayObject::Balloon(balloon)) = parse_overlay_object(&value) else {
+            panic!("balloon should parse");
+        };
+        assert_eq!(balloon.border_width, 24.0);
+
+        let value = serde_json::json!({
+            "kind": "text", "fontSize": 1e300, "borderWidth": 1e300,
+            "x": 0.0, "y": 0.0, "w": 100.0, "h": 100.0
+        });
+        let Some(OverlayObject::Text(text)) = parse_overlay_object(&value) else {
+            panic!("text should parse");
+        };
+        assert_eq!(text.font_size, 512.0);
+        assert_eq!(text.border_width, 24.0);
+    }
+
     /// Lettering reaches the exports (the FLUTTER_REVIEW Phase P hole): a
     /// flat-dialect speech balloon + text field composite into the page PNG —
     /// fill, border ring, and glyph pixels.
@@ -929,6 +953,19 @@ mod tests {
         )
         .unwrap();
         assert!(pdf.bytes.starts_with(b"%PDF-1.4"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn book_export_with_bleed_succeeds_for_cbz_pdf_and_webtoon() {
+        let (root, _guard) = setup();
+        let b = library_create_book("BleedBook".into()).unwrap();
+        let _p = library_add_page(b.id.clone()).unwrap();
+        for fmt in ["cbz", "pdf", "webtoon"] {
+            let res = export_book_bytes(b.id.clone(), fmt.into(), 100, true, true)
+                .unwrap_or_else(|e| panic!("book export {fmt} with bleed failed: {e}"));
+            assert!(!res.bytes.is_empty(), "empty bytes for {fmt}");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }

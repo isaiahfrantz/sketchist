@@ -45,15 +45,22 @@ impl DabWalk {
         };
         let prev = self.last;
         let Some(prev) = prev else {
-            self.last = Some(*s);
+            if s.x.is_finite() && s.y.is_finite() {
+                self.last = Some(*s);
+            }
             return;
         };
+        if !s.x.is_finite() || !s.y.is_finite() || !spacing.is_finite() || spacing <= 0.0 {
+            return;
+        }
         let vel = velocity_of(Some(&prev), s);
         let seg_len = ((s.x - prev.x).powi(2) + (s.y - prev.y).powi(2)).sqrt();
-        if seg_len > 0.0 {
+        if seg_len.is_finite() && seg_len > 0.0 && seg_len <= 65_536.0 {
+            const MAX_DABS_PER_SEG: usize = 16_384;
             let mut dist = self.carry;
             let mut t = 0.0;
-            while dist + spacing <= seg_len {
+            let mut count = 0usize;
+            while dist + spacing <= seg_len && count < MAX_DABS_PER_SEG {
                 t += spacing / seg_len;
                 let f = t.min(1.0);
                 out.push(Dab {
@@ -67,6 +74,7 @@ impl DabWalk {
                     angle: Some(angle),
                 });
                 dist += spacing;
+                count += 1;
             }
             self.carry = dist - seg_len;
         }

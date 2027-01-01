@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sketchist/balloons.dart';
+import 'package:sketchist/viewport.dart';
 
 void main() {
   group('balloon geometry helpers', () {
@@ -57,6 +58,19 @@ void main() {
       final back = BalloonSpec.tryParse(
           '{"id":"x","kind":"balloon","x":0,"y":0,"w":10,"h":10}')!;
       expect(back.tailWidth, 44);
+    });
+
+    test('painter avoids repaint for identical balloon content', () {
+      final vp = CanvasViewport();
+      final painter = BalloonsPainter(balloons: [b], vp: vp);
+      final identical = BalloonsPainter(balloons: [b], vp: vp);
+      expect(painter.shouldRepaint(identical), isFalse);
+      final changed = BalloonsPainter(
+        balloons: [b.copyWith(x: b.x + 1)],
+        vp: vp,
+      );
+      expect(painter.shouldRepaint(changed), isTrue);
+      vp.dispose();
     });
 
     test('onTop + border round-trip', () {
