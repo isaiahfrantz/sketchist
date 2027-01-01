@@ -24,6 +24,7 @@ The first review-hardening phase is implemented on this branch:
 - Floating-paste premultiplication and large resampling jobs now run in worker isolates with sendable data only; small pastes keep the low-overhead synchronous path.
 - A chronological journal now covers raster strokes, vector-deletion snapshots, and view rotations. A delete → draw → double-undo regression verifies that the newest operation is reversed first.
 - Independent-review triage fixed cell restoration/ID allocation/snapshot eviction, journal re-entrancy and viewport notification, SFTP root paths and parent creation, serialization-failure data loss, tile-length validation, and object ID validation.
+- Deep hardening phase eliminated the 3-way FFI lock-order deadlock, premultiplied undo/redo/clip tiles, fixed whole-book `bleed: true` export and transparent `blend_px`, hardened `LocalFsStore` symlinks, `read_json_checked`, remote `manifest.json` verification, SFTP TOFU/timeout/`LSTAT`, `png::Decoder::new_with_limits`, and DoS geometry loops, and fixed Flutter flood-fill journaling, `_feedQ` recovery, `ui.Image`/controller leaks, `CellEditPainter`, and `BookSyncDialog` `_busy` lockup.
 
 See `FIXES_BURNDOWN.md` for incomplete acceptance work and `FIXES_HANDOVER.md` for independent-review instructions. The unified undo journal, complete cell-deletion restoration, asynchronous heavy FFI migration, and editor rebuild-scope work are **not** complete.
 
@@ -33,7 +34,7 @@ All commands were run on this branch after the hardening patch:
 
 ```text
 just test
-  Rust workspace: 267 passed, 1 ignored
+  Rust workspace: 269 passed, 1 ignored
 
 just lint
   Clippy: clean with warnings denied
@@ -69,6 +70,7 @@ These are local verification results, not real-device stylus or live-provider ce
 6. Keep the verified bridge thread-pool execution model. Large floating-paste/resampling loops are now offloaded; remaining performance work is god-widget rebuild scope and other expensive painters.
 7. Reduce selection/editor rebuilds and painter invalidation scope.
 8. Complete credential-file/URL hardening and remaining robustness audit.
+9. **TODO (platform abstraction):** Evaluate splitting device/OS-specific parts behind a single platform-port so iOS, Android tablets, macOS, Linux, and Windows all work from one modular design without per-target duplication (evidence 2026-12-31: `flutter/lib/native_lib.dart` has no iOS branch and the simulator build injects no Rust dylib — a shared "where does native code live / how is storage rooted" port would have caught both). Aim to reduce, not add, moving parts; document the seam in DESIGN.md before implementing.
 
 ## Test and device gaps
 
