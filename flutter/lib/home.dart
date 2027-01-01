@@ -61,6 +61,7 @@ class HomeGate extends StatefulWidget {
 
 class _HomeGateState extends State<HomeGate> {
   bool? _configured;
+  Object? _error;
 
   @override
   void initState() {
@@ -69,19 +70,71 @@ class _HomeGateState extends State<HomeGate> {
   }
 
   void _load() async {
-    var v = await widget.library.configured();
-    if (!v) {
-      // UX-TOUCH-01: fresh installs provision the platform default silently;
-      // the welcome editor stays as fallback when provisioning fails or the
-      // user launched it deliberately (change location later).
-      final root = await widget.library.defaultRoot();
-      v = await widget.library.configureStorage(root);
+    try {
+      var v = await widget.library.configured();
+      if (!v) {
+        // UX-TOUCH-01: fresh installs provision the platform default silently;
+        // the welcome editor stays as fallback when provisioning fails or the
+        // user launched it deliberately (change location later).
+        final root = await widget.library.defaultRoot();
+        v = await widget.library.configureStorage(root);
+      }
+      if (mounted) {
+        setState(() {
+          _configured = v;
+          _error = null;
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = e);
     }
-    if (mounted) setState(() => _configured = v);
+  }
+
+  void _retry() {
+    setState(() {
+      _configured = null;
+      _error = null;
+    });
+    _load();
   }
 
   @override
   Widget build(BuildContext context) {
+    final error = _error;
+    if (error != null) {
+      return Scaffold(
+        body: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 480),
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Could not load Sketchist library',
+                      style: Theme.of(context).textTheme.headlineSmall,
+                    ),
+                    const SizedBox(height: 12),
+                    SelectableText(
+                      '$error',
+                      key: const ValueKey<String>('home-gate-error'),
+                    ),
+                    const SizedBox(height: 16),
+                    FilledButton(
+                      onPressed: _retry,
+                      child: const Text('Retry'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     final configured = _configured;
     if (configured == null) {
       return const Scaffold(
@@ -126,6 +179,10 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
     super.initState();
     widget.library.defaultRoot().then((r) {
       if (mounted) _root.text = r;
+    }).catchError((Object e, StackTrace _) {
+      if (mounted) {
+        setState(() => _error = 'Could not determine default folder: $e');
+      }
     });
   }
 
@@ -140,7 +197,17 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
       _busy = true;
       _error = null;
     });
-    final ok = await widget.library.configureStorage(_root.text);
+    bool ok;
+    try {
+      ok = await widget.library.configureStorage(_root.text);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = 'Storage configuration failed: $e';
+      });
+      return;
+    }
     if (!mounted) return;
     if (ok) {
       widget.onConfigured();
@@ -366,16 +433,38 @@ class _BookshelfScreenState extends State<BookshelfScreen> {
       },
     );
     if (result == null || result.$1.trim().isEmpty) return;
-    final book = await widget.library.createBook(result.$1);
-    if (book == null) return;
+    final BookMetaDto? book;
+    try {
+      book = await widget.library.createBook(result.$1);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not create book: $e')),
+        );
+      }
+      return;
+    }
+    if (book == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Could not create book — check that the storage folder is writable.',
+            ),
+          ),
+        );
+      }
+      return;
+    }
+    final BookMetaDto created = book;
     if (result.$2) {
       // pre-selected "open after creation": give the book its first page
-      final page = await widget.library.addPage(book.id);
+      final page = await widget.library.addPage(created.id);
       if (!mounted) return;
       await Navigator.of(context).push(
         MaterialPageRoute(
           builder: (_) => EditorShell(
-            book: book,
+            book: created,
             initialPage: page?.id,
             library: widget.library,
             backend: widget.backend,
@@ -1040,6 +1129,17 @@ class PageEditorState extends State<PageEditor>
   Color _color = const Color(0xFF101014);
   double _size = 8;
   PointerDeviceKind? _kind;
+  /// When true, finger touch only pans/zooms and never draws (strict palm
+  /// rejection for Apple Pencil / stylus users). Default false: 1 finger or
+  /// stylus draws/interacts, 2 fingers pan & pinch-zoom.
+  bool _stylusOnly = false;
+  /// Active pointers currently resting on the canvas, keyed by pointer id.
+  final Map<int, PointerDeviceKind> _activePointers = <int, PointerDeviceKind>{};
+  /// Pointer id and device kind of the currently open stroke (`_drawing`).
+  int? _drawPointerId;
+  /// True once 2+ touch pointers are down together; stays true until all
+  /// pointers lift so releasing one finger slightly early never starts a mark.
+  bool _multiTouchPanning = false;
   bool _userTransformed = false;
   bool _fitted = false;
   double _lastVw = -1;
@@ -1074,6 +1174,29 @@ class PageEditorState extends State<PageEditor>
   static const double pageH = 2200;
   static const int tileSize = 256;
 
+  Future<void> _loadInputSettings() async {
+    try {
+      final raw = await appSettingsRead(key: 'stylusOnly');
+      if (raw != null && mounted) {
+        setState(() => _stylusOnly = raw == 'true');
+      }
+    } catch (_) {
+      // native lib absent (widget tests): keep default (false)
+    }
+  }
+
+  Future<void> _setStylusOnly(bool value) async {
+    if (mounted) setState(() => _stylusOnly = value);
+    try {
+      await appSettingsWrite(
+        key: 'stylusOnly',
+        value: value ? 'true' : 'false',
+      );
+    } catch (_) {
+      // native lib absent (widget tests): in-memory only
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -1081,6 +1204,7 @@ class PageEditorState extends State<PageEditor>
     _loadTools();
     _loadShortcuts();
     _loadDoubleTap();
+    _loadInputSettings();
     _loadStamps();
     // UX-TOUCH-01: restore the pan-exclusivity selector.
     unawaited(() async {
@@ -2726,6 +2850,8 @@ class PageEditorState extends State<PageEditor>
       context: context,
       builder: (context) => _HelpDialog(
         shortcuts: _shortcuts,
+        stylusOnly: _stylusOnly,
+        onStylusOnlyChanged: _setStylusOnly,
         onRebind: () async {
           final updated = await showDialog<Map<String, ShortcutBinding>>(
             context: context,
@@ -2998,8 +3124,11 @@ class PageEditorState extends State<PageEditor>
     final c = _ctrl;
     if (c != null && _drawing) {
       _drawing = false;
+      _drawPointerId = null;
       _feedQ = _feedQ.then((_) => c.end());
     }
+    _activePointers.clear();
+    _multiTouchPanning = false;
     await _feedQ;
     await _saveAndCloseCurrent();
   }
@@ -3060,8 +3189,12 @@ class PageEditorState extends State<PageEditor>
     _surface = null;
     _pageId = null;
     if (c != null && _drawing) {
+      _drawing = false;
+      _drawPointerId = null;
       _feedQ = _feedQ.then((_) => c.end());
     }
+    _activePointers.clear();
+    _multiTouchPanning = false;
     if (s != null && pid != null) {
       // BUG-R3-04/BUG-16: flush behind the feed queue, then release the Rust
       // surface so a fast reopen cannot race an unawaited save.
@@ -3096,9 +3229,12 @@ class PageEditorState extends State<PageEditor>
       final c = _ctrl;
       if (c != null && _drawing) {
         _drawing = false;
+        _drawPointerId = null;
         _feedQ = _feedQ.then((_) => c.end());
         await _feedQ;
       }
+      _activePointers.clear();
+      _multiTouchPanning = false;
       final s = _surface;
       _surface = null;
       _pageId = null;
@@ -4911,8 +5047,11 @@ class PageEditorState extends State<PageEditor>
     final now = _clock.elapsedMicroseconds / 1000.0;
     final page = vp.screenToPage(e.localPosition);
     // BUG-R3-04: real platform samples (pressure/tilt/kind/buttons) with the
-    // 0.5 sentinel for mouse / pressure-less devices, mirroring StylusLabPage.
-    final mouseLike = e.kind == PointerDeviceKind.mouse || e.pressure == 0.0;
+    // 0.5 sentinel for mouse/finger / pressure-less devices, mirroring
+    // StylusLabPage.
+    final mouseLike = e.kind == PointerDeviceKind.mouse ||
+        e.kind == PointerDeviceKind.touch ||
+        e.pressure == 0.0;
     final sample = SampleDto(
       x: page.dx,
       y: page.dy,
@@ -4965,6 +5104,13 @@ class PageEditorState extends State<PageEditor>
       k == PointerDeviceKind.mouse ||
       k == PointerDeviceKind.invertedStylus ||
       k == PointerDeviceKind.touch;
+
+  bool _isStylusKind(PointerDeviceKind k) =>
+      k == PointerDeviceKind.stylus || k == PointerDeviceKind.invertedStylus;
+
+  // Palm rejection (merged from PR#10 lineage): while a stylus is in contact,
+  // touch pointers never ink or interfere with the active stroke.
+  bool get _hasActiveStylus => _activePointers.values.any(_isStylusKind);
 
   ToolConfigDto _config({String? toolId}) => ToolConfigDto(
         colorR: (_color.r * 255).round(),
@@ -5076,6 +5222,7 @@ class PageEditorState extends State<PageEditor>
                       ),
                       Listener(
                         onPointerDown: (e) {
+                          _activePointers[e.pointer] = e.kind;
                           _rotatePointerDown(e);
                           // UX-TOUCH-01 viewport bookkeeping (see fields).
                           _vpPtr[e.pointer] = e.localPosition;
@@ -5705,7 +5852,11 @@ class PageEditorState extends State<PageEditor>
                                 vp.screenToPage(e.localPosition)));
                             return;
                           }
-                          if (_drawing) _feedSample(e);
+                          if (_drawing &&
+                              (_drawPointerId == null ||
+                                  e.pointer == _drawPointerId)) {
+                            _feedSample(e);
+                          }
                         },
                         onPointerUp: (e) {
                           _vpPtr.remove(e.pointer);
@@ -5719,6 +5870,13 @@ class PageEditorState extends State<PageEditor>
                           _rotAnchorStart.remove(e.pointer);
                           _rotPrev.remove(e.pointer);
                           _rotPrevLocal.remove(e.pointer);
+                          if (e.kind == PointerDeviceKind.touch &&
+                              (_hasActiveStylus ||
+                                  (_drawing &&
+                                      _drawPointerId != null &&
+                                      e.pointer != _drawPointerId))) {
+                            return;
+                          }
                           if (_rotToolDragging) {
                             _rotToolDragging = false;
                             if ((vp.rotation - _rotToolStartRot).abs() >
@@ -5857,9 +6015,20 @@ class PageEditorState extends State<PageEditor>
                           }
                         },
                         onPointerCancel: (e) {
+                          _activePointers.remove(e.pointer);
+                          if (_activePointers.isEmpty) {
+                            _multiTouchPanning = false;
+                          }
                           _rotAnchorStart.remove(e.pointer);
                           _rotPrev.remove(e.pointer);
                           _rotPrevLocal.remove(e.pointer);
+                          if (e.kind == PointerDeviceKind.touch &&
+                              (_hasActiveStylus ||
+                                  (_drawing &&
+                                      _drawPointerId != null &&
+                                      e.pointer != _drawPointerId))) {
+                            return;
+                          }
                           _swallowGestureAfterAutoHide = false;
                           _freehandDrawing = false;
                           if (_activeCellHandle != null) {
@@ -5876,6 +6045,7 @@ class PageEditorState extends State<PageEditor>
                           _panLast = null;
                           if (_drawing && e.pointer == _strokePointer) {
                             _drawing = false;
+                            _drawPointerId = null;
                             final c = _ctrl;
                             if (c != null) {
                               _feedQ = _feedQ
@@ -5967,6 +6137,7 @@ class PageEditorState extends State<PageEditor>
                                 _kind == PointerDeviceKind.trackpad) {
                               return;
                             }
+                            if (_drawing || _hasActiveStylus) return;
                             if (_polyMode ||
                                 _freehandMode ||
                                 _activeCellHandle != null ||
@@ -5976,7 +6147,15 @@ class PageEditorState extends State<PageEditor>
                               return;
                             }
                             final kind = _kind;
-                            if (kind != null && _isDrawKind(kind)) return;
+                            if (!_stylusOnly) {
+                              // 1-finger touch draws/interacts; require 2+
+                              // fingers to pan & pinch-zoom the page.
+                              if (s.pointerCount < 2 && !_multiTouchPanning) {
+                                return;
+                              }
+                            } else if (kind != null && _isDrawKind(kind)) {
+                              return;
+                            }
                             _userTransformed = true;
                             vp.panBy(
                                 s.focalPointDelta.dx, s.focalPointDelta.dy);
@@ -6706,6 +6885,7 @@ class PageEditorState extends State<PageEditor>
                   child: InkWell(
                     key: t.id == 'core.stamp' ? _stampBtnKey : null,
                     onTap: () {
+                      _dblPress.invalidate();
                       _commitFloatingPaste();
                       setState(() {
                         // A drawing tool disarms auto tool switching: the
@@ -10439,12 +10619,26 @@ class _InkPaletteDialogState extends State<_InkPaletteDialog> {
   }
 }
 
-/// Slice H help popup: current shortcut table + common settings + rebind.
-class _HelpDialog extends StatelessWidget {
-  const _HelpDialog({required this.shortcuts, required this.onRebind});
+/// Slice H help popup: input settings + current shortcut table + rebind.
+class _HelpDialog extends StatefulWidget {
+  const _HelpDialog({
+    required this.shortcuts,
+    required this.stylusOnly,
+    required this.onStylusOnlyChanged,
+    required this.onRebind,
+  });
 
   final Map<String, ShortcutBinding> shortcuts;
+  final bool stylusOnly;
+  final Future<void> Function(bool) onStylusOnlyChanged;
   final Future<void> Function() onRebind;
+
+  @override
+  State<_HelpDialog> createState() => _HelpDialogState();
+}
+
+class _HelpDialogState extends State<_HelpDialog> {
+  late bool _stylusOnly = widget.stylusOnly;
 
   @override
   Widget build(BuildContext context) {
@@ -10457,6 +10651,26 @@ class _HelpDialog extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              Text(
+                'Touch & stylus',
+                style: Theme.of(context).textTheme.labelLarge,
+              ),
+              SwitchListTile(
+                key: const Key('stylus-only-toggle'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Stylus only (palm rejection)'),
+                subtitle: Text(
+                  _stylusOnly
+                      ? 'Only stylus/Apple Pencil draws; 1 or 2 fingers pan & zoom.'
+                      : '1 finger or stylus draws; 2 fingers pan & pinch-zoom.',
+                ),
+                value: _stylusOnly,
+                onChanged: (v) {
+                  setState(() => _stylusOnly = v);
+                  widget.onStylusOnlyChanged(v);
+                },
+              ),
+              const Divider(height: 24),
               for (final d in kShortcuts)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 2),
@@ -10464,7 +10678,7 @@ class _HelpDialog extends StatelessWidget {
                     children: [
                       Expanded(child: Text(d.label)),
                       Text(
-                        shortcuts[d.action]?.display ?? d.def.display,
+                        widget.shortcuts[d.action]?.display ?? d.def.display,
                         style: Theme.of(context).textTheme.labelLarge,
                       ),
                     ],
@@ -10490,7 +10704,7 @@ class _HelpDialog extends StatelessWidget {
         FilledButton(
           onPressed: () {
             Navigator.pop(context);
-            onRebind();
+            widget.onRebind();
           },
           child: const Text('Rebind…'),
         ),

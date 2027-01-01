@@ -1531,6 +1531,7 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     final vp = CanvasViewport();
+    final backend = FakeRasterBackend();
     const book = BookMetaDto(
       id: 'b1',
       title: 'T',
@@ -1541,13 +1542,26 @@ void main() {
       MaterialApp(
         home: EditorShell(
           book: book,
-          backend: FakeRasterBackend(),
+          backend: backend,
           library: FakeLibraryBackend(isConfigured: true),
           selectionBackend: FakeSelectionBackend(),
           viewport: vp,
+          toolLoader: () async => const [
+            ToolDto(
+              id: 'core.pen',
+              name: 'Pen',
+              baseSize: 6,
+              colorR: 16,
+              colorG: 16,
+              colorB: 20,
+            ),
+          ],
         ),
       ),
     );
+    await tester.pumpAndSettle();
+    // Select Pen so drawing is active.
+    await tester.tap(find.byTooltip('Pen'));
     await tester.pumpAndSettle();
     final canvas = tester.getRect(find.byType(RasterPane));
     final center = canvas.center;
@@ -4127,6 +4141,19 @@ void main() {
       ),
       r'C:\Apps\GutterPen\sketchist_ffi.dll',
     );
+    expect(
+      bundledRustLibraryPath(
+        '/private/var/containers/Bundle/Application/UUID/Runner.app/Runner',
+        isLinux: false,
+        isMacOS: false,
+        isWindows: false,
+        isIOS: true,
+        fileExists: (p) =>
+            p ==
+            '/private/var/containers/Bundle/Application/UUID/Runner.app/Frameworks/sketchist_ffi.framework/sketchist_ffi',
+      ),
+      '/private/var/containers/Bundle/Application/UUID/Runner.app/Frameworks/sketchist_ffi.framework/sketchist_ffi',
+    );
     // Dev/test run without a bundled library falls back to null.
     expect(
       bundledRustLibraryPath(
@@ -4134,9 +4161,58 @@ void main() {
         isLinux: true,
         isMacOS: false,
         isWindows: false,
+        isIOS: false,
         fileExists: (_) => false,
       ),
       isNull,
+    );
+  });
+
+  testWidgets('HomeGate surfaces library errors and recovers on Retry',
+      (tester) async {
+    final lib = _FailingOnceLibraryBackend();
+    await tester.pumpWidget(
+      SketchistApp(
+        home: HomeGate(
+          library: lib,
+          providers: FakeProvidersBackend(),
+          backend: FakeRasterBackend(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey<String>('home-gate-error')), findsOneWidget);
+    expect(find.textContaining('native lib missing'), findsOneWidget);
+
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey<String>('home-gate-error')), findsNothing);
+    // UX-TOUCH-01: recovery provisions the default root silently, so the
+    // retry lands on the shelf instead of the welcome editor.
+    expect(find.text('Your books'), findsOneWidget);
+  });
+
+  testWidgets('BookshelfScreen shows a SnackBar when createBook fails',
+      (tester) async {
+    final lib = _FailingCreateBookLibraryBackend();
+    await tester.pumpWidget(
+      SketchistApp(
+        home: BookshelfScreen(
+          library: lib,
+          providers: FakeProvidersBackend(),
+          backend: FakeRasterBackend(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('New book'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Issue 1');
+    await tester.tap(find.text('Create'));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Could not create book'),
+      findsOneWidget,
     );
   });
 
@@ -5529,4 +5605,24 @@ Future<void> timedBodyDrag(
       position: to,
       timeStamp: t0 + const Duration(milliseconds: 200)));
   await tester.pumpAndSettle();
+}
+
+class _FailingOnceLibraryBackend extends FakeLibraryBackend {
+  bool _failed = false;
+
+  @override
+  Future<bool> configured() async {
+    if (!_failed) {
+      _failed = true;
+      throw StateError('native lib missing');
+    }
+    return super.configured();
+  }
+}
+
+class _FailingCreateBookLibraryBackend extends FakeLibraryBackend {
+  _FailingCreateBookLibraryBackend() : super(isConfigured: true);
+
+  @override
+  Future<BookMetaDto?> createBook(String title) async => null;
 }

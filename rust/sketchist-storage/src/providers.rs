@@ -1604,6 +1604,17 @@ fn host_key_file() -> std::path::PathBuf {
     if let Some(p) = HOST_KEY_FILE.get() {
         return p.clone();
     }
+    if cfg!(target_os = "ios") {
+        if let Ok(h) = std::env::var("HOME") {
+            if !h.is_empty() {
+                return std::path::Path::new(&h)
+                    .join("Library")
+                    .join("Application Support")
+                    .join("sketchist")
+                    .join("sftp_known_hosts");
+            }
+        }
+    }
     let base = std::env::var("XDG_CONFIG_HOME")
         .ok()
         .filter(|s| !s.is_empty())

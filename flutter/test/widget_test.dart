@@ -54,4 +54,24 @@ void main() {
     expect(text, contains('p50 8.0ms'));
     expect(fake.ticks, greaterThan(1));
   });
+
+  testWidgets('StartupErrorApp displays native init failure details',
+      (tester) async {
+    await tester.pumpWidget(
+      StartupErrorApp(
+        error: ArgumentError('Failed to load sketchist_ffi.framework'),
+        stackTrace: StackTrace.fromString('#0 main (package:sketchist/main.dart:25)'),
+      ),
+    );
+    await tester.pump();
+    expect(
+      find.byKey(const ValueKey<String>('startup-error-title')),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('Failed to load sketchist_ffi.framework'),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
 }
