@@ -35,7 +35,7 @@ pub trait Transport: Send + Sync {
 
 /// SEC-R3-03 / PERF-R3-01: hard connect/read timeouts and a response cap so
 /// a hung or malicious endpoint cannot freeze the FFI thread or OOM us.
-pub const MAX_HTTP_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_HTTP_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 
 fn http_client() -> &'static reqwest::blocking::Client {
     static CLIENT: std::sync::OnceLock<reqwest::blocking::Client> =
@@ -280,7 +280,7 @@ fn is_local_or_lan_host(host: &str) -> bool {
 }
 
 /// Per-endpoint connection settings, persisted as JSON next to the config.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProviderConfig {
     /// Unique endpoint identifier (e.g. `"webdav-home-nas"`). Empty on legacy
     /// single-endpoint configs; filled on load/configure.
@@ -298,6 +298,21 @@ pub struct ProviderConfig {
     pub token: String,
     /// Google Drive folder id to sync into.
     pub folder: String,
+}
+
+impl std::fmt::Debug for ProviderConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderConfig")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("kind", &self.kind)
+            .field("url", &self.sanitized_url())
+            .field("user", &self.user)
+            .field("pass", &if self.pass.is_empty() { "" } else { "<redacted>" })
+            .field("token", &if self.token.is_empty() { "" } else { "<redacted>" })
+            .field("folder", &self.folder)
+            .finish()
+    }
 }
 
 impl ProviderConfig {
@@ -899,17 +914,25 @@ impl WebDavStore {
     }
 
     fn list_scoped(&mut self, prefix: &str, allowed_roots: Option<&[&str]>) -> Vec<String> {
+        const MAX_WEBDAV_LIST_ENTRIES: usize = 100_000;
+        const MAX_WEBDAV_LIST_REQUESTS: usize = 2_000;
         // Depth:1 walk, recursed client-side (Depth:infinity is not universal).
         let mut out = Vec::new();
         let start = prefix.trim_matches('/').to_string();
         let mut stack = vec![(start, 0usize)];
         let mut visited: std::collections::HashSet<String> =
             std::collections::HashSet::new();
+        let mut requests = 0usize;
         while let Some((dir, depth)) = stack.pop() {
-            // BUG-R3-02 loop protection: visited set + depth ceiling.
-            if depth > 16 || !visited.insert(dir.clone()) {
+            // BUG-R3-02 loop protection: visited set + depth/request/entry ceilings.
+            if depth > 16
+                || requests >= MAX_WEBDAV_LIST_REQUESTS
+                || out.len() >= MAX_WEBDAV_LIST_ENTRIES
+                || !visited.insert(dir.clone())
+            {
                 continue;
             }
+            requests += 1;
             let url = self.dir_url(&dir);
             let Ok(resp) = self.req_url(
                 "PROPFIND",
@@ -1325,14 +1348,16 @@ impl DriveStore {
             }
             let resp = self.send("GET", &url, Vec::new(), "application/json");
             if !(200..300).contains(&resp.status) {
-                break;
+                return out;
             }
             let Ok(v) = serde_json::from_slice::<serde_json::Value>(&resp.body) else {
-                break;
+                return out;
             };
             for f in v["files"].as_array().into_iter().flatten() {
                 if let (Some(id), Some(name)) = (f["id"].as_str(), f["name"].as_str()) {
-                    out.push((id.to_string(), Self::decode(name)));
+                    if crate::valid_id(id) {
+                        out.push((id.to_string(), Self::decode(name)));
+                    }
                 }
             }
             token = v["nextPageToken"].as_str().map(|s| s.to_string());
@@ -1367,6 +1392,9 @@ impl RemoteStore for DriveStore {
         !self.token.trim().is_empty()
     }
     fn read(&mut self, path: &str) -> Option<Vec<u8>> {
+        if path.is_empty() || !safe_remote_path(path) {
+            return None;
+        }
         let id = self
             .enumerate()
             .into_iter()
@@ -1385,6 +1413,9 @@ impl RemoteStore for DriveStore {
         }
     }
     fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        if path.is_empty() || !safe_remote_path(path) {
+            return Err(format!("unsafe Drive path: {path:?}"));
+        }
         let existing = self
             .enumerate()
             .into_iter()
@@ -1413,17 +1444,26 @@ impl RemoteStore for DriveStore {
                     "parents": [self.folder_or_root()],
                     "mimeType": "application/octet-stream",
                 });
+                let mut boundary = "gpen_boundary".to_string();
+                let mut attempt = 0u32;
+                while bytes
+                    .windows(boundary.len())
+                    .any(|w| w == boundary.as_bytes())
+                {
+                    attempt += 1;
+                    boundary = format!("gpen_boundary_{attempt}");
+                }
                 let mut body: Vec<u8> = format!(
-                    "--gpen_boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n--gpen_boundary\r\nContent-Type: application/octet-stream\r\n\r\n"
+                    "--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n--{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n"
                 )
                 .into_bytes();
                 body.extend_from_slice(bytes);
-                body.extend_from_slice(b"\r\n--gpen_boundary--\r\n");
+                body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
                 let resp = self.send(
                     "POST",
                     "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart",
                     body,
-                    "multipart/related; boundary=gpen_boundary",
+                    &format!("multipart/related; boundary={boundary}"),
                 );
                 if (200..300).contains(&resp.status) {
                     // keep the session cache warm so the next sync does not
@@ -1431,7 +1471,7 @@ impl RemoteStore for DriveStore {
                     if let Ok(v) =
                         serde_json::from_slice::<serde_json::Value>(&resp.body)
                     {
-                        if let Some(id) = v["id"].as_str() {
+                        if let Some(id) = v["id"].as_str().filter(|id| crate::valid_id(id)) {
                             self.cache
                                 .get_or_insert_with(Vec::new)
                                 .push((id.to_string(), path.to_string()));
@@ -1445,6 +1485,9 @@ impl RemoteStore for DriveStore {
         }
     }
     fn remove(&mut self, path: &str) {
+        if path.is_empty() || !safe_remote_path(path) {
+            return;
+        }
         if let Some((id, _)) = self.enumerate().into_iter().find(|(_, p)| p == path) {
             self.send(
                 "DELETE",
@@ -1619,8 +1662,23 @@ impl russh::client::Handler for SftpTofu {
             .public_key()
             .fingerprint(russh::keys::HashAlg::Sha256)
             .to_string();
+        static TOFU_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+        let _guard = TOFU_LOCK
+            .get_or_init(|| std::sync::Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let path = host_key_file();
-        let existing = std::fs::read_to_string(&path).unwrap_or_default();
+        let existing = match std::fs::read_to_string(&path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => {
+                *self.reject.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!(
+                    "cannot read SFTP host-key pins from {}: {e}",
+                    path.display()
+                ));
+                return Err(russh::Error::Inconsistent);
+            }
+        };
         let pins: Vec<(String, String)> = existing
             .lines()
             .filter_map(|l| l.trim().split_once(' ').map(|(h, f)| (h.to_string(), f.split_whitespace().next().unwrap_or("").to_string())))
@@ -1632,19 +1690,21 @@ impl russh::client::Handler for SftpTofu {
                     let _ = std::fs::create_dir_all(parent);
                 }
                 use std::io::Write;
-                match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-                    Ok(mut f) => {
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::PermissionsExt;
-                            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-                        }
-                        let _ = writeln!(f, "{} {}", self.hostport, fp);
-                        Ok(true)
-                    }
+                let mut opts = std::fs::OpenOptions::new();
+                opts.create(true).append(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    opts.mode(0o600);
+                }
+                match opts.open(&path).and_then(|mut f| {
+                    writeln!(f, "{} {}", self.hostport, fp)?;
+                    f.sync_all()
+                }) {
+                    Ok(()) => Ok(true),
                     // Cannot persist the pin → do not silently run unpinned.
                     Err(e) => {
-                        *self.reject.lock().unwrap() = Some(format!(
+                        *self.reject.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!(
                             "cannot write SFTP host-key pins to {}: {e}",
                             path.display()
                         ));
@@ -1653,7 +1713,7 @@ impl russh::client::Handler for SftpTofu {
                 }
             }
             TofuVerdict::Reject(msg) => {
-                *self.reject.lock().unwrap() = Some(msg);
+                *self.reject.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg);
                 Err(russh::Error::Inconsistent)
             }
         }
@@ -1749,47 +1809,51 @@ impl SftpStore {
             .map_err(|e| format!("sftp runtime: {e}"))?;
         let reject = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
         rt.block_on(async move {
-            let mut handle = match russh::client::connect(
-                std::sync::Arc::new(russh::client::Config::default()),
-                (host.as_str(), port),
-                SftpTofu {
-                    hostport: format!("{host}:{port}"),
-                    reject: reject.clone(),
-                },
-            )
-            .await
-            {
-                Ok(h) => h,
-                Err(e) => {
-                    // Surface the TOFU verdict (changed key, unwritable pin
-                    // file) verbatim when the handler stashed one.
-                    if let Some(msg) = reject.lock().unwrap().take() {
-                        return Err(msg);
+            tokio::time::timeout(std::time::Duration::from_secs(60), async move {
+                let mut handle = match russh::client::connect(
+                    std::sync::Arc::new(russh::client::Config::default()),
+                    (host.as_str(), port),
+                    SftpTofu {
+                        hostport: format!("{host}:{port}"),
+                        reject: reject.clone(),
+                    },
+                )
+                .await
+                {
+                    Ok(h) => h,
+                    Err(e) => {
+                        // Surface the TOFU verdict (changed key, unwritable pin
+                        // file) verbatim when the handler stashed one.
+                        if let Some(msg) = reject.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                            return Err(msg);
+                        }
+                        return Err(format!("sftp connect {host}:{port}: {e}"));
                     }
-                    return Err(format!("sftp connect {host}:{port}: {e}"));
+                };
+                if !matches!(
+                    handle
+                        .authenticate_password(&user, &pass)
+                        .await
+                        .map_err(|e| format!("sftp auth: {e}"))?,
+                    russh::client::AuthResult::Success
+                ) {
+                    return Err("SFTP authentication failed (check user/password)".to_string());
                 }
-            };
-            if !matches!(
-                handle
-                    .authenticate_password(&user, &pass)
+                let channel = handle
+                    .channel_open_session()
                     .await
-                    .map_err(|e| format!("sftp auth: {e}"))?,
-                russh::client::AuthResult::Success
-            ) {
-                return Err("SFTP authentication failed (check user/password)".to_string());
-            }
-            let channel = handle
-                .channel_open_session()
-                .await
-                .map_err(|e| format!("sftp channel: {e}"))?;
-            channel
-                .request_subsystem(true, "sftp")
-                .await
-                .map_err(|e| format!("sftp subsystem: {e}"))?;
-            let sftp = russh_sftp::client::SftpSession::new(channel.into_stream())
-                .await
-                .map_err(|e| format!("sftp session: {e}"))?;
-            f(sftp).await.map_err(|e| e.to_string())
+                    .map_err(|e| format!("sftp channel: {e}"))?;
+                channel
+                    .request_subsystem(true, "sftp")
+                    .await
+                    .map_err(|e| format!("sftp subsystem: {e}"))?;
+                let sftp = russh_sftp::client::SftpSession::new(channel.into_stream())
+                    .await
+                    .map_err(|e| format!("sftp session: {e}"))?;
+                f(sftp).await.map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|_| "sftp operation timed out".to_string())?
         })
     }
 }
@@ -1869,7 +1933,9 @@ impl RemoteStore for SftpStore {
         let Ok(base) = self.full_path("") else {
             return Vec::new();
         };
-        let start = self.full_path(prefix).unwrap_or_else(|_| base.clone());
+        let Ok(start) = self.full_path(prefix) else {
+            return Vec::new();
+        };
         self.run(move |sftp| {
             let base2 = base.clone();
             Box::pin(async move {
@@ -1899,12 +1965,13 @@ impl RemoteStore for SftpStore {
                         } else {
                             format!("{dir}/{name}")
                         };
-                        let is_dir = sftp
-                            .metadata(&child)
-                            .await
-                            .map(|m| m.is_dir())
-                            .unwrap_or(false);
-                        if is_dir {
+                        let Ok(meta) = sftp.symlink_metadata(&child).await else {
+                            continue;
+                        };
+                        if meta.is_symlink() {
+                            continue;
+                        }
+                        if meta.is_dir() {
                             stack.push((child, depth + 1));
                         } else {
                             let rel = child

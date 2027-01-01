@@ -227,7 +227,23 @@ pub fn fit_font_size(
     transform: Option<&dyn Fn(&str) -> String>,
     min_size: f64,
 ) -> f64 {
-    let mut size = style.font_size;
+    let min_size = if min_size.is_finite() {
+        min_size.clamp(1.0, 512.0)
+    } else {
+        8.0
+    };
+    if !max_width.is_finite()
+        || !max_height.is_finite()
+        || max_width <= 0.0
+        || max_height <= 0.0
+    {
+        return min_size;
+    }
+    let mut size = if style.font_size.is_finite() {
+        style.font_size.clamp(min_size, 512.0)
+    } else {
+        min_size
+    };
     while size > min_size {
         let line_height = size * 1.15;
         let lines = wrap_text(&style.content, max_width, &|w| measure(w, size), transform);

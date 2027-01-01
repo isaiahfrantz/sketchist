@@ -454,12 +454,26 @@ fn read_remote_manifest(remote: &mut dyn RemoteStore, dir: &str) -> Option<BookM
         Ok(manifest) => manifest,
         Err(_) => return None,
     };
-    if !valid_id(&manifest.book_id)
-        || manifest
-            .files
-            .iter()
-            .any(|f| f.path.is_empty() || !safe_remote_path(&f.path))
-    {
+    if !valid_id(&manifest.book_id) || manifest.files.len() > MAX_PULL_FILES {
+        return None;
+    }
+    let doc_prefix = format!("docs/{}--", manifest.book_id);
+    let mut seen = BTreeSet::new();
+    for f in &manifest.files {
+        if f.path.is_empty()
+            || !safe_remote_path(&f.path)
+            || (f.path != "book.json" && !f.path.starts_with(&doc_prefix))
+            || !seen.insert(f.path.as_str())
+        {
+            return None;
+        }
+    }
+    if manifest.book_sha256 != BookManifest::compute_book_sha(&manifest.files) {
+        return None;
+    }
+    // Verify the manifest's book_id matches the directory it was read from.
+    let expected_prefix = format!("{}/", remote_book_dir(&manifest.book_id));
+    if dir != remote_book_dir(&manifest.book_id) && !dir.starts_with(&expected_prefix) {
         return None;
     }
     Some(manifest)
@@ -681,15 +695,26 @@ fn archive_remote_primary(
     tag: &str,
     label: &str,
 ) -> Result<(String, usize), String> {
+    if existing.files.len() > MAX_PULL_FILES {
+        return Err(format!("Remote manifest exceeds file limit ({MAX_PULL_FILES})"));
+    }
     let copy_id = mint_copy_id(tag);
     let src_dir = remote_book_dir(book_id);
     let dst_dir = remote_copy_dir(book_id, &copy_id);
     let mut transferred = 0usize;
+    let mut total_bytes = 0u64;
     for f in &existing.files {
         let src_path = format!("{src_dir}/{}", f.path);
         let Some(bytes) = remote.read(&src_path) else {
             return Err(format!("Failed to read remote file for backup: {src_path}"));
         };
+        if bytes.len() as u64 > MAX_PULL_FILE_BYTES {
+            return Err(format!("Remote backup file exceeds size limit: {src_path}"));
+        }
+        total_bytes = total_bytes.saturating_add(bytes.len() as u64);
+        if total_bytes > MAX_PULL_TOTAL_BYTES {
+            return Err("Remote backup exceeds cumulative transfer budget".into());
+        }
         let dst_path = format!("{dst_dir}/{}", f.path);
         remote.write(&dst_path, &bytes)?;
         transferred += 1;
@@ -1125,7 +1150,16 @@ pub fn pull_book(
         };
         if f.path == "book.json" {
             match serde_json::from_slice::<BookFile>(&bytes) {
-                Ok(bf) => pulled_meta = Some(bf.meta),
+                Ok(bf) if bf.meta.id == book_id => pulled_meta = Some(bf.meta),
+                Ok(bf) => {
+                    stage.cleanup(local);
+                    rep.errors.push(format!(
+                        "Remote book.json id {:?} does not match expected {book_id:?}",
+                        bf.meta.id
+                    ));
+                    rep.trace = remote.take_trace();
+                    return rep;
+                }
                 Err(e) => {
                     stage.cleanup(local);
                     rep.errors.push(format!("Corrupt remote book.json: {e}"));
@@ -1537,5 +1571,39 @@ mod tests {
         assert!(!report.ok);
         assert!(local.list("sync-state/pull-staging").is_empty());
         assert_eq!(LibraryStore::new(&mut local).list_books().len(), before);
+    }
+
+    #[test]
+    fn hostile_manifest_paths_and_spoofed_sha_are_rejected() {
+        let mut local = MemoryStore::new();
+        let mut remote = FakeRemote::new();
+        let id = seed_book(&mut local, "SafeBook", b"tile");
+        assert!(push_book(&mut local, &mut remote, &id, false).ok);
+        let dir = remote_book_dir(&id);
+        let manifest_path = format!("{dir}/manifest.json");
+        let orig: BookManifest =
+            serde_json::from_slice(&remote.read(&manifest_path).unwrap()).unwrap();
+
+        // 1. Spoofed book_sha256 rejected
+        let mut spoofed = orig.clone();
+        spoofed.book_sha256 = "f".repeat(64);
+        remote
+            .write(&manifest_path, &serde_json::to_vec(&spoofed).unwrap())
+            .unwrap();
+        assert!(read_remote_manifest(&mut remote, &dir).is_none());
+
+        // 2. Path pointing into copies/ rejected even with matching book_sha256
+        let mut hostile = orig.clone();
+        hostile.files.push(ManifestFileEntry {
+            path: "copies/backup1/manifest.json".into(),
+            sha256: "a".repeat(64),
+            size: 10,
+            modified_ms: 0,
+        });
+        hostile.book_sha256 = BookManifest::compute_book_sha(&hostile.files);
+        remote
+            .write(&manifest_path, &serde_json::to_vec(&hostile).unwrap())
+            .unwrap();
+        assert!(read_remote_manifest(&mut remote, &dir).is_none());
     }
 }

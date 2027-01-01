@@ -5,6 +5,7 @@
 //! wiped the previous one's pixels. Surfaces are page- or cell-canvas-sized
 //! grids keyed by opaque u32 handles; callers borrow via `with_grid*`.
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use sketchist_core::raster::{PageSize, TileGrid};
@@ -12,14 +13,19 @@ use sketchist_core::raster::{PageSize, TileGrid};
 /// Resident-surface ceiling before quiescent eviction (PERF-NEW-04.5).
 pub const MAX_RESIDENT_SURFACES: usize = 32;
 
+static LRU_TICK: AtomicU64 = AtomicU64::new(1);
+
+struct SurfaceEntry {
+    grid: Arc<Mutex<TileGrid>>,
+    last_used: AtomicU64,
+}
+
 struct Registry {
     next: u32,
     /// PERF-NEW-01: every surface lives behind its OWN mutex; the registry
     /// lock is held only to clone the Arc (~nanoseconds), so a long stroke on
     /// one surface no longer blocks every other surface in the process.
-    surfaces: HashMap<u32, Arc<Mutex<TileGrid>>>,
-    /// Least-recently-used first (PERF-NEW-04.5).
-    lru: Vec<u32>,
+    surfaces: HashMap<u32, SurfaceEntry>,
 }
 
 fn registry() -> &'static RwLock<Registry> {
@@ -28,7 +34,6 @@ fn registry() -> &'static RwLock<Registry> {
         RwLock::new(Registry {
             next: 1,
             surfaces: HashMap::new(),
-            lru: Vec::new(),
         })
     })
 }
@@ -41,16 +46,76 @@ fn write_reg() -> std::sync::RwLockWriteGuard<'static, Registry> {
     registry().write().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Clone the surface Arc (registry lock released immediately) and refresh the
-/// LRU position. Lock order is always registry -> surface, never the reverse.
+/// Clone the surface Arc (read lock only, no write-lock contention on the
+/// 120 Hz hot path) and bump its atomic LRU tick.
 fn arc_for(id: u32) -> Option<Arc<Mutex<TileGrid>>> {
-    let arc = read_reg().surfaces.get(&id).cloned()?;
-    let mut reg = write_reg();
-    if let Some(pos) = reg.lru.iter().position(|x| *x == id) {
-        reg.lru.remove(pos);
+    let reg = read_reg();
+    let entry = reg.surfaces.get(&id)?;
+    let tick = LRU_TICK.fetch_add(1, Ordering::Relaxed);
+    entry.last_used.store(tick, Ordering::Relaxed);
+    Some(Arc::clone(&entry.grid))
+}
+
+/// Evict one quiescent (no live session, no unsaved ink) least-recently-used
+/// surface if resident count is at the ceiling. Never locks a surface mutex
+/// while holding the registry lock (prevents lock-order deadlocks).
+fn maybe_evict_one() {
+    let candidates: Vec<(u32, u64, Arc<Mutex<TileGrid>>)> = {
+        let reg = read_reg();
+        if reg.surfaces.len() < MAX_RESIDENT_SURFACES {
+            return;
+        }
+        let mut list: Vec<_> = reg
+            .surfaces
+            .iter()
+            .map(|(&id, entry)| {
+                (
+                    id,
+                    entry.last_used.load(Ordering::Relaxed),
+                    Arc::clone(&entry.grid),
+                )
+            })
+            .collect();
+        list.sort_by_key(|(_, tick, _)| *tick);
+        list
+    };
+    let victim = candidates.into_iter().find_map(|(id, _, grid)| {
+        if crate::stroke::session_count_for_surface(id) != 0 {
+            return None;
+        }
+        let g = grid.lock().unwrap_or_else(|e| e.into_inner());
+        // BUG-R3-03: evict only fully-persisted surfaces; save_pending ink must survive.
+        (!g.has_unsaved()).then_some(id)
+    });
+    if let Some(v) = victim {
+        let mut reg = write_reg();
+        if reg.surfaces.len() >= MAX_RESIDENT_SURFACES
+            && crate::stroke::session_count_for_surface(v) == 0
+        {
+            reg.surfaces.remove(&v);
+        }
     }
-    reg.lru.push(id);
-    Some(arc)
+}
+
+/// Insert an already-initialized `TileGrid` into the registry without nesting
+/// storage and surface locks.
+pub(crate) fn surface_insert(grid: TileGrid) -> u32 {
+    maybe_evict_one();
+    let mut reg = write_reg();
+    let id = reg.next;
+    reg.next = reg.next.saturating_add(1);
+    if id == 0 {
+        return 0;
+    }
+    let tick = LRU_TICK.fetch_add(1, Ordering::Relaxed);
+    reg.surfaces.insert(
+        id,
+        SurfaceEntry {
+            grid: Arc::new(Mutex::new(grid)),
+            last_used: AtomicU64::new(tick),
+        },
+    );
+    id
 }
 
 /// Open a persistent surface (page or cell canvas); returns the handle.
@@ -59,39 +124,7 @@ pub fn surface_open(width: u32, height: u32) -> u32 {
     if width == 0 || height == 0 || width > 8192 || height > 8192 {
         return 0;
     }
-    let mut reg = write_reg();
-    // PERF-NEW-04.5: cap resident grids; evict only quiescent surfaces
-    // (no live session, fully drained) so eviction never loses pixels.
-    if reg.surfaces.len() >= MAX_RESIDENT_SURFACES {
-        let victim = reg.lru.iter().copied().find(|id| {
-            crate::stroke::session_count_for_surface(*id) == 0
-                && reg
-                    .surfaces
-                    .get(id)
-                    .map(|a| {
-                        let g = a.lock().unwrap_or_else(|e| e.into_inner());
-                        // BUG-R3-03: evict only fully-persisted surfaces;
-                        // save_pending ink must survive eviction.
-                        !g.has_unsaved()
-                    })
-                    .unwrap_or(false)
-        });
-        if let Some(v) = victim {
-            reg.surfaces.remove(&v);
-            reg.lru.retain(|x| *x != v);
-        }
-    }
-    let id = reg.next;
-    reg.next = reg.next.saturating_add(1);
-    if id == 0 {
-        return 0;
-    }
-    reg.surfaces.insert(
-        id,
-        Arc::new(Mutex::new(TileGrid::new(PageSize { width, height }, 256))),
-    );
-    reg.lru.push(id);
-    id
+    surface_insert(TileGrid::new(PageSize { width, height }, 256))
 }
 
 /// Close a surface; false for unknown handles. Stroke sessions bound to it
@@ -99,11 +132,7 @@ pub fn surface_open(width: u32, height: u32) -> u32 {
 pub fn surface_close(id: u32) -> bool {
     let existed = {
         let mut reg = write_reg();
-        let existed = reg.surfaces.remove(&id).is_some();
-        if existed {
-            reg.lru.retain(|x| *x != id);
-        }
-        existed
+        reg.surfaces.remove(&id).is_some()
     };
     if existed {
         crate::stroke::purge_sessions_for_surface(id);

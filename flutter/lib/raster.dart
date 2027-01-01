@@ -219,14 +219,22 @@ class FfiTileImages extends ChangeNotifier implements TileImages {
     final decoded = await Future.wait(
       dirty.map((t) => _decode(t.data, tileSize)),
     );
-    if (_disposed) return;
+    if (_disposed) {
+      for (final img in decoded) {
+        img?.dispose();
+      }
+      return;
+    }
     for (var i = 0; i < dirty.length; i++) {
       final img = decoded[i];
       if (img == null) continue;
       final key = tileKey(dirty[i].tx, dirty[i].ty);
       final gen = stamps[key]!;
       final landed = _gen[key];
-      if (landed != null && landed > gen) continue; // newer batch won
+      if (landed != null && landed > gen) {
+        img.dispose();
+        continue; // newer batch won
+      }
       _gen[key] = gen;
       final prev = _loaded[key];
       _loaded[key] = img;

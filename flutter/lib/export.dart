@@ -202,7 +202,7 @@ Uri? exportDestinationUri({
       final parsed = Uri.tryParse('$base/exports/');
       if (parsed != null &&
           (parsed.scheme == 'http' || parsed.scheme == 'https')) {
-        return parsed;
+        return parsed.replace(userInfo: '');
       }
       return null;
     case 'gdrive':

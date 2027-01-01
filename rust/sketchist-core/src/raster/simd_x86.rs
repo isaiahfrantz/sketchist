@@ -76,9 +76,8 @@ pub unsafe fn blend_run8(
         return false;
     }
 
-    // --- destination pixels: gather dwords, extract channel planes ---------
-    let idx = _mm256_add_epi32(_mm256_set1_epi32((o / 4) as i32), offs);
-    let dst = _mm256_i32gather_epi32::<4>(t.as_ptr() as *const i32, idx);
+    // --- destination pixels: single unaligned 256-bit load for 8 contiguous pixels ---
+    let dst = _mm256_loadu_si256(t.as_ptr().add(o) as *const __m256i);
     let lo_ff = _mm256_set1_epi32(0x0000_00ff);
     let to_f = |v: __m256i| _mm256_cvtepi32_ps(_mm256_and_si256(v, lo_ff));
     let dr = to_f(dst);
@@ -126,8 +125,7 @@ pub unsafe fn blend_run8(
 
     // Merge under the per-pixel active mask; inactive lanes keep original
     // bytes verbatim (mirrors the scalar `continue`).
-    let orig = _mm256_loadu_si256(t.as_ptr().add(o) as *const __m256i);
-    let merged = _mm256_blendv_epi8(orig, res, act);
+    let merged = _mm256_blendv_epi8(dst, res, act);
     _mm256_storeu_si256(t.as_mut_ptr().add(o) as *mut __m256i, merged);
     true
 }

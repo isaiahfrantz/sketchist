@@ -331,9 +331,8 @@ pub fn cells_clip_page(
         }
     }
     crate::surface::with_grid(surface, |grid| {
-        let keys = grid.clip_inside(&allow, bw as usize, (bx, by, bw, bh));
-        let imgs = grid.snapshot_tiles(&keys);
-        crate::stroke::dirty_from_images(&imgs)
+        let _ = grid.clip_inside(&allow, bw as usize, (bx, by, bw, bh));
+        crate::stroke::drain_dirty(grid)
     })
     .unwrap_or_default()
 }
@@ -610,7 +609,11 @@ pub fn cells_add_shape(
         return None;
     }
     let shape_kind = shape_kind_of(&kind)?;
-    if points.is_empty() || points.len() % 2 != 0 {
+    if points.is_empty()
+        || points.len() % 2 != 0
+        || points.len() > 16_384
+        || !points.iter().all(|v| v.is_finite() && v.abs() <= 100_000.0)
+    {
         return None;
     }
     let shape = CellShape {
@@ -739,6 +742,9 @@ pub fn cells_move_vertex(
             w: CELL_PAGE_W,
             h: CELL_PAGE_H,
         };
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
         pts[index as usize] = cg::clamp_point_to_box(Pt { x, y }, page_box);
         let next_kind = if parsed.kind == CellShapeKind::Rect {
             CellShapeKind::Polygon

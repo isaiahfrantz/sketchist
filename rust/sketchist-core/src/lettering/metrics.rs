@@ -55,9 +55,9 @@ pub struct FontEntry {
     pub bundled: bool,
 }
 /// Resolve a family name (case-insensitive, hyphen/space-insensitive) to the
-/// bundled font bytes + style. Falls back to Comic Neue Regular so measurement
-/// never fails.
-pub fn bundled_font_for(family: &str) -> (&'static [u8], &'static str) {
+/// bundled font bytes + style. When `bold` is true, prefers a bundled `"Bold"`
+/// face for that family (e.g. Comic Neue Bold). Falls back to Comic Neue Regular.
+pub fn bundled_font_for_weight(family: &str, bold: bool) -> (&'static [u8], &'static str) {
     let norm = |s: &str| -> String {
         s.chars()
             .filter(|c| c.is_ascii_alphanumeric())
@@ -65,20 +65,32 @@ pub fn bundled_font_for(family: &str) -> (&'static [u8], &'static str) {
             .to_ascii_lowercase()
     };
     let want = norm(family);
+    let mut first_match: Option<(&'static [u8], &'static str)> = None;
     for f in BUNDLED_FONTS {
         if norm(f.family) == want {
-            return (f.file, f.style);
+            if bold && f.style == "Bold" {
+                return (f.file, f.style);
+            }
+            if first_match.is_none() {
+                first_match = Some((f.file, f.style));
+            }
         }
     }
-    // Fallback: Comic Neue Regular (index 0).
-    (BUNDLED_FONTS[0].file, BUNDLED_FONTS[0].style)
+    first_match.unwrap_or((BUNDLED_FONTS[0].file, BUNDLED_FONTS[0].style))
+}
+
+/// Resolve a family name (case-insensitive, hyphen/space-insensitive) to the
+/// bundled font bytes + style. Falls back to Comic Neue Regular so measurement
+/// never fails.
+pub fn bundled_font_for(family: &str) -> (&'static [u8], &'static str) {
+    bundled_font_for_weight(family, false)
 }
 
 /// Measure a string at a font size using the bundled font for `family`.
 /// Bold styles get a slightly wider advance (synthetic bold) since the
 /// bundled regular face has no bold variant; Comic Neue ships a real Bold.
 pub fn measure_text(family: &str, size: f64, bold: bool, text: &str) -> f64 {
-    let (bytes, style) = bundled_font_for(family);
+    let (bytes, style) = bundled_font_for_weight(family, bold);
     let scale = PxScale::from(size.max(1.0) as f32);
     let Ok(font) = FontRef::try_from_slice(bytes) else {
         // Extremely defensive: never panic on a measurement path.

@@ -332,11 +332,11 @@ pub fn grow_mask(m: &SelMask, r: f64, bounds: Option<(usize, usize)>) -> Option<
     let y1 = bounds
         .map(|(_, bh)| (raw_oy + h as i32).min(bh as i32))
         .unwrap_or(raw_oy + h as i32);
-    let cw = (x1 - x0) as usize;
-    let ch = (y1 - y0) as usize;
-    if cw == 0 || ch == 0 {
+    if x1 <= x0 || y1 <= y0 {
         return None;
     }
+    let cw = (x1 - x0) as usize;
+    let ch = (y1 - y0) as usize;
     let shift_x = (x0 - raw_ox) as usize;
     let shift_y = (y0 - raw_oy) as usize;
     if shift_x == 0 && shift_y == 0 && cw == w && ch == h {
@@ -358,6 +358,11 @@ pub fn shrink_mask(m: &SelMask, r: i32) -> Option<SelMask> {
     }
     let w = m.w;
     let h = m.h;
+    // Any erosion larger than half the smaller dimension necessarily erodes
+    // the entire mask to empty; short-circuit before looping up to i32::MAX.
+    if (r as usize) > w.min(h) / 2 {
+        return None;
+    }
     let mut cur = m.data.clone();
     for _ in 0..r {
         let mut next = vec![0u8; w * h];
@@ -649,11 +654,13 @@ pub fn paste_clip(grid: &mut TileGrid, clip: &Clip, dx: i32, dy: i32) {
 pub fn shape_mask(kind: &str, x0: i32, y0: i32, x1: i32, y1: i32) -> Option<SelMask> {
     let (x0, x1) = if x0 <= x1 { (x0, x1) } else { (x1, x0) };
     let (y0, y1) = if y0 <= y1 { (y0, y1) } else { (y1, y0) };
-    let w = (x1 - x0 + 1) as usize;
-    let h = (y1 - y0 + 1) as usize;
-    if w == 0 || h == 0 || w > 8192 || h > 8192 {
+    let w_i64 = (x1 as i64) - (x0 as i64) + 1;
+    let h_i64 = (y1 as i64) - (y0 as i64) + 1;
+    if w_i64 <= 0 || h_i64 <= 0 || w_i64 > 8192 || h_i64 > 8192 {
         return None;
     }
+    let w = w_i64 as usize;
+    let h = h_i64 as usize;
     let mut data = vec![0u8; w * h];
     if kind == "rect" {
         for d in data.iter_mut() {

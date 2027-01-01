@@ -55,10 +55,20 @@ pub fn write_zip_deflate(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>, Strin
     if entries.is_empty() {
         return Err("zip: no entries".into());
     }
+    if entries.len() > u16::MAX as usize {
+        return Err("zip: too many entries for zip32".into());
+    }
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for (name, data) in entries {
         if name.is_empty() {
             return Err("zip: empty entry name".into());
+        }
+        if name.starts_with('/')
+            || name.contains('\\')
+            || name.contains('\0')
+            || name.split('/').any(|seg| seg == "..")
+        {
+            return Err(format!("zip: unsafe entry name: {name:?}"));
         }
         if name.len() > 0xFFFF {
             return Err(format!("zip: entry name too long: {:.32}…", name));
@@ -83,7 +93,10 @@ pub fn write_zip_deflate(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>, Strin
         let comp = enc
             .finish()
             .map_err(|e| format!("zip: deflate finish {name}: {e}"))?;
-        let offset = out.len() as u32;
+        let offset = u32::try_from(out.len())
+            .map_err(|_| format!("zip: archive offset exceeds zip32 limit at {name:?}"))?;
+        let comp_len = u32::try_from(comp.len())
+            .map_err(|_| format!("zip: compressed entry exceeds zip32 limit: {name:?}"))?;
 
         // Local file header.
         out.extend_from_slice(b"PK\x03\x04");
@@ -93,7 +106,7 @@ pub fn write_zip_deflate(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>, Strin
         push_u16(&mut out, DOS_TIME);
         push_u16(&mut out, DOS_DATE);
         push_u32(&mut out, crc);
-        push_u32(&mut out, comp.len() as u32);
+        push_u32(&mut out, comp_len);
         push_u32(&mut out, data.len() as u32);
         push_u16(&mut out, name_b.len() as u16);
         push_u16(&mut out, 0); // extra length
@@ -109,7 +122,7 @@ pub fn write_zip_deflate(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>, Strin
         push_u16(&mut central, DOS_TIME);
         push_u16(&mut central, DOS_DATE);
         push_u32(&mut central, crc);
-        push_u32(&mut central, comp.len() as u32);
+        push_u32(&mut central, comp_len);
         push_u32(&mut central, data.len() as u32);
         push_u16(&mut central, name_b.len() as u16);
         push_u16(&mut central, 0); // extra length
@@ -121,7 +134,10 @@ pub fn write_zip_deflate(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>, Strin
         central.extend_from_slice(name_b);
     }
 
-    let cd_offset = out.len() as u32;
+    let cd_offset = u32::try_from(out.len())
+        .map_err(|_| "zip: central directory offset exceeds zip32 limit".to_string())?;
+    let cd_len = u32::try_from(central.len())
+        .map_err(|_| "zip: central directory size exceeds zip32 limit".to_string())?;
     out.extend_from_slice(&central);
 
     // End-of-central-directory record (no archive comment).
@@ -130,7 +146,7 @@ pub fn write_zip_deflate(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>, Strin
     push_u16(&mut out, 0); // cd start disk
     push_u16(&mut out, entries.len() as u16);
     push_u16(&mut out, entries.len() as u16);
-    push_u32(&mut out, central.len() as u32);
+    push_u32(&mut out, cd_len);
     push_u32(&mut out, cd_offset);
     push_u16(&mut out, 0); // comment length
     Ok(out)

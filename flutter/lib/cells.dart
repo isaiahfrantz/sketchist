@@ -355,9 +355,14 @@ class CellEditPainter extends CustomPainter {
     this.framePolygon,
     this.borderWidth = 4,
     this.strokeColor = const Color(0xFF101014),
-  });
+  })  : _scale = controller.scale,
+        _offsetX = controller.offsetX,
+        _offsetY = controller.offsetY;
 
   final CellEditController controller;
+  final double _scale;
+  final double _offsetX;
+  final double _offsetY;
   final List<List<Offset>> polylines;
 
   /// Screen-space fixed frame (cell shape), mid-grey per DESIGN §3.1.
@@ -425,9 +430,10 @@ class CellEditPainter extends CustomPainter {
   @override
   bool shouldRepaint(CellEditPainter old) =>
       old.controller != controller ||
-      old.controller.scale != controller.scale ||
-      old.controller.offsetX != controller.offsetX ||
-      old.controller.offsetY != controller.offsetY ||
+      old._scale != _scale ||
+      old._offsetX != _offsetX ||
+      old._offsetY != _offsetY ||
+      old.borderWidth != borderWidth ||
       old.polylines != polylines ||
       old.framePolygon != framePolygon ||
       old.strokeColor != strokeColor;

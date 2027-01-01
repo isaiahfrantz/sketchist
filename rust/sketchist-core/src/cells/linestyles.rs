@@ -32,20 +32,24 @@ pub fn border_polylines(shape: &CellShape, border: &CellBorder, seed: i32) -> Ve
 /// its edge normal — deterministic via hash, small-amplitude single-pass.
 fn textured(poly: &[Pt], width: f64, seed: i32) -> Vec<Pt> {
     let step = width.max(5.0);
+    const MAX_BORDER_PTS: usize = 32_768;
     let mut out: Vec<Pt> = Vec::new();
     let mut carry = 0.0;
     let mut k = 0i32;
     for i in 0..poly.len() {
         let a = poly[i];
         let b = poly[(i + 1) % poly.len()];
+        if !a.x.is_finite() || !a.y.is_finite() || !b.x.is_finite() || !b.y.is_finite() {
+            continue;
+        }
         let len = ((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt();
-        if len < 1e-6 {
+        if !len.is_finite() || len < 1e-6 || len > 65_536.0 {
             continue;
         }
         let nx = -(b.y - a.y) / len;
         let ny = (b.x - a.x) / len; // edge normal
         let mut d = carry;
-        while d <= len {
+        while d <= len && out.len() < MAX_BORDER_PTS {
             let t = d / len;
             let amp = width * 0.45 * (hash01(k as f64, seed as f64, seed + 7) * 2.0 - 1.0);
             out.push(Pt {
@@ -53,7 +57,7 @@ fn textured(poly: &[Pt], width: f64, seed: i32) -> Vec<Pt> {
                 y: a.y + (b.y - a.y) * t + ny * amp,
             });
             d += step;
-            k += 1;
+            k = k.wrapping_add(1);
         }
         carry = d - len;
     }
@@ -74,20 +78,24 @@ fn calligraphy(poly: &[Pt], nib: f64, width: f64) -> Vec<Vec<Pt>> {
 /// Comic "crash" border: zigzag along the outline, deterministic via hash.
 fn jagged(poly: &[Pt], width: f64, seed: i32) -> Vec<Pt> {
     let step = (width * 1.5).max(6.0);
+    const MAX_BORDER_PTS: usize = 32_768;
     let mut out: Vec<Pt> = Vec::new();
     let mut carry = 0.0;
     let mut k = 0i32;
     for i in 0..poly.len() {
         let a = poly[i];
         let b = poly[(i + 1) % poly.len()];
+        if !a.x.is_finite() || !a.y.is_finite() || !b.x.is_finite() || !b.y.is_finite() {
+            continue;
+        }
         let len = ((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt();
-        if len < 1e-6 {
+        if !len.is_finite() || len < 1e-6 || len > 65_536.0 {
             continue;
         }
         let nx = -(b.y - a.y) / len;
         let ny = (b.x - a.x) / len; // edge normal
         let mut d = carry;
-        while d <= len {
+        while d <= len && out.len() < MAX_BORDER_PTS {
             let t = d / len;
             let amp = width * (0.6 + 1.2 * hash01(k as f64, seed as f64, seed));
             let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
@@ -96,7 +104,7 @@ fn jagged(poly: &[Pt], width: f64, seed: i32) -> Vec<Pt> {
                 y: a.y + (b.y - a.y) * t + ny * amp * sign,
             });
             d += step;
-            k += 1;
+            k = k.wrapping_add(1);
         }
         carry = d - len;
     }
